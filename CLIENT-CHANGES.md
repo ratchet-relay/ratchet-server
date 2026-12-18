@@ -38,6 +38,23 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-18 · PR 356 · Protocol, C API and server behavior: SEGMENT_STALLED, a failed group writer no longer stops the node
+
+- A writer of the topic segments of a data group that finds the disk full in `data_dir`, or no
+  memory, now keeps its write and tries it again every second. Until it succeeds the node does not
+  lead that group (a leader hands it to another voter), cannot be elected in it and applies none of
+  its entries; it resumes without a restart. Before, the group was held out until rrd restarted
+  (a full disk) or rrd stopped (no memory).
+- Any other writer failure holds the group out on that node until rrd restarts, and the node keeps
+  serving its other groups. Before, a failure other than an I/O error or damage stopped rrd.
+- Protocol: new reason bit `RR_NET_HEALTH_SEGMENT_STALLED` (64) in `HEALTH_OK` and the rows of
+  `NODE_LIST_OK`, with state `DEGRADED`.
+- C API: new reason bit `RRC_HEALTH_SEGMENT_STALLED` (64) of `rrc_health`.
+- `rr_health` prints `segment writes stalled` (exit 6, degraded); `rr_cluster list-nodes` shows
+  the reason.
+- Impact: optional. Show the new reason bit. Requests to a group whose leader stalled see the
+  same redirects and `NO_LEADER` answers as during any leader change.
+
 ### 2026-12-18 · PR 355 · C API and build: library file per minor, rejection by pointer, functions in the patch rule
 
 - The library file carries the minor while the major is 0: `librr_client.so.0.1` (soname) and

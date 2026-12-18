@@ -20,11 +20,14 @@ typedef struct rr_file {
 #define RR_FILE_CREATE 4u
 #define RR_FILE_EXCL 8u
 
-/* New files get mode 0600. RR_FILE_EXCL fails when the file exists. */
+/*
+ * New files get mode 0600. RR_FILE_EXCL fails when the file exists. RR_ERR_NOSPACE when a new file
+ * finds the disk or quota full.
+ */
 rr_status_t rr_file_open(const char *path, unsigned flags, rr_file_t *out);
 void rr_file_close(rr_file_t *f);
 
-/* Write all of buf or fail. */
+/* Write all of buf or fail. RR_ERR_NOSPACE when the disk or quota is full: part may be written. */
 rr_status_t rr_file_pwrite(const rr_file_t *f, const void *buf, size_t len, uint64_t off);
 
 /* Read until len bytes or end of file. *nread is the byte count read. */

@@ -53,6 +53,11 @@ static void print_reasons(uint32_t reasons)
 
 	if ((reasons & RRC_HEALTH_INDEX_STALLED) != 0) {
 		printf("%sindex writes stalled", sep);
+		sep = ", ";
+	}
+
+	if ((reasons & RRC_HEALTH_SEGMENT_STALLED) != 0) {
+		printf("%ssegment writes stalled", sep);
 	}
 }
 
@@ -143,6 +148,12 @@ int main(int argc, char **argv)
 
 	if ((reasons & RRC_HEALTH_INDEX_STALLED) != 0) {
 		fputs("rr_health: the node's log names the file whose index waits; check data_dir\n",
+		      stderr);
+	}
+
+	if ((reasons & RRC_HEALTH_SEGMENT_STALLED) != 0) {
+		fputs("rr_health: free space in data_dir (or memory, as the node's log says); the node "
+		      "resumes the group without a restart\n",
 		      stderr);
 	}
 

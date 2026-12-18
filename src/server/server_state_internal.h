@@ -143,12 +143,15 @@ typedef struct rr_server_group {
 	bool held_mark;           /* the held mark of this copy is on disk. Raft thread */
 	bool held_out;            /* cluster group only: this node lost the copy. Set at start */
 	bool log_full;            /* the log waits for disk space. Raft thread */
+	bool seg_full;            /* a writer of the segments waits for space or memory. Raft thread */
 	rr_status_t failed;       /* data group: the failure of its consensus while it ran, or RR_OK */
 	uint64_t tail_from;       /* the applied index + 1 when the log scan started, 0 for none */
 	uint64_t tail_next;       /* the next log index to scan */
 	uint64_t full_since_us;   /* when log_full was set. Raft thread */
 	uint64_t full_warn_us;    /* when the last ERROR about the full log was written */
-	uint64_t writes_sent;     /* appends given to the flusher. Raft thread */
+	uint64_t seg_full_since_us; /* when the stalled writer stalled. Raft thread */
+	uint64_t seg_full_warn_us;  /* when the last ERROR about it was written */
+	uint64_t writes_sent;       /* appends given to the flusher. Raft thread */
 	/* Written by the flusher thread in on_flushed; writes_answered last, with release. */
 	_Atomic uint64_t give_from;       /* the lowest index given back unwritten, 0 for none */
 	_Atomic uint64_t give_term;       /* the term of the entry at give_from */
@@ -292,6 +295,8 @@ struct rr_server {
 	_Atomic uint32_t test_fail;  /* the data group whose next consensus tick fails, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 	_Atomic bool test_writer_hold;           /* the tick writes no queued run in manual mode */
+	_Atomic uint32_t test_writer_fail;       /* runs that fail with test_writer_st before a write */
+	_Atomic int test_writer_st;
 	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */
 	rr_server_test_topic_gap_fn test_topic_gap; /* the ticking thread only */
 	void *test_topic_gap_ctx;
@@ -822,6 +827,14 @@ const rr_consensus_member_t *rr_srvleader_pick(struct rr_server *srv, const rr_s
  * RR_ERR_TIMEOUT while the log waits, as during a leader transfer.
  */
 void rr_srvfull_tick(rr_server_group_t *g);
+
+/*
+ * Segments that wait for space or memory (server_log_full.c), Raft thread, after the writers were
+ * polled. While a writer of g is stalled, seg_full is set: the apply is paused, the node is not
+ * electable, a leader hands the group to another voter, and an ERROR repeats each second. An INFO
+ * says when it clears.
+ */
+void rr_srvsegfull_tick(rr_server_group_t *g);
 rr_status_t rr_srvfull_propose(rr_server_group_t *g, uint8_t kind, size_t len,
                                rr_consensus_fill_fn fill, void *ctx, uint64_t *index);
 
@@ -1007,9 +1020,9 @@ void rr_srvext_apply_role(rr_server_group_t *g);
 
 /*
  * Extension state of this node (server_extstate.c). The cb is the ext_state op of the apply step.
- * sync gives the consensus module the electable and apply flags that match the state and log_full:
- * call it after the consensus module is created. tick repeats the WARN once a second while the node
- * is unhealthy.
+ * sync gives the consensus module the electable and apply flags that match the state, log_full and
+ * seg_full: call it after the consensus module is created. tick repeats the WARN once a second
+ * while the node is unhealthy.
  */
 void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *ext,
                             uint32_t topic_id);

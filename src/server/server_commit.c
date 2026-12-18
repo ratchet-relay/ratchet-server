@@ -286,6 +286,29 @@ static rr_status_t tick_consensus(rr_server_group_t *g)
 	return st;
 }
 
+/*
+ * Raft thread, after the writers of g were polled: a stall waits for space or memory, any other
+ * writer failure holds the group out. The writer logged the run it failed on.
+ */
+static rr_status_t writer_check(struct rr_server *srv, rr_server_group_t *g, rr_status_t st)
+{
+	rr_srvsegfull_tick(g);
+
+	rr_status_t why = RR_OK;
+	uint64_t since = 0;
+
+	if (st == RR_OK || (rr_apply_writers_stalled(g->replay.apply, &why, &since) && st == why)) {
+		return RR_OK;
+	}
+
+	RR_LOG_ERROR("a writer of the topic segments of group %s failed, status %d. The group is held "
+	             "out on this node until rrd restarts: fix the cause and restart rrd, or repair "
+	             "this copy as a lost copy (group id = %u, data_dir = %s)",
+	             rr_server_group_name(srv, g->id), (int) st, (unsigned) g->id,
+	             srv->cfg.global.data_dir);
+	return rr_server_group_fail(g, RR_ERR_IO, false);
+}
+
 static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 {
 #ifdef RR_TEST_HOOKS
@@ -311,13 +334,15 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 
 #ifdef RR_TEST_HOOKS
 	if (atomic_load(&srv->test_writer_hold)) {
-		return rr_apply_writers_poll(g->replay.apply);
+		st = rr_apply_writers_poll(g->replay.apply);
+	} else {
+		st = rr_apply_writers_drain(g->replay.apply);
 	}
-
-	return rr_apply_writers_drain(g->replay.apply);
 #else
-	return rr_apply_writers_poll(g->replay.apply);
+	st = rr_apply_writers_poll(g->replay.apply);
 #endif
+
+	return writer_check(srv, g, st);
 }
 
 rr_status_t rr_server_tick(rr_server_t *srv)

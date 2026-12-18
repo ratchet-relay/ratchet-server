@@ -452,6 +452,12 @@ void rr_server_test_writer_hold(rr_server_t *srv, bool hold)
 	atomic_store(&srv->test_writer_hold, hold);
 }
 
+void rr_server_test_writer_fail(rr_server_t *srv, uint32_t runs, rr_status_t st)
+{
+	atomic_store(&srv->test_writer_st, (int) st);
+	atomic_store(&srv->test_writer_fail, runs);
+}
+
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us)
 {
 	atomic_store(&srv->test_checkpoint_budget, us + 1u);

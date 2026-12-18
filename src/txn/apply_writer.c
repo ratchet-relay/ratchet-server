@@ -11,6 +11,22 @@
 #include "txn_writer_internal.h"
 
 #define FULL_LOG_US 1000000ull
+#define RETRY_US ((uint64_t) RR_APPLY_WRITER_RETRY_MS * 1000u)
+
+static bool retryable(rr_status_t st)
+{
+	return st == RR_ERR_NOSPACE || st == RR_ERR_NOMEM;
+}
+
+static rr_status_t stall_of(const apply_writer_t *w)
+{
+	return (rr_status_t) atomic_load_explicit(&w->stall_st, memory_order_acquire);
+}
+
+static bool spilled(const apply_writer_t *w)
+{
+	return w->spill_head < w->spill_count;
+}
 
 static uint32_t writer_of(const rr_apply_t *a, uint32_t topic_id, uint32_t part)
 {
@@ -107,10 +123,10 @@ static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 		}
 
 		if (st != RR_OK && first == RR_OK) {
-			RR_LOG_ERROR("a writer failed to write a partition run, status %d, apply stopped (log "
-			             "index = %llu, topic_id = %u, partition = %u)",
-			             (int) st, (unsigned long long) r->index, (unsigned) r->topic_id,
-			             (unsigned) r->run.part);
+			RR_LOG_ERROR("a writer failed to write a partition run, status %d, apply stopped "
+			             "(group = %u, log index = %llu, topic_id = %u, partition = %u)",
+			             (int) st, (unsigned) w->env.group_id, (unsigned long long) r->index,
+			             (unsigned) r->topic_id, (unsigned) r->run.part);
 			first = st;
 		}
 
@@ -153,7 +169,65 @@ static void exec_barrier(apply_writer_t *w, const apply_wrun_t *r, apply_wreport
 	}
 }
 
-/* Write every queued run of w and publish each report. The writer thread, or manual mode. */
+/*
+ * Write the run r at the head of w into out. False when it found the disk full or no memory: it
+ * stays at the head, w is stalled, and it is tried again once RETRY_US passed since the last try.
+ */
+static bool exec_run(apply_writer_t *w, const apply_wrun_t *r, apply_wreport_t *out)
+{
+	uint64_t now = 0;
+	bool stalled = stall_of(w) != RR_OK;
+
+	if (stalled && (w->env.now(&now) != RR_OK || now - w->tried_us < RETRY_US)) {
+		return false;
+	}
+
+	const apply_wrun_t *use = r;
+	apply_wrun_t again;
+
+	/* The roll of an earlier try is done: a second one would start a file with nothing before. */
+	if (w->kept_sealed != NULL) {
+		again = *r;
+		again.run.roll = false;
+		use = &again;
+	}
+
+	rr_apply_writer_exec(w, use, &w->slots[r->slot_at % APPLY_WRITER_SLOTS], out);
+
+	if (w->kept_sealed != NULL) {
+		out->sealed = w->kept_sealed;
+		out->fresh = w->kept_fresh;
+	}
+
+	if (!retryable(out->status)) {
+		w->kept_sealed = NULL;
+		w->kept_fresh = NULL;
+
+		if (stalled) {
+			atomic_store_explicit(&w->stall_st, RR_OK, memory_order_release);
+		}
+
+		return true;
+	}
+
+	w->kept_sealed = out->sealed;
+	w->kept_fresh = out->fresh;
+
+	if (!stalled && w->env.now(&now) != RR_OK) {
+		now = 0;
+	}
+
+	w->tried_us = now;
+
+	if (!stalled) {
+		atomic_store_explicit(&w->stall_since_us, now, memory_order_relaxed);
+	}
+
+	atomic_store_explicit(&w->stall_st, (int) out->status, memory_order_release);
+	return false;
+}
+
+/* Write the queued runs of w up to a stalled one and publish each report. Writer or manual mode. */
 static void exec_queued(apply_writer_t *w)
 {
 	uint64_t head = atomic_load_explicit(&w->run_head, memory_order_acquire);
@@ -163,24 +237,25 @@ static void exec_queued(apply_writer_t *w)
 		size_t i = (size_t) (n & (APPLY_WRITER_RUNS - 1u));
 		const apply_wrun_t *r = &w->runs[i];
 
-		if (r->kind == APPLY_WRUN_RUN) {
-			rr_apply_writer_exec(w, r, &w->slots[r->slot_at % APPLY_WRITER_SLOTS], &w->reports[i]);
-		} else {
+		if (r->kind != APPLY_WRUN_RUN) {
 			exec_barrier(w, r, &w->reports[i]);
+		} else if (!exec_run(w, r, &w->reports[i])) {
+			return;
 		}
 
 		atomic_store_explicit(&w->run_done, n + 1u, memory_order_release);
 	}
 }
 
-/* Block until w publishes a report past the ones taken. The apply thread, w has runs queued. */
+/* Block until w publishes a report past the ones taken or stalls. The apply thread, runs queued. */
 static void wait_report(apply_writer_t *w)
 {
 	if (rr_mutex_lock(&w->mu) != RR_OK) {
 		return;
 	}
 
-	while (atomic_load_explicit(&w->run_done, memory_order_acquire) == w->run_taken) {
+	while (atomic_load_explicit(&w->run_done, memory_order_acquire) == w->run_taken &&
+	       stall_of(w) == RR_OK) {
 		if (rr_cond_wait(&w->cv, &w->mu) != RR_OK) {
 			break;
 		}
@@ -188,6 +263,29 @@ static void wait_report(apply_writer_t *w)
 
 	if (rr_mutex_unlock(&w->mu) != RR_OK) {
 		RR_LOG_ERROR("cannot unlock a writer");
+	}
+}
+
+/* A stalled writer sleeps until its next try is due, or it is told to stop. */
+static void pause_stalled(apply_writer_t *w)
+{
+	uint64_t now = 0;
+	uint64_t left = RETRY_US;
+
+	if (w->env.now(&now) == RR_OK && now - w->tried_us < RETRY_US) {
+		left = RETRY_US - (now - w->tried_us);
+	}
+
+	if (rr_mutex_lock(&w->mu) != RR_OK) {
+		return;
+	}
+
+	rr_status_t st =
+	    atomic_load(&w->stopping) ? RR_OK : rr_cond_timedwait(&w->cv, &w->mu, left / 1000u + 1u);
+
+	if (rr_mutex_unlock(&w->mu) != RR_OK || (st != RR_OK && st != RR_ERR_TIMEOUT)) {
+		RR_LOG_ERROR("a stalled writer cannot wait for its next try (group = %u)",
+		             (unsigned) w->env.group_id);
 	}
 }
 
@@ -210,9 +308,11 @@ static void *writer_main(void *arg)
 			}
 		}
 
+		/* A stalled run is left: the log holds it, the next start writes it. */
 		bool stop = atomic_load(&w->stopping) &&
-		            atomic_load_explicit(&w->run_head, memory_order_acquire) ==
-		                atomic_load_explicit(&w->run_done, memory_order_acquire);
+		            (atomic_load_explicit(&w->run_head, memory_order_acquire) ==
+		                 atomic_load_explicit(&w->run_done, memory_order_acquire) ||
+		             stall_of(w) != RR_OK);
 
 		if (rr_mutex_unlock(&w->mu) != RR_OK || stop) {
 			return NULL;
@@ -232,12 +332,63 @@ static void *writer_main(void *arg)
 		if (w->wake != NULL) {
 			w->wake(w->wake_ctx);
 		}
+
+		if (stall_of(w) != RR_OK) {
+			pause_stalled(w);
+		}
 	}
 }
 
-/* Wait until w has room for a run of n slots, taking its reports; set slot_next to its start. */
-static rr_status_t wait_space(rr_apply_t *a, apply_writer_t *w, size_t n)
+/* Whether w has room for a run of n slots; if so, slot_next moves to its start. */
+static bool reserve(apply_writer_t *w, size_t n)
 {
+	uint64_t at = w->slot_next % APPLY_WRITER_SLOTS;
+	uint64_t pad = at + n > APPLY_WRITER_SLOTS ? APPLY_WRITER_SLOTS - at : 0;
+
+	if (w->run_next - w->run_taken < APPLY_WRITER_RUNS &&
+	    w->slot_next + pad + n - w->slot_free <= APPLY_WRITER_SLOTS) {
+		w->slot_next += pad;
+		return true;
+	}
+
+	return false;
+}
+
+/* Tell the writer thread of w that runs were queued. */
+static rr_status_t wake_writer(apply_writer_t *w)
+{
+	if (w->manual) {
+		return RR_OK;
+	}
+
+	if (rr_mutex_lock(&w->mu) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	rr_status_t st = rr_cond_broadcast(&w->cv);
+	rr_status_t un = rr_mutex_unlock(&w->mu);
+
+	return st != RR_OK ? st : un;
+}
+
+/* Queue item, whose n slots are already at slot_next, behind the runs of w. */
+static void enqueue(apply_writer_t *w, apply_wrun_t *item, size_t n)
+{
+	item->slot_at = w->slot_next;
+	w->slot_next += n;
+	w->runs[w->run_next & (APPLY_WRITER_RUNS - 1u)] = *item;
+	w->run_next++;
+	atomic_store_explicit(&w->run_head, w->run_next, memory_order_release);
+}
+
+/*
+ * Wait until w has room for a run of n slots, taking its reports; set slot_next to its start. A
+ * stalled writer with no room sets *stalled instead of a wait that could last until disk is freed.
+ */
+static rr_status_t wait_space(rr_apply_t *a, apply_writer_t *w, size_t n, bool *stalled)
+{
+	*stalled = false;
+
 	for (;;) {
 		rr_status_t st = take_reports(a, w);
 
@@ -245,12 +396,12 @@ static rr_status_t wait_space(rr_apply_t *a, apply_writer_t *w, size_t n)
 			return st;
 		}
 
-		uint64_t at = w->slot_next % APPLY_WRITER_SLOTS;
-		uint64_t pad = at + n > APPLY_WRITER_SLOTS ? APPLY_WRITER_SLOTS - at : 0;
+		if (reserve(w, n)) {
+			return RR_OK;
+		}
 
-		if (w->run_next - w->run_taken < APPLY_WRITER_RUNS &&
-		    w->slot_next + pad + n - w->slot_free <= APPLY_WRITER_SLOTS) {
-			w->slot_next += pad;
+		if (stall_of(w) != RR_OK) {
+			*stalled = true;
 			return RR_OK;
 		}
 
@@ -272,7 +423,40 @@ static rr_status_t wait_space(rr_apply_t *a, apply_writer_t *w, size_t n)
 	}
 }
 
-/* Wait until every queued run of w is written, taking its reports. The first failure is returned.
+/* Move the runs that wait on the apply thread into the ring of w while it has room, in order. */
+static rr_status_t hand_spill(apply_writer_t *w)
+{
+	bool moved = false;
+
+	while (spilled(w)) {
+		apply_wspill_t *sp = &w->spill[w->spill_head];
+		size_t n = sp->item.run.count;
+
+		if (!reserve(w, n)) {
+			break;
+		}
+
+		if (n > 0) {
+			memcpy(&w->slots[w->slot_next % APPLY_WRITER_SLOTS], sp->slots, n * sizeof(*sp->slots));
+		}
+
+		rr_free(sp->slots);
+		enqueue(w, &sp->item, n);
+		w->spill_head++;
+		moved = true;
+	}
+
+	if (!spilled(w)) {
+		w->spill_head = 0;
+		w->spill_count = 0;
+	}
+
+	return moved ? wake_writer(w) : RR_OK;
+}
+
+/*
+ * Wait until every queued run of w is written, taking its reports. The first failure is returned;
+ * a stalled writer returns its status at once.
  */
 static rr_status_t drain_one(rr_apply_t *a, apply_writer_t *w)
 {
@@ -286,12 +470,22 @@ static rr_status_t drain_one(rr_apply_t *a, apply_writer_t *w)
 		rr_status_t st = take_reports(a, w);
 
 		first = first == RR_OK ? st : first;
+		st = hand_spill(w);
+		first = first == RR_OK ? st : first;
 
-		if (w->run_taken == w->run_next) {
+		if (w->run_taken == w->run_next && !spilled(w)) {
 			return first;
 		}
 
-		wait_report(w);
+		st = stall_of(w);
+
+		if (st != RR_OK) {
+			return first != RR_OK ? first : st;
+		}
+
+		if (!w->manual) {
+			wait_report(w);
+		}
 	}
 }
 
@@ -326,6 +520,46 @@ static rr_status_t copy_messages(apply_wrun_t *item, apply_slot_t *dst)
 	return RR_OK;
 }
 
+/* Keep item and its slots on the apply thread until the stalled writer w has room again. */
+static rr_status_t spill_add(apply_writer_t *w, apply_wrun_t *item, const apply_slot_t *slots,
+                             bool copy)
+{
+	if (w->spill_count == w->spill_cap) {
+		size_t cap = w->spill_cap == 0 ? 8u : w->spill_cap * 2;
+		apply_wspill_t *grown = rr_realloc(RR_MEM_TXN, w->spill, cap * sizeof(*grown));
+
+		if (grown == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		w->spill = grown;
+		w->spill_cap = cap;
+	}
+
+	apply_slot_t *own = NULL;
+	size_t n = item->run.count;
+
+	if (n > 0 && slots != NULL) {
+		own = rr_alloc(RR_MEM_TXN, n * sizeof(*own));
+
+		if (own == NULL) {
+			return RR_ERR_NOMEM;
+		}
+
+		memcpy(own, slots, n * sizeof(*own));
+	}
+
+	rr_status_t st = copy ? copy_messages(item, own) : RR_OK;
+
+	if (st != RR_OK) {
+		rr_free(own);
+		return st;
+	}
+
+	w->spill[w->spill_count++] = (apply_wspill_t) {.item = *item, .slots = own};
+	return RR_OK;
+}
+
 rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const apply_slot_t *slots,
                                  bool copy)
 {
@@ -334,8 +568,15 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 	    .topic_id = t->id, .part = run->part, .ticket = run->ticket, .first_seq = slots[0].seq};
 
 	if (a->writer_count == 0) {
-		apply_wenv_t env = {a->topic_ops.roll, a->topic_ops.ctx, a->writeback_bytes,
-		                    a->ext_group_id};
+		apply_wenv_t env = {.roll = a->topic_ops.roll,
+		                    .ctx = a->topic_ops.ctx,
+		                    .writeback_bytes = a->writeback_bytes,
+		                    .group_id = a->ext_group_id};
+
+#ifdef RR_TEST_HOOKS
+		env.test_fail = a->test_fail;
+		env.test_ctx = a->test_ctx;
+#endif
 
 		rep.status = rr_apply_run_exec(run, slots, &t->parts[run->part].seg, &t->def, a->views,
 		                               a->segment_buf, &env, &rep.sealed, &rep.fresh);
@@ -357,10 +598,23 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 		return take_report(a, &rep);
 	}
 
-	rr_status_t st = wait_space(a, w, run->count);
+	bool stalled = false;
+	rr_status_t st = spilled(w) ? take_reports(a, w) : RR_OK;
+
+	if (st == RR_OK && spilled(w)) {
+		st = hand_spill(w);
+	}
+
+	if (st == RR_OK && !spilled(w)) {
+		st = wait_space(a, w, run->count, &stalled);
+	}
 
 	if (st != RR_OK) {
 		return st;
+	}
+
+	if (stalled || spilled(w)) {
+		return spill_add(w, &item, slots, copy);
 	}
 
 	apply_slot_t *dst = &w->slots[w->slot_next % APPLY_WRITER_SLOTS];
@@ -375,60 +629,40 @@ rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const ap
 		}
 	}
 
-	item.slot_at = w->slot_next;
-	w->slot_next += run->count;
-	w->runs[w->run_next & (APPLY_WRITER_RUNS - 1u)] = item;
-	w->run_next++;
-	atomic_store_explicit(&w->run_head, w->run_next, memory_order_release);
-
-	if (w->manual) {
-		return RR_OK;
-	}
-
-	if (rr_mutex_lock(&w->mu) != RR_OK) {
-		return RR_ERR_IO;
-	}
-
-	st = rr_cond_broadcast(&w->cv);
-
-	rr_status_t un = rr_mutex_unlock(&w->mu);
-
-	return st != RR_OK ? st : un;
+	enqueue(w, &item, run->count);
+	return wake_writer(w);
 }
 
 rr_status_t rr_apply_writer_post(rr_apply_t *a, apply_wrun_kind_t kind, uint64_t generation)
 {
 	for (uint32_t i = 0; i < a->writer_count; i++) {
 		apply_writer_t *w = &a->writers[i];
-		rr_status_t st = wait_space(a, w, 0);
+
+		/* A writeback is advice: a stalled writer skips it, so the spill holds one entry at most.
+		 */
+		if (kind == APPLY_WRUN_WRITEBACK && (stall_of(w) != RR_OK || spilled(w))) {
+			continue;
+		}
+
+		bool stalled = false;
+		rr_status_t st = spilled(w) ? RR_OK : wait_space(a, w, 0, &stalled);
 
 		if (st != RR_OK) {
 			return st;
 		}
 
-		apply_wrun_t item = {.index = a->applied_index + 1u,
-		                     .generation = generation,
-		                     .slot_at = w->slot_next,
-		                     .kind = (uint8_t) kind};
+		apply_wrun_t item = {
+		    .index = a->applied_index + 1u, .generation = generation, .kind = (uint8_t) kind};
 
-		w->runs[w->run_next & (APPLY_WRITER_RUNS - 1u)] = item;
-		w->run_next++;
-		atomic_store_explicit(&w->run_head, w->run_next, memory_order_release);
-
-		if (w->manual) {
-			continue;
+		if (stalled || spilled(w)) {
+			st = spill_add(w, &item, NULL, false);
+		} else {
+			enqueue(w, &item, 0);
+			st = wake_writer(w);
 		}
 
-		if (rr_mutex_lock(&w->mu) != RR_OK) {
-			return RR_ERR_IO;
-		}
-
-		st = rr_cond_broadcast(&w->cv);
-
-		rr_status_t un = rr_mutex_unlock(&w->mu);
-
-		if (st != RR_OK || un != RR_OK) {
-			return st != RR_OK ? st : un;
+		if (st != RR_OK) {
+			return st;
 		}
 	}
 
@@ -610,6 +844,7 @@ static void writer_free(apply_writer_t *w)
 	rr_free(w->defs);
 	rr_free(w->segment_buf);
 	rr_free(w->views);
+	rr_free(w->spill);
 	rr_cond_destroy(&w->cv);
 	rr_mutex_destroy(&w->mu);
 }
@@ -640,8 +875,15 @@ static rr_status_t writer_init(rr_apply_t *a, apply_writer_t *w,
 		return RR_ERR_NOMEM;
 	}
 
-	w->env =
-	    (apply_wenv_t) {a->topic_ops.roll, a->topic_ops.ctx, a->writeback_bytes, a->ext_group_id};
+	w->env = (apply_wenv_t) {.roll = a->topic_ops.roll,
+	                         .ctx = a->topic_ops.ctx,
+	                         .writeback_bytes = a->writeback_bytes,
+	                         .group_id = a->ext_group_id,
+	                         .now = cfg->now != NULL ? cfg->now : rr_clock_monotonic_us};
+#ifdef RR_TEST_HOOKS
+	w->env.test_fail = cfg->test_fail;
+	w->env.test_ctx = cfg->ctx;
+#endif
 	w->wake = cfg->wake;
 	w->wake_ctx = cfg->ctx;
 	w->manual = cfg->manual;
@@ -650,6 +892,11 @@ static rr_status_t writer_init(rr_apply_t *a, apply_writer_t *w,
 
 rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_t *cfg)
 {
+#ifdef RR_TEST_HOOKS
+	a->test_fail = cfg->test_fail;
+	a->test_ctx = cfg->ctx;
+#endif
+
 	if (cfg->count == 0 || a->topic_ops.definitions_only) {
 		return RR_OK;
 	}
@@ -717,9 +964,67 @@ rr_status_t rr_apply_writers_poll(rr_apply_t *a)
 		rr_status_t st = take_reports(a, &a->writers[i]);
 
 		first = first == RR_OK ? st : first;
+		st = hand_spill(&a->writers[i]);
+		first = first == RR_OK ? st : first;
 	}
 
 	return first;
+}
+
+bool rr_apply_writers_stalled(const rr_apply_t *a, rr_status_t *st, uint64_t *since_us)
+{
+	bool any = false;
+
+	for (uint32_t i = 0; i < a->writer_count; i++) {
+		const apply_writer_t *w = &a->writers[i];
+		rr_status_t ws = stall_of(w);
+
+		if (ws == RR_OK) {
+			continue;
+		}
+
+		uint64_t since = atomic_load_explicit(&w->stall_since_us, memory_order_relaxed);
+
+		if (!any || since < *since_us) {
+			*st = ws;
+			*since_us = since;
+		}
+
+		any = true;
+	}
+
+	return any;
+}
+
+/*
+ * After the join: the runs a stalled writer left. Its head run's report holds a roll it made,
+ * which the apply takes; the rest only free their copies. The log still holds every one.
+ */
+static void drop_queued(rr_apply_t *a, apply_writer_t *w)
+{
+	/* A try between the drain and the join may have written more. Its failures are logged. */
+	rr_status_t st = take_reports(a, w);
+
+	if (w->run_taken < w->run_next && stall_of(w) != RR_OK) {
+		size_t i = (size_t) (w->run_taken & (APPLY_WRITER_RUNS - 1u));
+
+		st = take_report(a, &w->reports[i]);
+		w->run_taken++;
+	}
+
+	RR_UNUSED(st);
+
+	for (; w->run_taken < w->run_next; w->run_taken++) {
+		rr_free(w->runs[w->run_taken & (APPLY_WRITER_RUNS - 1u)].copy);
+	}
+
+	for (size_t i = w->spill_head; i < w->spill_count; i++) {
+		rr_free(w->spill[i].slots);
+		rr_free(w->spill[i].item.copy);
+	}
+
+	w->spill_head = 0;
+	w->spill_count = 0;
 }
 
 void rr_apply_writers_stop(rr_apply_t *a)
@@ -751,6 +1056,7 @@ void rr_apply_writers_stop(rr_apply_t *a)
 			RR_LOG_ERROR("cannot join a writer (group = %u)", (unsigned) a->ext_group_id);
 		}
 
+		drop_queued(a, w);
 		writer_free(w);
 	}
 
@@ -767,11 +1073,15 @@ uint64_t rr_apply_written_index(const rr_apply_t *a)
 		const apply_writer_t *w = &a->writers[i];
 		uint64_t done = atomic_load_explicit(&w->run_done, memory_order_acquire);
 
-		if (done < w->run_next) {
-			uint64_t index = w->runs[done & (APPLY_WRITER_RUNS - 1u)].index - 1u;
+		uint64_t index = written;
 
-			written = index < written ? index : written;
+		if (done < w->run_next) {
+			index = w->runs[done & (APPLY_WRITER_RUNS - 1u)].index - 1u;
+		} else if (spilled(w)) {
+			index = w->spill[w->spill_head].item.index - 1u;
 		}
+
+		written = index < written ? index : written;
 	}
 
 	return written;

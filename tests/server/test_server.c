@@ -37,6 +37,7 @@
 #include "ratchet/storage/idindex.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/topic_reader.h"
 #include "ratchet/storage/txlog.h"
 #include "testtime.h"
 
@@ -4349,6 +4350,235 @@ static int test_log_full_alone(void)
 }
 
 #ifdef RR_TEST_HOOKS
+static int g_seg_stalled;
+static int g_seg_cleared;
+static int g_writer_failed;
+
+static void seg_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	RR_UNUSED(ctx);
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+	g_seg_stalled += level == RR_LOG_ERROR && strstr(buf, "applies no entry on this node") != NULL;
+	g_seg_cleared += level == RR_LOG_INFO && strstr(buf, "take writes again") != NULL;
+	g_writer_failed += level == RR_LOG_ERROR &&
+	                   strstr(buf, "a writer of the topic segments of group") != NULL &&
+	                   strstr(buf, "held out on this node") != NULL;
+}
+
+/* Tick until the node's own health has the segment-stalled reason (want) or has none. */
+static int wait_seg_stalled(rr_server_t *srv, bool want)
+{
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (int t = 0; t < 5000; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_server_node_health(srv, rr_server_node_id(srv), &state, &reasons) != 0);
+
+		if (((reasons & RR_NET_HEALTH_SEGMENT_STALLED) != 0) == want) {
+			CHECK(state == (want ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK));
+			return 0;
+		}
+
+		rr_clock_sleep_ms(1);
+	}
+
+	return 1;
+}
+
+/* Commit one message with key and seq to the topic, without waiting for its apply. */
+static int commit_only(rr_server_t *srv, uint32_t topic_id, uint8_t key, uint64_t *index)
+{
+	static const uint8_t value[1] = {7};
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 1;
+	p.txn_seq = key;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, index) == RR_OK);
+	return 0;
+}
+
+/* The files of the topic "full" hold the messages with keys 1 .. n, in order. */
+static int full_holds(uint8_t n)
+{
+	rr_topic_reader_t *r = NULL;
+	uint8_t key = 0;
+
+	CHECK(rr_topic_reader_open(TOPICS "/1/full", 1, NULL, 1, &r) == RR_OK);
+
+	for (;;) {
+		rr_topic_msg_t m;
+		bool got = false;
+
+		CHECK(rr_topic_reader_next(r, UINT64_MAX, &m, &got) == RR_OK);
+
+		if (!got) {
+			break;
+		}
+
+		key++;
+		CHECK(m.topic_seq == key && m.idem_key[0] == key);
+	}
+
+	rr_topic_reader_close(r);
+	CHECK(key == n);
+	return 0;
+}
+
+/* A node with the topic "full" in the default group and its first message applied. */
+static int full_setup(rr_config_t *cfg, uint32_t writers, rr_server_t **srv, uint32_t *id)
+{
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(cfg, false);
+	cfg->global.writer_threads = writers;
+	CHECK(rr_server_create(cfg, srv) == RR_OK);
+	CHECK(default_ready(*srv) == 0);
+	CHECK(create_topic(*srv, "full", 1, id) == 0);
+	CHECK(commit_to_topic(*srv, *id, 1, 1) == 0);
+	g_seg_stalled = 0;
+	g_seg_cleared = 0;
+	g_writer_failed = 0;
+	rr_log_set_level(RR_LOG_INFO);
+	rr_log_set_sink(seg_sink, NULL);
+	return 0;
+}
+#endif
+
+/*
+ * A writer whose segment finds the disk full (or no memory) keeps its run: the group applies no
+ * entry, health is degraded, an ERROR repeats each second on the server clock, and the run is
+ * tried again each second. Once it goes in, an INFO, the group applies again, every message is
+ * in the files. The node never stops.
+ */
+static int test_segment_stall_alone(rr_status_t st)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	uint64_t i2 = 0;
+	uint64_t i3 = 0;
+
+	CHECK(full_setup(&cfg, 2, &srv, &id) == 0);
+	rr_server_test_clock_hold(true);
+	rr_server_test_writer_fail(srv, 3, st);
+	CHECK(commit_only(srv, id, 2, &i2) == 0);
+	CHECK(wait_seg_stalled(srv, true) == 0 && g_seg_stalled == 1);
+	CHECK(commit_only(srv, id, 3, &i3) == 0);
+	CHECK(tick_for(srv, 50) == 0);
+	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < i3 && g_seg_stalled == 1);
+
+	for (int tries = 2; tries <= 3; tries++) {
+		rr_server_test_clock_advance(1000000u);
+		CHECK(tick_for(srv, 20) == 0 && wait_seg_stalled(srv, true) == 0);
+		CHECK(g_seg_stalled == tries && g_seg_cleared == 0);
+		CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < i3);
+	}
+
+	rr_server_test_clock_advance(1000000u);
+	CHECK(wait_seg_stalled(srv, false) == 0 && g_seg_cleared == 1);
+	CHECK(run_to(srv, i3) == 0 && g_writer_failed == 0);
+	rr_server_test_clock_hold(false);
+	CHECK(commit_to_topic(srv, id, 4, 4) == 0);
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_server_destroy(srv);
+	CHECK(full_holds(4) == 0);
+#else
+	RR_UNUSED(st);
+#endif
+	return 0;
+}
+
+/*
+ * A group closes while its writer is stalled with runs queued behind the stalled one: they are let
+ * go, and the group opens again from its files and writes them from its log.
+ */
+static int test_segment_stall_close(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	CHECK(full_setup(&cfg, 2, &srv, &id) == 0);
+	rr_server_test_clock_hold(true);
+	rr_server_test_writer_fail(srv, 1000000u, RR_ERR_NOSPACE);
+	CHECK(commit_only(srv, id, 2, &index) == 0);
+	CHECK(wait_seg_stalled(srv, true) == 0);
+	CHECK(commit_only(srv, id, 3, &index) == 0);
+	CHECK(tick_for(srv, 50) == 0);
+	rr_server_test_writer_fail(srv, 0u, RR_OK);
+	rr_server_test_close_group(srv, RR_GROUP_DEFAULT_ID);
+	CHECK(tick_for(srv, 50) == 0 && default_ready(srv) == 0);
+	CHECK(run_to(srv, index) == 0 && wait_seg_stalled(srv, false) == 0);
+	CHECK(g_writer_failed == 0);
+	rr_server_test_clock_hold(false);
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_server_destroy(srv);
+	CHECK(full_holds(3) == 0);
+#endif
+	return 0;
+}
+
+/*
+ * Any other writer failure holds the group out: the node stays up and serves the cluster group,
+ * and the next start writes the run from the log. With writers 0 every failure does.
+ */
+static int test_writer_failure_holds_out(uint32_t writers, rr_status_t st)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_server_test_group_t tg;
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	CHECK(full_setup(&cfg, writers, &srv, &id) == 0);
+	rr_server_test_writer_fail(srv, 1, st);
+	CHECK(commit_only(srv, id, 2, &index) == 0);
+
+	for (int t = 0; t < 5000 && rr_server_test_group(srv, RR_GROUP_DEFAULT_ID, &tg) == RR_OK; t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_test_group(srv, RR_GROUP_DEFAULT_ID, &tg) == RR_ERR_NOT_FOUND);
+	CHECK(writers == 0 || g_writer_failed == 1);
+	CHECK(g_seg_stalled == 0);
+	CHECK(tick_for(srv, 50) == 0);
+	CHECK(set_setting(srv, RR_NET_SETTING_MAX_FRAME_BYTES, 2u << 20) == 0);
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_server_destroy(srv);
+
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(commit_to_topic(srv, id, 3, 3) == 0);
+	rr_server_destroy(srv);
+	CHECK(full_holds(3) == 0);
+#else
+	RR_UNUSED(writers);
+	RR_UNUSED(st);
+#endif
+	return 0;
+}
+
+#ifdef RR_TEST_HOOKS
 /* Tick until the node's own health has the index-stalled reason (want) or has none. */
 static int wait_index_stalled(rr_server_t *srv, bool want)
 {
@@ -4524,7 +4754,13 @@ int main(void)
 	    test_group_open_applied_read() != 0 || test_topic_folder_removed() != 0 ||
 	    test_group_delete() != 0 || test_ext_file() != 0 || test_run_and_stop() != 0 ||
 	    test_synced_damage(false) != 0 || test_synced_damage(true) != 0 ||
-	    test_log_full_alone() != 0 || test_index_stalled() != 0) {
+	    test_log_full_alone() != 0 || test_index_stalled() != 0 ||
+	    test_segment_stall_alone(RR_ERR_NOSPACE) != 0 ||
+	    test_segment_stall_alone(RR_ERR_NOMEM) != 0 || test_segment_stall_close() != 0 ||
+	    test_writer_failure_holds_out(2, RR_ERR_IO) != 0 ||
+	    test_writer_failure_holds_out(2, RR_ERR_LIMIT) != 0 ||
+	    test_writer_failure_holds_out(0, RR_ERR_NOSPACE) != 0 ||
+	    test_writer_failure_holds_out(0, RR_ERR_NOMEM) != 0) {
 		clean();
 		return 1;
 	}

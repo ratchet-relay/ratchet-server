@@ -444,6 +444,71 @@ static int test_openssl_failure(const uint8_t *kek)
 	CHECK(rr_file_unlink(PATH) == RR_OK);
 	return 0;
 }
+
+/* Append messages first .. first + n and give the status. */
+static rr_status_t append_status(rr_segment_t *seg, int first, int n)
+{
+	for (int i = 0; i < n; i++) {
+		fill(&fx, i, first + i);
+	}
+
+	rr_offset_t last = 0;
+
+	return rr_segment_append_batch(seg, segment_buf, fx.v, (size_t) n, &last);
+}
+
+/* A full disk in the middle of a batch leaves the segment and its file as they were. */
+static int test_full_disk(const uint8_t *kek)
+{
+	rr_segment_t *seg;
+	size_t len = 0;
+	int blocks = 0;
+
+	CHECK(make_segment(kek, SMALL_BLOCK, &seg) == 0);
+	CHECK(append_range(seg, 0, 10) == 0);
+	CHECK(rr_segment_sync(seg) == RR_OK);
+
+	uint64_t size = rr_segment_size_bytes(seg);
+
+	for (unsigned nth = 2; nth >= 1; nth--) {
+		rr_storage_test_segment_fail(nth, RR_ERR_NOSPACE);
+		CHECK(append_status(seg, 10, 30) == RR_ERR_NOSPACE);
+		rr_storage_test_segment_fail(0, RR_OK);
+		CHECK(rr_segment_size_bytes(seg) == size && rr_segment_next_offset(seg) == BASE + 10);
+		CHECK(load_file(&len) == 0 && len == size);
+	}
+
+	CHECK(append_range(seg, 10, 30) == 0);
+	CHECK(rr_segment_sync(seg) == RR_OK);
+	rr_segment_close(seg);
+	CHECK(verify(PATH, kek, 40, &blocks) == 0 && blocks >= 3);
+	CHECK(rr_segment_open(PATH, SMALL_BLOCK, kek, 0, &seg) == RR_OK);
+	CHECK(rr_segment_next_offset(seg) == BASE + 40);
+
+	/* Any other failure breaks the segment. */
+	rr_storage_test_segment_fail(1, RR_ERR_IO);
+	CHECK(append_status(seg, 40, 5) == RR_ERR_IO);
+	CHECK(append_status(seg, 40, 5) == RR_ERR_IO);
+	rr_segment_close(seg);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
+
+/* A failed fsync breaks the segment: the next one would not prove the data is on disk. */
+static int test_failed_sync(const uint8_t *kek)
+{
+	rr_segment_t *seg;
+
+	CHECK(make_segment(kek, SMALL_BLOCK, &seg) == 0);
+	CHECK(append_range(seg, 0, 10) == 0);
+	rr_storage_test_segment_fail(1, RR_ERR_NOSPACE);
+	CHECK(rr_segment_sync(seg) == RR_ERR_IO);
+	CHECK(rr_segment_sync(seg) == RR_ERR_IO);
+	CHECK(append_status(seg, 10, 5) == RR_ERR_IO);
+	rr_segment_close(seg);
+	CHECK(rr_file_unlink(PATH) == RR_OK);
+	return 0;
+}
 #endif
 
 static int test_keys(void)
@@ -662,6 +727,12 @@ int main(void)
 #ifdef RR_TEST_HOOKS
 	if (test_openssl_failure(kek_a) != 0) {
 		return 1;
+	}
+
+	for (int i = 0; i < 2; i++) {
+		if (test_full_disk(modes[i]) != 0 || test_failed_sync(modes[i]) != 0) {
+			return 1;
+		}
 	}
 #endif
 

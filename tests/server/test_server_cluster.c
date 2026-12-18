@@ -995,7 +995,9 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "found the disk full and takes no entries on this",
                                             "a new log file found the disk full",
                                             "takes entries again after",
-                                            "; it hands the group to node"};
+                                            "; it hands the group to node",
+                                            "so the group applies no entry on this node",
+                                            "take writes again after"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -7584,6 +7586,109 @@ static int test_data_log_full_leader(void)
 	return 0;
 }
 
+/* Tick until node n reports the segment-stalled reason (want) or reports ok. */
+static int wait_seg_stalled(int n, bool want)
+{
+	uint64_t end = now_ms() + rrt_ms(20000);
+	uint8_t state = 0;
+	uint32_t reasons = 0;
+
+	for (;;) {
+		CHECK(rr_server_node_health(srv[n], rr_server_node_id(srv[n]), &state, &reasons) != 0);
+
+		if (((reasons & RR_NET_HEALTH_SEGMENT_STALLED) != 0) == want) {
+			CHECK(state == (want ? RR_NET_HEALTH_STATE_DEGRADED : RR_NET_HEALTH_STATE_OK));
+			return 0;
+		}
+
+		CHECK(now_ms() < end && tick_all() == 0);
+		sleep_ms(1);
+	}
+}
+
+/*
+ * The leader's segments find the disk full: it hands the group to another voter, which takes the
+ * publishes, logs an ERROR each second, and applies every entry once space is back, with no
+ * restart.
+ */
+static int segment_stall_leader(void)
+{
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t plain_id = 0;
+	int y = -1;
+	int nl = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&y) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(commit_in(y, 1, plain_id, 1, &at) == 0);
+
+	watch_start();
+	rr_server_test_writer_fail(srv[y], 1000000u, RR_ERR_NOSPACE);
+	CHECK(propose_commit(y, plain_id, 2, &index) == RR_OK);
+	CHECK(wait_seg_stalled(y, true) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     leader_count(&nl) != 1 || nl == y || rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID);
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(commit_except(nl, 1, plain_id, 3, y, &at) == 0);
+	CHECK(tick_real(1500) == 0 && !rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_applied_index(srv[y], RR_GROUP_DEFAULT_ID) < at);
+	rr_server_test_writer_fail(srv[y], 0u, RR_OK);
+	CHECK(commit_in(nl, 1, plain_id, 4, &at) == 0 && wait_seg_stalled(y, false) == 0);
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[34]) >= 2 && atomic_load(&watch_seen[35]) == 1);
+	CHECK(atomic_load(&watch_seen[33]) >= 1);
+	CHECK(atomic_load(&watch_seen[26]) == 0 && atomic_load(&watch_seen[27]) == 0);
+	return 0;
+}
+
+/*
+ * A follower whose segments are stalled does not stand for election. Its log holds entries the
+ * third voter, stopped meanwhile, lacks, so with the leader gone the group waits. Once the writer
+ * takes writes again it is elected.
+ */
+static int segment_stall_vote(void)
+{
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t plain_id = 0;
+	int l = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&l) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(commit_in(l, 1, plain_id, 1, &at) == 0);
+
+	int y = (l + 1) % NODES;
+	int z = (l + 2) % NODES;
+
+	rr_server_destroy(srv[z]);
+	srv[z] = NULL;
+	rr_server_test_writer_fail(srv[y], 1000000u, RR_ERR_NOSPACE);
+	CHECK(propose_commit(l, plain_id, 2, &index) == RR_OK);
+	CHECK(wait_seg_stalled(y, true) == 0);
+	CHECK(propose_commit(l, plain_id, 3, &index) == RR_OK && tick_real(200) == 0);
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_server_create(&cfgs[z], &srv[z]) == RR_OK);
+	CHECK(tick_real(rrt_ms(3000)) == 0);
+	CHECK(!rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID) &&
+	      !rr_server_is_leader(srv[z], RR_GROUP_DEFAULT_ID));
+	rr_server_test_writer_fail(srv[y], 0u, RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !rr_server_is_leader(srv[y], RR_GROUP_DEFAULT_ID);
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	return 0;
+}
+
 /*
  * A full follower does not stand for election. It holds entries that the third voter, stopped
  * meanwhile, lacks, so with the leader gone the third cannot win and the full one must not: the
@@ -12338,6 +12443,16 @@ static int test_topic_drop_writers_3(void)
 	return with_writers(3, test_topic_drop);
 }
 
+static int test_data_segment_stall_leader(void)
+{
+	return with_writers(2, segment_stall_leader);
+}
+
+static int test_data_segment_stall_vote(void)
+{
+	return with_writers(2, segment_stall_vote);
+}
+
 static const rrt_case_t cases[] = {
     RRT_CASE(cluster),
     RRT_CASE(late_founder),
@@ -12359,6 +12474,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(data_log_full),
     RRT_HOOK_CASE(data_log_full_leader),
     RRT_HOOK_CASE(data_log_full_vote),
+    RRT_HOOK_CASE(data_segment_stall_leader),
+    RRT_HOOK_CASE(data_segment_stall_vote),
     RRT_HOOK_CASE(cluster_log_fail),
     RRT_HOOK_CASE(cluster_log_full),
     RRT_HOOK_CASE(data_log_full_pool),

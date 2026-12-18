@@ -133,6 +133,11 @@ A node with the reason
 needs space in its
 .Ar txlog_dir ;
 it resumes without a restart.
+A node with the reason
+.Dq segment writes stalled
+needs space in its
+.Ar data_dir ,
+or memory, as its log says; it resumes without a restart.
 The leader role is the leader of the cluster group.
 .Pp
 The exit code is 0 when every node is ok, 6 when one is degraded or unknown, 7 when one is

@@ -35,6 +35,11 @@ struct rr_segment {
 	bool index_lost; /* an entry could not be kept: rr_segment_seqindex_write refuses */
 };
 
+#ifdef RR_TEST_HOOKS
+/* The status that rr_storage_test_segment_fail set for this block write or fsync, else RR_OK. */
+rr_status_t rr_segment_test_fail_now(void);
+#endif
+
 rr_status_t rr_segment_alloc(uint32_t block_bytes, rr_segment_t **out);
 
 /* Keep the block at pos as a sequence index entry when the rule of seqindex.h picks it. */

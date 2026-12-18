@@ -59,7 +59,10 @@ typedef struct rr_segment_config {
 	const uint8_t *kek;   /* RR_KEY_BYTES long. NULL means no encryption */
 } rr_segment_config_t;
 
-/* Fails when the file exists. Generates a random data key and stores it wrapped by the KEK. */
+/*
+ * Fails when the file exists. Generates a random data key and stores it wrapped by the KEK. On a
+ * failure, RR_ERR_NOSPACE for a full disk among them, no file is left.
+ */
 rr_status_t rr_segment_create(const rr_segment_config_t *cfg, rr_segment_t **out);
 
 /*
@@ -75,13 +78,15 @@ rr_status_t rr_segment_open(const char *path, uint32_t block_bytes, const uint8_
  * Append the messages in order. Offsets continue from rr_segment_next_offset. Topic sequences must
  * increase and commit times must not decrease. A batch writes one block per block_bytes and one for
  * the rest. A record above block_bytes gets its own block. On an error the messages before the
- * failing one are in the file. After an I/O error the segment is unusable and every later append
- * fails. buf is scratch of RR_SEGMENT_BUF_BYTES: segments of one thread can share it.
+ * failing one are in the file. RR_ERR_NOSPACE (a full disk) leaves the segment and its file as they
+ * were at the call, so the append can be tried again. After an I/O error the segment is unusable
+ * and every later append fails. buf is scratch of RR_SEGMENT_BUF_BYTES: segments of one thread can
+ * share it.
  */
 rr_status_t rr_segment_append_batch(rr_segment_t *seg, uint8_t *buf, const rr_message_view_t *msgs,
                                     size_t count, rr_offset_t *last_offset);
 
-/* Flush appended data to stable storage. */
+/* Flush appended data to stable storage. A failure breaks the segment and is RR_ERR_IO. */
 rr_status_t rr_segment_sync(rr_segment_t *seg);
 
 /* Start writing the appended bytes to the disk without waiting. A failure breaks the segment. */

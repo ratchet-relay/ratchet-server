@@ -6,12 +6,16 @@
 
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/core/log.h"
+#include "ratchet/txn/apply.h"
 #include "ratchet/txn/flusher.h"
 #include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 /* As often as the writer tries the disk again: one ERROR for each try that finds it still full. */
 #define FULL_WARN_US ((uint64_t) RR_FLUSHER_FULL_RETRY_MS_DEFAULT * 1000u)
+
+/* As often as a stalled writer tries its run again. */
+#define SEG_WARN_US ((uint64_t) RR_APPLY_WRITER_RETRY_MS * 1000u)
 
 /* A leader that cannot write hands the group to the best voter. note tells the ERROR what it did.
  */
@@ -114,6 +118,56 @@ void rr_srvfull_tick(rr_server_group_t *g)
 	             srv->cfg.global.txlog_dir,
 	             (unsigned long long) ((now - g->full_since_us) / 1000000u),
 	             (unsigned long long) (last > synced ? last - synced : 0u));
+}
+
+void rr_srvsegfull_tick(rr_server_group_t *g)
+{
+	rr_status_t why = RR_OK;
+	uint64_t since = 0;
+	bool stalled = g->replay.apply != NULL && g->consensus != NULL &&
+	               rr_apply_writers_stalled(g->replay.apply, &why, &since);
+	const struct rr_server *srv = g->srv;
+	uint64_t now = 0;
+
+	if ((!stalled && !g->seg_full) || rr_srvclock_us(&now) != RR_OK) {
+		return;
+	}
+
+	if (stalled != g->seg_full) {
+		g->seg_full = stalled;
+		rr_server_ext_sync(g);
+
+		if (!stalled) {
+			RR_LOG_INFO("the topic segments of group %s take writes again after %llu s, and the "
+			            "group applies entries again (group id = %u)",
+			            rr_server_group_name(srv, g->id),
+			            (unsigned long long) ((now - g->seg_full_since_us) / 1000000u),
+			            (unsigned) g->id);
+			return;
+		}
+
+		g->seg_full_since_us = since < now ? since : now;
+	} else if (now - g->seg_full_warn_us < SEG_WARN_US) {
+		return;
+	}
+
+	char note[128];
+
+	g->seg_full_warn_us = now;
+	hand_off(g, note, sizeof(note));
+
+	uint64_t committed = rr_consensus_commit_index(g->consensus);
+	uint64_t written = rr_apply_written_index(g->replay.apply);
+	bool disk = why == RR_ERR_NOSPACE;
+
+	RR_LOG_ERROR("a writer of the topic segments of group %s found %s, so the group applies no "
+	             "entry on this node until %s; the writer tries again each second%s (group id = "
+	             "%u, data_dir = %s, status %d, stalled for %llu s, entries waiting = %llu)",
+	             rr_server_group_name(srv, g->id), disk ? "the disk full" : "no memory",
+	             disk ? "space is freed" : "memory is freed", note, (unsigned) g->id,
+	             srv->cfg.global.data_dir, (int) why,
+	             (unsigned long long) ((now - g->seg_full_since_us) / 1000000u),
+	             (unsigned long long) (committed > written ? committed - written : 0u));
 }
 
 rr_status_t rr_srvfull_propose(rr_server_group_t *g, uint8_t kind, size_t len,

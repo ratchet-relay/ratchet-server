@@ -8,16 +8,19 @@
 #include "ratchet/core/limits.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/format/drop_payload.h"
 #include "ratchet/format/hdrblock.h"
 #include "ratchet/format/principal_hash.h"
 #include "ratchet/format/record.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/storage_test.h"
 #include "ratchet/storage/topic_reader.h"
 #include "ratchet/txn/apply.h"
 
@@ -83,6 +86,13 @@ static uint8_t *prepared[ENTRIES_MAX];
 static size_t prepared_len[ENTRIES_MAX];
 
 static _Atomic uint64_t wakes;
+
+/* The writers' clock, moved by hand, and the runs of the writers' side that fail before a write. */
+static _Atomic uint64_t clock_us = 1;
+#ifdef RR_TEST_HOOKS
+static _Atomic uint32_t fail_runs;
+static _Atomic int fail_st;
+#endif
 
 static rr_status_t rm_visit(const char *name, void *ctx);
 
@@ -267,6 +277,28 @@ static void on_wake(void *ctx)
 	atomic_fetch_add(&wakes, 1u);
 }
 
+static rr_status_t test_now(uint64_t *us)
+{
+	*us = atomic_load(&clock_us);
+	return RR_OK;
+}
+
+#ifdef RR_TEST_HOOKS
+/* Any writer thread. Only the writers' side fails: the reference writes every run. */
+static rr_status_t test_fail(void *ctx)
+{
+	uint32_t n = atomic_load(&fail_runs);
+
+	while (ctx == &app && n != 0) {
+		if (atomic_compare_exchange_weak(&fail_runs, &n, n - 1u)) {
+			return (rr_status_t) atomic_load(&fail_st);
+		}
+	}
+
+	return RR_OK;
+}
+#endif
+
 static rr_topic_def_t make_def(uint32_t parts, uint64_t segment_bytes)
 {
 	rr_topic_def_t d;
@@ -291,7 +323,11 @@ static int new_apply(side_t *s, uint8_t *buf, uint32_t writers, bool manual,
 	rr_apply_topic_ops_t ops = {.open_topic = op_open, .roll = op_roll, .ctx = s};
 	rr_apply_log_ops_t log = {read_prepare, NULL};
 	rr_apply_writers_config_t wc = {
-	    .count = writers, .manual = manual, .wake = on_wake, .ctx = NULL};
+	    .count = writers, .manual = manual, .wake = on_wake, .ctx = s, .now = test_now};
+
+#ifdef RR_TEST_HOOKS
+	wc.test_fail = test_fail;
+#endif
 
 	/* Only the writers' side stalls: the reference makes no index at all. */
 	if (stall_seals && s == &app) {
@@ -954,6 +990,310 @@ static int test_checkpoint_abandon(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* Drain until it gives want: a writer thread tries again on its own, at most a second later. */
+static int drain_until(rr_apply_t *w, rr_status_t want)
+{
+	for (int i = 0; i < 4000; i++) {
+		if (rr_apply_writers_drain(w) == want) {
+			return 0;
+		}
+
+		rr_clock_sleep_ms(1);
+	}
+
+	fprintf(stderr, "FAIL the drain never gave status %d\n", (int) want);
+	return 1;
+}
+
+/* Drain until the writer took the failure the hook had left: one try more. */
+static int wait_fail_taken(rr_apply_t *w)
+{
+	for (int i = 0; i < 4000 && atomic_load(&fail_runs) != 0; i++) {
+		CHECK(rr_apply_writers_drain(w) != RR_OK);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(atomic_load(&fail_runs) == 0);
+	return 0;
+}
+
+/*
+ * A run that finds the disk full (or no memory) stays queued: the drain gives the status without
+ * a wait, the apply is not broken, the run is tried again only once a second passed on the
+ * writers' clock, and once it is written every file is the reference's.
+ */
+static int test_stall_and_retry(void)
+{
+	rr_status_t kinds[2] = {RR_ERR_NOSPACE, RR_ERR_NOMEM};
+
+	for (int k = 0; k < 2; k++) {
+		for (int manual = 1; manual >= 0; manual--) {
+			rr_topic_def_t d = make_def(2, 256u * KB);
+			rr_apply_t *r;
+			rr_apply_t *w;
+			rr_topic_reader_t *reader = NULL;
+			uint64_t next = 1;
+			uint32_t rolls = 0;
+			rr_status_t why = RR_OK;
+			uint64_t since = 0;
+
+			CHECK(setup(0, 0) == 0);
+			CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+			CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+			CHECK(rr_topic_reader_open(app.dir, 2, NULL, 1, &reader) == RR_OK);
+			CHECK(apply_range(r, w, 2, 5) == 0);
+			CHECK(rr_apply_writers_drain(w) == RR_OK);
+			CHECK(!rr_apply_writers_stalled(w, &why, &since));
+
+			uint64_t start = atomic_load(&clock_us);
+
+			atomic_store(&fail_st, (int) kinds[k]);
+			atomic_store(&fail_runs, 2u);
+			CHECK(apply_range(r, w, 5, 8) == 0);
+			CHECK(drain_until(w, kinds[k]) == 0);
+			CHECK(rr_apply_writers_stalled(w, &why, &since) && why == kinds[k] && since == start);
+			CHECK(atomic_load(&fail_runs) == 1u);
+
+			/* Not before the second is over, also when the apply comes back. */
+			atomic_store(&clock_us, start + 999999u);
+			CHECK(rr_apply_writers_drain(w) == kinds[k]);
+			CHECK(rr_apply_writers_poll(w) == RR_OK);
+			rr_clock_sleep_ms(manual != 0 ? 0u : 20u);
+			CHECK(atomic_load(&fail_runs) == 1u);
+
+			atomic_store(&clock_us, start + 1000000u);
+			CHECK(wait_fail_taken(w) == 0);
+			CHECK(rr_apply_writers_drain(w) == kinds[k]);
+			CHECK(rr_apply_writers_stalled(w, &why, &since) && since == start);
+
+			CHECK(apply_range(r, w, 8, 10) == 0);
+			atomic_store(&clock_us, start + 2000000u);
+			CHECK(drain_until(w, RR_OK) == 0);
+			CHECK(!rr_apply_writers_stalled(w, &why, &since));
+			CHECK(rr_apply_writers_drain(w) == RR_OK && rr_apply_written_index(w) == 9u);
+			CHECK(read_to(reader, atomic_load(rr_apply_topic_visible(w, TOPIC)), &next) == 0);
+			CHECK(next == atomic_load(rr_apply_topic_visible(r, TOPIC)) && next > 1);
+			rr_topic_reader_close(reader);
+			rr_apply_destroy(r);
+			rr_apply_destroy(w);
+			CHECK(same_files(2, &rolls) == 0 && rolls > 0);
+			clean();
+		}
+	}
+
+	return 0;
+}
+
+/* Apply entry n to the reference; true in *rolled when its files of partition 0 grew. */
+static int ref_entry(rr_apply_t *r, uint64_t n, rr_txlog_entry_t *e, bool *rolled)
+{
+	uint32_t files = ref.files[0];
+
+	CHECK(make_commit(n, 300, KB, e) == 0);
+	CHECK(rr_apply_entry(r, e) == RR_OK);
+	*rolled = ref.files[0] != files;
+	return 0;
+}
+
+/*
+ * A run whose roll is done but whose append finds the disk full: the retry appends to the new
+ * file and does not roll again. Its sync of the old file is the first write the hook counts.
+ */
+static int test_roll_kept(void)
+{
+	for (int manual = 1; manual >= 0; manual--) {
+		rr_topic_def_t d = make_def(1, 256u * KB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		uint32_t rolls = 0;
+		bool rolled = false;
+		rr_txlog_entry_t e;
+		uint64_t n = 2;
+
+		CHECK(setup(0, 0) == 0);
+		CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+
+		for (; !rolled; n++) {
+			CHECK(ref_entry(r, n, &e, &rolled) == 0);
+
+			if (rolled) {
+				rr_storage_test_segment_fail(2, RR_ERR_NOSPACE);
+			}
+
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+			CHECK(drain_until(w, rolled ? RR_ERR_NOSPACE : RR_OK) == 0);
+		}
+
+		rr_storage_test_segment_fail(0, RR_OK);
+		CHECK(app.files[0] == ref.files[0]);
+		atomic_store(&clock_us, atomic_load(&clock_us) + 1000000u);
+		CHECK(drain_until(w, RR_OK) == 0);
+		CHECK(app.files[0] == ref.files[0]);
+		CHECK(make_commit(n, 300, KB, &e) == 0);
+		CHECK(rr_apply_entry(r, &e) == RR_OK && rr_apply_entry(w, &e) == RR_OK);
+		CHECK(rr_apply_writers_drain(w) == RR_OK);
+		CHECK(atomic_load(rr_apply_topic_visible(w, TOPIC)) ==
+		      atomic_load(rr_apply_topic_visible(r, TOPIC)));
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		CHECK(same_files(1, &rolls) == 0 && rolls > 0);
+		clean();
+	}
+
+	return 0;
+}
+
+/*
+ * Entries past what a stalled writer's ring holds wait in its spill and are applied without a
+ * wait. A writeback skips the stalled writer. The payloads they read stay until they are written.
+ */
+static int test_spill(void)
+{
+	for (int manual = 1; manual >= 0; manual--) {
+		rr_topic_def_t d = make_def(1, MB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		rr_topic_reader_t *reader = NULL;
+		uint64_t next = 1;
+		uint32_t rolls = 0;
+
+		CHECK(setup(0, 0) == 0);
+		CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+		CHECK(rr_topic_reader_open(app.dir, 1, NULL, 1, &reader) == RR_OK);
+		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 1000000u);
+
+		/* The ring holds 8 of these: 4 more spill. */
+		for (uint64_t n = 2; n < 14; n++) {
+			rr_txlog_entry_t e;
+
+			CHECK(make_commit(n, 4096, 64, &e) == 0);
+			CHECK(rr_apply_entry(r, &e) == RR_OK);
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+			CHECK(rr_apply_writeback_all(w) == RR_OK);
+			release_written(w);
+		}
+
+		CHECK(rr_apply_written_index(w) == 1);
+		CHECK(rr_apply_writers_drain(w) == RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 0u);
+		atomic_store(&clock_us, atomic_load(&clock_us) + 1000000u);
+
+		/* The writer empties its ring; only the apply moves the spill, so written stops at 9. */
+		for (int i = 0; i < 10000 && manual == 0 && rr_apply_written_index(w) < 9u; i++) {
+			rr_clock_sleep_ms(1);
+		}
+
+		rr_clock_sleep_ms(manual != 0 ? 0u : 20u);
+		CHECK(manual != 0 || rr_apply_written_index(w) == 9u);
+		CHECK(drain_until(w, RR_OK) == 0);
+		CHECK(rr_apply_written_index(w) == 13u);
+		release_written(w);
+		CHECK(read_to(reader, atomic_load(rr_apply_topic_visible(w, TOPIC)), &next) == 0);
+		CHECK(next == 1u + 12u * 4096u);
+		rr_topic_reader_close(reader);
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		CHECK(same_files(1, &rolls) == 0 && rolls > 0);
+		clean();
+	}
+
+	return 0;
+}
+
+/*
+ * A stalled writer stops without its runs: the ones in the ring, the spilled ones, and a roll the
+ * stalled run made are all let go. The memory of the apply's tag comes back to where it was.
+ */
+static int test_stop_stalled(void)
+{
+	for (int manual = 1; manual >= 0; manual--) {
+		rr_topic_def_t d = make_def(1, 256u * KB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		rr_txlog_entry_t e;
+		bool rolled = false;
+		uint64_t n = 2;
+		rr_mem_stats_t before;
+		rr_mem_stats_t after;
+
+		CHECK(setup(0, 0) == 0);
+		rr_mem_get_stats(RR_MEM_TXN, &before);
+		CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+
+		for (; !rolled; n++) {
+			CHECK(ref_entry(r, n, &e, &rolled) == 0);
+
+			if (rolled) {
+				rr_storage_test_segment_fail(2, RR_ERR_NOSPACE);
+			}
+
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+			CHECK(drain_until(w, rolled ? RR_ERR_NOSPACE : RR_OK) == 0);
+		}
+
+		rr_storage_test_segment_fail(0, RR_OK);
+		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 1000000u);
+
+		for (uint64_t end = n + 10; n < end; n++) {
+			CHECK(make_commit(n, 4096, 64, &e) == 0);
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+		}
+
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		atomic_store(&fail_runs, 0u);
+		free_kept();
+		close_side(&ref);
+		close_side(&app);
+		rr_mem_get_stats(RR_MEM_TXN, &after);
+		CHECK(after.used_bytes == before.used_bytes);
+		clean();
+	}
+
+	return 0;
+}
+
+/*
+ * A drop that finds a stalled writer changes nothing and gives the status: the entry is applied
+ * again after a restart.
+ */
+static int test_drop_after_stall(void)
+{
+	for (int manual = 1; manual >= 0; manual--) {
+		rr_topic_def_t d = make_def(1, MB);
+		rr_apply_t *w;
+		rr_txlog_entry_t e;
+		rr_drop_t drop = {.topic_id = TOPIC};
+		uint8_t pay[RR_DROP_PAYLOAD_MAX_BYTES];
+		size_t len = 0;
+
+		CHECK(setup(0, 0) == 0);
+		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 1000000u);
+		CHECK(make_commit(2, 100, 64, &e) == 0);
+		CHECK(rr_apply_entry(w, &e) == RR_OK);
+		CHECK(drain_until(w, RR_ERR_NOSPACE) == 0);
+		snprintf(drop.name, sizeof(drop.name), "%s", d.name);
+		CHECK(rr_drop_encode(&drop, pay, &len) == RR_OK);
+		e = entry_of(3, RR_TXLOG_TOPIC_DROP, pay, len);
+		CHECK(rr_apply_entry(w, &e) == RR_ERR_NOSPACE);
+		CHECK(rr_apply_topic_count(w) == 1);
+		atomic_store(&fail_runs, 0u);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+	return 0;
+}
+#endif
+
 int main(void)
 {
 	rr_header_t h = {
@@ -982,6 +1322,13 @@ int main(void)
 	failed |= test_writer_failure_stops_the_apply();
 	failed |= test_checkpoint_at_the_barrier();
 	failed |= test_checkpoint_abandon();
+#ifdef RR_TEST_HOOKS
+	failed |= test_stall_and_retry();
+	failed |= test_roll_kept();
+	failed |= test_spill();
+	failed |= test_stop_stalled();
+	failed |= test_drop_after_stall();
+#endif
 
 	rr_free(values);
 	rr_free(scratch);

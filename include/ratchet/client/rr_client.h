@@ -669,6 +669,12 @@ rrc_status_t rrc_topic_ext(rrc_conn_t *conn, const char *name, const rrc_topic_e
  * stay right, but the ids wait in memory: look for disk errors in the node's log.
  */
 #define RRC_HEALTH_INDEX_STALLED 32u
+/*
+ * A writer of the topic segments of a group on the node found the disk full in data_dir, or no
+ * memory. The node does not lead that group and applies none of its entries until space or memory
+ * is freed; it then resumes without a restart.
+ */
+#define RRC_HEALTH_SEGMENT_STALLED 64u
 
 /*
  * The health of the node of this connection, leader or not: it is not redirected. Needs monitor
