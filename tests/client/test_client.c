@@ -1164,7 +1164,7 @@ static int test_reject(void)
 	rrc_topic_ext_change_free(ch);
 
 	CHECK(rrc_connect(o, &u) == RRC_OK);
-	CHECK(rrc_last_rejection(u)->code == 0);
+	CHECK(rrc_last_rejection(u)->code == 0 && strcmp(rrc_last_rejection(u)->ext, "") == 0);
 	CHECK(rrc_publish(u, "vr_orders", id1, NULL, 0, "bad", 3, NULL, 0, &result) ==
 	      RRC_ERR_REJECTED);
 	j = rrc_last_rejection(u);
@@ -1179,7 +1179,8 @@ static int test_reject(void)
 	CHECK(rrc_publish(u, "vr_orders", id3, NULL, 0, "bad", 3, NULL, 0, &result) ==
 	      RRC_ERR_REJECTED);
 	CHECK(rrc_publish(u, "vr_missing", id3, NULL, 0, "bad", 3, NULL, 0, &result) == RRC_ERR_SERVER);
-	CHECK(rrc_last_rejection(u)->code == 0);
+	j = rrc_last_rejection(u);
+	CHECK(j->code == 0 && strcmp(j->ext, "") == 0 && strcmp(j->text, "") == 0);
 
 	rrc_close(u);
 	rrc_close(a);

@@ -58,7 +58,8 @@ if(RR_TEST_BASH AND RR_TEST_OPENSSL)
 				${CMAKE_CURRENT_BINARY_DIR}/testdata/install_pkg_config ${CMAKE_INSTALL_PREFIX}
 				${_rr_pc_libdir} ${_rr_pc_includedir} ${PROJECT_VERSION} ${RR_TEST_PKG_CONFIG}
 				${CMAKE_C_COMPILER} "${CMAKE_C_FLAGS} ${_rr_pc_san}"
-				"${CMAKE_EXE_LINKER_FLAGS} ${_rr_pc_san}" ${RR_VERSION_TEXT_FILE})
+				"${CMAKE_EXE_LINKER_FLAGS} ${_rr_pc_san}" ${RR_VERSION_TEXT_FILE}
+				${RR_CLIENT_SOVERSION})
 	else()
 		message(STATUS "No pkg-config: the install_pkg_config test is not built")
 	endif()

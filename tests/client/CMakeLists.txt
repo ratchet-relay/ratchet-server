@@ -83,6 +83,9 @@ add_test(NAME client_version_string COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT
 	-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/client_version_string
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_version_string.cmake)
 
+add_test(NAME client_soversion COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_soversion.cmake)
+
 # client_abi: on a release branch every public struct of rr_client.h keeps its size and members
 # (RELEASING.md). client_abi_sizes prints each sizeof; the cut writes rr_client.abi beside this file
 # with the client_abi_baseline target. Main has no rr_client.abi, and the test is skipped.
@@ -108,6 +111,11 @@ set(abi_args -DSRC_DIR=${PROJECT_SOURCE_DIR} -DSIZES=$<TARGET_FILE:client_abi_si
 add_test(NAME client_abi COMMAND ${CMAKE_COMMAND} ${abi_args} -DMODE=check
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_client_abi.cmake)
 set_tests_properties(client_abi PROPERTIES SKIP_REGULAR_EXPRESSION "client_abi: skipped")
+add_test(NAME client_abi_self COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${PROJECT_SOURCE_DIR}
+	-DSIZES=$<TARGET_FILE:client_abi_sizes> -DHEADER=${rr_client_h}
+	-DVERSION=${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+	-DWORK=${CMAKE_CURRENT_BINARY_DIR}/client_abi_self
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_client_abi_self.cmake)
 add_custom_target(client_abi_baseline
 	COMMAND ${CMAKE_COMMAND} ${abi_args} -DMODE=write
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/check_client_abi.cmake

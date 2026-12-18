@@ -35,14 +35,24 @@ versions, and `0.1-dev+<commit>` would fail a `>= 0.1.0` check on main.
 
 ## The patch rule for librr_client
 
-A patch release never changes the size or the members of a public struct in `rr_client.h`. A
-change to one is the next minor release, also for a security fix: ship it fast, under the number
-that says what it is. The rule is for librr_client only, not the server.
+A patch release never changes the size or the members of a public struct in `rr_client.h`, and
+never changes or removes a function; it may add one. A change to either is the next minor release,
+also for a security fix: ship it fast, under the number that says what it is. The rule is for
+librr_client only, not the server.
+
+The library file carries the minor while the major is 0, and only the major from 1.0:
+`librr_client.so.0.1` (`librr_client.0.1.dylib` on macOS) for every 0.1.x. A program linked
+against 0.1 loads a 0.1.x library and no other minor. Main keeps the version of the last cut until
+the next one, so a build of main has the same file name as that release line: install a build of
+main only where no release is installed. `librr_protobuf` keeps `.so.0`.
 
 The check: at the cut, `tests/client/rr_client.abi` is written on the release branch. It lists
-every public struct with its size and members. `ctest client_abi` compares every build with it and
-names each struct that changed, is new or is gone; without the file (main) it is skipped. The
-`client-abi` job fails a pull request into a release branch that has no such file.
+every public struct with its size and members, and every function with its declaration. `ctest
+client_abi` compares every build with it and names each struct that changed, is new or is gone,
+and each function that changed or is gone; without the file (main) it is skipped. On main,
+`ctest client_abi_self` writes a baseline into the build folder and checks against it, so that a
+header the check cannot read fails before the cut. The `client-abi` job fails a pull request into
+a release branch that has no such file.
 
 ## Fixes on a release branch
 

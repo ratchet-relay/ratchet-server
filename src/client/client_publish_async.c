@@ -134,8 +134,8 @@ static rrc_status_t answer(rrc_conn_t *c, uint8_t type, size_t len, uint32_t req
 		}
 
 		c->rejection.code = j.code;
-		snprintf(c->rejection.ext, sizeof(c->rejection.ext), "%s", j.ext);
-		snprintf(c->rejection.text, sizeof(c->rejection.text), "%s", j.text);
+		snprintf(c->rej_ext, sizeof(c->rej_ext), "%s", j.ext);
+		snprintf(c->rej_text, sizeof(c->rej_text), "%s", j.text);
 		done->reject_code = j.code;
 		done->status = RRC_ERR_REJECTED;
 		return RRC_OK;

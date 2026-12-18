@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Usage: test_install_pkg_config.sh <cmake> <build dir> <work dir> <prefix> <libdir> <includedir>
-#            <version> <pkg-config> <cc> <cflags> <ldflags> <version file>
+#            <version> <pkg-config> <cc> <cflags> <ldflags> <version file> <client soversion>
 # Installs the build into a DESTDIR at its configured prefix and checks the pkg-config files of
 # librr_client and librr_protobuf: version (the numbers), version_string (the text of the build's
 # rr_version.txt), paths, and a program that compiles, links and runs
-# with the flags they give. <libdir> and <includedir> are full paths; <cflags> and <ldflags> are
+# with the flags they give. librr_client carries <client soversion> in its soname, and the program
+# needs that name. <libdir> and <includedir> are full paths; <cflags> and <ldflags> are
 # the flags the libraries were built with (sanitizers), split on spaces.
 set -u
 
@@ -21,6 +22,7 @@ CC=$9
 CFLAGS=${10}
 LDFLAGS=${11}
 VERSION_STRING=$(cat "${12}") || exit 1
+SOVERSION=${13}
 DEST=$WORK/dest
 unset PKG_CONFIG_SYSROOT_DIR
 FAILS=0
@@ -112,6 +114,51 @@ EOF
 
 check_program librr_client "$WORK/client.c"
 check_program librr_protobuf "$WORK/protobuf.c"
+
+# check_soname: the installed librr_client names itself with SOVERSION, and the program needs that.
+check_soname() {
+	local lib name got
+
+	if [ "$(uname -s)" = Darwin ]; then
+		name=librr_client.$SOVERSION.dylib
+		lib=$DEST$LIBDIR/$name
+		[ -f "$lib" ] || {
+			fail "no $LIBDIR/$name in the DESTDIR"
+			return
+		}
+		got=$(otool -D "$lib" | tail -n 1) || fail "otool -D $name failed"
+
+		case "$got" in
+			*/"$name") ;;
+			*) fail "$name: install name is '$got', want .../$name" ;;
+		esac
+
+		otool -L "$WORK/librr_client" | grep -q "/$name " \
+			|| fail "the program does not need $name: $(otool -L "$WORK/librr_client")"
+		return
+	fi
+
+	command -v readelf > /dev/null || {
+		fail "readelf is missing: the soname cannot be checked"
+		return
+	}
+	name=librr_client.so.$SOVERSION
+	lib=$DEST$LIBDIR/$name
+	[ -f "$lib" ] || {
+		fail "no $LIBDIR/$name in the DESTDIR"
+		return
+	}
+	got=$(readelf -d "$lib" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
+
+	if [ "$got" != "$name" ]; then
+		fail "$name: SONAME is '$got', want '$name'"
+	fi
+
+	readelf -d "$WORK/librr_client" | grep -q "(NEEDED).*\[$name\]" \
+		|| fail "the program does not need $name: $(readelf -d "$WORK/librr_client" | grep NEEDED)"
+}
+
+check_soname
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS check(s) failed" >&2

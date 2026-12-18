@@ -117,6 +117,11 @@ program finds the headers and the library with `pkg-config --cflags --libs librr
 `lib/pkgconfig` of the install to `PKG_CONFIG_PATH` when the prefix is not one that pkg-config
 searches. The paths in them come from the configure-time prefix, as above.
 
+The client library file carries the minor version: `librr_client.so.0.1` (`librr_client.0.1.dylib`
+on macOS), so a program built against 0.1 loads any 0.1.x release and no other minor. The header
+`ratchet/client/rr_client.h` states how its objects and results are made, read and freed;
+`RELEASING.md` states what a patch release may change.
+
 ### Test builds
 
 The build above is the production build. It has no test-only code: `RR_TEST_HOOKS` is off by

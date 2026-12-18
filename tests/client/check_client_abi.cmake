@@ -2,10 +2,12 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-# A patch release of librr_client never changes the size or the members of a public struct
-# (RELEASING.md). At the cut, MODE=write (the client_abi_baseline target) writes BASELINE on the
-# release branch. MODE=check (ctest client_abi) compares this build with it and names every struct
-# that changed, is new or is gone. Without BASELINE (main) the test is skipped.
+# A patch release of librr_client never changes the size or the members of a public struct, and
+# never changes or removes a function (RELEASING.md). At the cut, MODE=write (the
+# client_abi_baseline target) writes BASELINE on the release branch. MODE=check (ctest client_abi)
+# compares this build with it and names every struct that changed, is new or is gone, and every
+# function that changed or is gone; a new function is allowed. Without BASELINE (main) the test is
+# skipped.
 # Input: SRC_DIR, SIZES (the program that prints each sizeof), HEADER, BASELINE, VERSION (X.Y), MODE.
 
 include(${SRC_DIR}/cmake/rr_client_abi.cmake)
@@ -25,6 +27,7 @@ foreach(line IN LISTS out_lines)
 endforeach()
 
 rr_client_abi_read(${HEADER} names body)
+rr_client_abi_read_functions(${HEADER} fnames fn)
 
 foreach(name IN LISTS names)
 	if(NOT DEFINED size_${name})
@@ -33,7 +36,8 @@ foreach(name IN LISTS names)
 endforeach()
 
 if(MODE STREQUAL "write")
-	set(text "# The public structs of librr_client ${VERSION}: size and members, without comments.\n")
+	set(text "# The public structs of librr_client ${VERSION}: size and members, without comments,\n")
+	string(APPEND text "# then its functions.\n")
 	string(APPEND text "# Written at the cut by the client_abi_baseline target (RELEASING.md). Do not\n")
 	string(APPEND text "# edit: every patch release of ${VERSION} keeps each line as it is.\n")
 	string(APPEND text "version ${VERSION}\npointer ${size_pointer}\n")
@@ -41,6 +45,11 @@ if(MODE STREQUAL "write")
 	foreach(name IN LISTS names)
 		rr_client_abi_decode(members "${body_${name}}")
 		string(APPEND text "${name} ${size_${name}} ${members}\n")
+	endforeach()
+
+	foreach(name IN LISTS fnames)
+		rr_client_abi_decode(decl "${fn_${name}}")
+		string(APPEND text "function ${name} ${decl}\n")
 	endforeach()
 
 	file(WRITE "${BASELINE}" "${text}")
@@ -57,6 +66,7 @@ file(READ "${BASELINE}" text)
 rr_client_abi_encode(text "${text}")
 string(REPLACE "\n" ";" lines "${text}")
 set(base_names "")
+set(base_fnames "")
 set(base_version "")
 set(base_pointer "")
 
@@ -67,6 +77,9 @@ foreach(line IN LISTS lines)
 		set(base_version ${CMAKE_MATCH_1})
 	elseif(line MATCHES "^pointer ([0-9]+)$")
 		set(base_pointer ${CMAKE_MATCH_1})
+	elseif(line MATCHES "^function (rrc_[a-z0-9_]+) (.*)$")
+		list(APPEND base_fnames ${CMAKE_MATCH_1})
+		set(base_fn_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
 	elseif(line MATCHES "^([a-z0-9_]+) ([0-9]+) (.*)$")
 		list(APPEND base_names ${CMAKE_MATCH_1})
 		set(base_size_${CMAKE_MATCH_1} ${CMAKE_MATCH_2})
@@ -115,12 +128,24 @@ foreach(name IN LISTS names)
 	endif()
 endforeach()
 
+foreach(name IN LISTS base_fnames)
+	if(NOT name IN_LIST fnames)
+		list(APPEND bad "${name}(): in the ${VERSION} baseline, gone from rr_client.h")
+	elseif(NOT base_fn_${name} STREQUAL fn_${name})
+		rr_client_abi_decode(was "${base_fn_${name}}")
+		rr_client_abi_decode(now "${fn_${name}}")
+		string(REPLACE ";" "@" was "${was}")
+		string(REPLACE ";" "@" now "${now}")
+		list(APPEND bad "${name}(): declaration changed\n    ${VERSION}: ${was}\n    now: ${now}")
+	endif()
+endforeach()
+
 if(bad)
 	list(JOIN bad "\n  " shown)
 	string(REPLACE "@" ";" shown "${shown}")
-	message(FATAL_ERROR "client_abi: a patch release of ${VERSION} keeps every public struct of "
-		"rr_client.h as it is (RELEASING.md). A change to one is the next minor release.\n  "
-		"${shown}")
+	message(FATAL_ERROR "client_abi: a patch release of ${VERSION} keeps every public struct and "
+		"function of rr_client.h as it is, and may add functions (RELEASING.md). A change to one is "
+		"the next minor release.\n  ${shown}")
 endif()
 
-message("client_abi: every public struct is as in ${VERSION}")
+message("client_abi: every public struct and function is as in ${VERSION}")
