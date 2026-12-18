@@ -39,6 +39,7 @@
 /* Answers by request id: the first request of a connection object has id 1. */
 static uint8_t ok[WINDOW + 3u][RR_NET_PUBLISH_OK_FIXED + 1u];
 static uint8_t conflict[RR_NET_PUBLISH_OK_FIXED + 1u];
+static uint8_t conflict_first[RR_NET_PUBLISH_OK_FIXED + 1u];
 static uint8_t denied[RR_NET_ERROR_BYTES];
 static uint8_t rejected[RR_NET_EXT_REJECTED_FIXED + RR_NET_EXT_NAME_BYTES + RR_NET_EXT_TEXT_BYTES];
 static size_t rejected_len;
@@ -66,19 +67,82 @@ static rrc_status_t send_tag(rrc_conn_t *c, uint64_t tag)
 	return rrc_publish_send(c, "orders", msg_id, NULL, 0, "v", 1, NULL, 0, tag);
 }
 
-/* Poll until want answers are in out, or 5 s pass. */
+/* Poll until want answers are copied into out, or about 5 s pass. */
 static int poll_all(rrc_conn_t *c, rrc_publish_done_t *out, size_t want)
 {
 	size_t got = 0;
 
-	for (int round = 0; round < 50 && got < want; round++) {
-		size_t n = 0;
+	for (size_t round = 0; round < 50u + want && got < want; round++) {
+		const rrc_publish_done_t *d = NULL;
 
-		CHECK(rrc_publish_poll(c, 100, out + got, want - got, &n) == RRC_OK);
-		got += n;
+		CHECK(rrc_publish_poll(c, 100, &d) == RRC_OK);
+
+		if (d != NULL) {
+			out[got++] = *d;
+		}
 	}
 
 	CHECK(got == want);
+	return 0;
+}
+
+/* Poll up to 2 s for one answer. */
+static const rrc_publish_done_t *poll_one(rrc_conn_t *c)
+{
+	const rrc_publish_done_t *d = NULL;
+
+	return rrc_publish_poll(c, 2000, &d) == RRC_OK ? d : NULL;
+}
+
+/*
+ * An answer stays as it was until the next poll: a send and a refused request leave it. The next
+ * answer replaces it whole, and a poll with nothing unanswered gives NULL.
+ */
+static int test_poll_pointer(void)
+{
+	static const rrc_publish_done_t other = {99, RRC_ERR_IO, 0, 0, 0};
+	fs_t fs = {0};
+	rrc_conn_t *c = NULL;
+	const rrc_publish_done_t *d = &other;
+	int result = -1;
+
+	CHECK(fs_listen(&fs) == 0);
+
+	const fs_step_t steps[] = {
+	    ACCEPT(),
+	    EXPECT(),
+	    EXPECT(),
+	    SEND(RR_NET_FRAME_PUBLISH_OK, conflict_first, sizeof(conflict_first)),
+	    SEND(RR_NET_FRAME_ERROR, denied, sizeof(denied)),
+	    EXPECT(),
+	    SEND(RR_NET_FRAME_PUBLISH_OK, ok[3], sizeof(ok[3])),
+	    END()};
+
+	CHECK(start(&fs, steps, COUNT(steps), &c) == 0);
+	CHECK(rrc_publish_poll(c, 0, &d) == RRC_OK && d == NULL);
+	CHECK(send_tag(c, 1) == RRC_OK && send_tag(c, 2) == RRC_OK);
+
+	const rrc_publish_done_t *first = poll_one(c);
+
+	CHECK(first != NULL && first->tag == 1 && first->status == RRC_OK);
+	CHECK(first->result == RRC_PUBLISH_CONFLICT);
+	CHECK(send_tag(c, 3) == RRC_OK);
+	CHECK(rrc_publish(c, "orders", msg_id, NULL, 0, "v", 1, NULL, 0, &result) == RRC_ERR_PENDING);
+	CHECK(first->tag == 1 && first->status == RRC_OK && first->result == RRC_PUBLISH_CONFLICT);
+
+	const rrc_publish_done_t *second = poll_one(c);
+
+	CHECK(second != NULL && second->tag == 2 && second->status == RRC_ERR_SERVER);
+	CHECK(second->server_error == RRC_SRV_DENIED);
+
+	const rrc_publish_done_t *third = poll_one(c);
+
+	CHECK(third != NULL && third->tag == 3 && third->status == RRC_OK);
+	CHECK(third->result == RRC_PUBLISH_OK && third->server_error == 0 && third->reject_code == 0);
+	d = &other;
+	CHECK(rrc_publish_poll(c, 0, &d) == RRC_OK && d == NULL);
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
 	return 0;
 }
 
@@ -256,8 +320,7 @@ static int test_wait(void)
 {
 	fs_t fs = {0};
 	rrc_conn_t *c = NULL;
-	rrc_publish_done_t d[2];
-	size_t n = 9;
+	const rrc_publish_done_t *d = NULL;
 
 	CHECK(fs_listen(&fs) == 0);
 
@@ -265,10 +328,10 @@ static int test_wait(void)
 	                           SEND(RR_NET_FRAME_PUBLISH_OK, ok[1], sizeof(ok[1])), END()};
 
 	CHECK(start(&fs, steps, COUNT(steps), &c) == 0);
-	CHECK(rrc_publish_poll(c, 0, d, 2, &n) == RRC_OK && n == 0);
+	CHECK(rrc_publish_poll(c, 0, &d) == RRC_OK && d == NULL);
 	CHECK(send_tag(c, 1) == RRC_OK);
-	CHECK(rrc_publish_poll(c, 0, d, 2, &n) == RRC_OK && n == 0);
-	CHECK(rrc_publish_poll(c, 2000, d, 2, &n) == RRC_OK && n == 1 && d[0].status == RRC_OK);
+	CHECK(rrc_publish_poll(c, 0, &d) == RRC_OK && d == NULL);
+	CHECK(rrc_publish_poll(c, 2000, &d) == RRC_OK && d != NULL && d->status == RRC_OK);
 	rrc_close(c);
 	CHECK(fs_join(&fs) == 0);
 	return 0;
@@ -338,10 +401,10 @@ static int test_args(void)
 	fs_t fs = {0};
 	rrc_conn_t *c = NULL;
 	rrc_publish_done_t d[1];
+	const rrc_publish_done_t *one = NULL;
 	const uint8_t zero[RRC_ID_BYTES] = {0};
 	const char *host = NULL;
 	uint16_t port = 0;
-	size_t n = 0;
 
 	CHECK(fs_listen(&fs) == 0);
 
@@ -353,10 +416,8 @@ static int test_args(void)
 	CHECK(rrc_publish_send(c, "orders", zero, NULL, 0, NULL, 0, NULL, 0, 0) == RRC_ERR_ARG);
 	CHECK(rrc_publish_send(c, NULL, msg_id, NULL, 0, NULL, 0, NULL, 0, 0) == RRC_ERR_ARG);
 	CHECK(rrc_publish_send(c, "orders", msg_id, NULL, 1, NULL, 0, NULL, 0, 0) == RRC_ERR_ARG);
-	CHECK(rrc_publish_poll(NULL, 0, d, 1, &n) == RRC_ERR_ARG);
-	CHECK(rrc_publish_poll(c, 0, NULL, 1, &n) == RRC_ERR_ARG);
-	CHECK(rrc_publish_poll(c, 0, d, 0, &n) == RRC_ERR_ARG);
-	CHECK(rrc_publish_poll(c, 0, d, 1, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_publish_poll(NULL, 0, &one) == RRC_ERR_ARG);
+	CHECK(rrc_publish_poll(c, 0, NULL) == RRC_ERR_ARG);
 	CHECK(rrc_redirect_target(NULL, &host, &port) == RRC_ERR_ARG);
 	CHECK(rrc_publish_pending(NULL) == 0 && rrc_publish_pending(c) == 0);
 	CHECK(send_tag(c, 1) == RRC_OK);
@@ -385,6 +446,7 @@ static int setup(void)
 	}
 
 	rr_net_publish_ok_encode(5, &st_conflict, 1, conflict, &len);
+	rr_net_publish_ok_encode(1, &st_conflict, 1, conflict_first, &len);
 	rr_net_error_encode(&e, denied);
 	CHECK(rr_net_ext_rejected_encode(&j, rejected, &rejected_len) == RR_OK);
 	CHECK(rr_net_redirect_encode(&r, redirect, &redirect_len) == RR_OK);
@@ -412,6 +474,7 @@ int main(void)
 	CHECK(test_wrong_answer(RR_NET_FRAME_EXT_REJECTED, rejected, rejected_len) == 0);
 	CHECK(test_wrong_answer(RR_NET_FRAME_REDIRECT, redirect, redirect_len) == 0);
 	CHECK(test_wait() == 0);
+	CHECK(test_poll_pointer() == 0);
 	CHECK(test_stale_error_write_timeout() == 0);
 	CHECK(test_close_after_reset() == 0);
 	puts("publish_async: ok");

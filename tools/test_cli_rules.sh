@@ -146,6 +146,7 @@ row rr_publish - header trace-id:abc "${CONN[@]}" --id=00000000-0000-0000-0000-0
 row rr_health - host 127.0.0.1 "${CONN[@]}"
 row rr_cluster list-groups host 127.0.0.1 "${CONN[@]}"
 row rr_bench compare metric commit_p50 "$WORK/none-a.json" "$WORK/none-b.json"
+row rr_bench publish client library --topic=orders "${CONN[@]}"
 
 conn_row rr_topic list-topics
 conn_row rr_acl drop-principal spiffe://rr.test/svc

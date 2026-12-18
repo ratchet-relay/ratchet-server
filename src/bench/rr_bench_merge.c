@@ -60,13 +60,14 @@ rr_status_t bench_merge_check(const bench_record_t *first, const bench_record_t 
 
 	/* Latencies of requests of another shape do not add up to one. */
 	if (pa->batch != pb->batch || pa->txn != pb->txn || pa->ack_none != pb->ack_none ||
-	    pa->message_size != pb->message_size) {
+	    pa->message_size != pb->message_size || pa->library != pb->library) {
 		fprintf(err,
-		        "rr_bench: cannot merge publish runs of another batch, txn, ack_none or "
-		        "message_size (%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 ", %" PRIu64
-		        " %" PRIu64 " %" PRIu64 " %" PRIu64 ")\n",
-		        pa->batch, pa->txn, pa->ack_none, pa->message_size, pb->batch, pb->txn,
-		        pb->ack_none, pb->message_size);
+		        "rr_bench: cannot merge publish runs of another batch, txn, ack_none, "
+		        "message_size or client (%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
+		        " %s, %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %s)\n",
+		        pa->batch, pa->txn, pa->ack_none, pa->message_size,
+		        pa->library != 0 ? "library" : "frames", pb->batch, pb->txn, pb->ack_none,
+		        pb->message_size, pb->library != 0 ? "library" : "frames");
 		return RR_ERR_INVALID;
 	}
 

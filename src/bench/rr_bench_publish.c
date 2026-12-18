@@ -18,6 +18,7 @@
 
 _Static_assert(BENCH_PUB_BATCH_MAX == RR_NET_PUBLISH_COUNT_MAX, "a request is one PUBLISH frame");
 _Static_assert(BENCH_CONNECTIONS_MAX <= UINT16_MAX + 1u, "the connection takes 2 bytes of an id");
+_Static_assert(sizeof(((rr_record_t *) 0)->idem_key) == RRC_ID_BYTES, "one message id");
 
 /* A thread that waits wakes this often to see whether the run was stopped. */
 #define STEP_MS 100u
@@ -172,6 +173,12 @@ rr_status_t bench_publish_check(const bench_publish_t *c)
 		why = "--count and --duration do not go together";
 	} else if (c->count == 0 && c->duration_us == 0) {
 		why = "--count or --duration is required";
+	} else if (c->library && c->txn) {
+		why = "--client=library does not go with --txn=on: the library publishes outside a "
+		      "transaction";
+	} else if (c->library && c->ack_none) {
+		why = "--client=library does not go with --ack=none: the library asks for a reply to each "
+		      "publish";
 	} else if (c->batch > 1u && !c->txn) {
 		why = "--batch above 1 needs --txn=on: a publish alone carries one message";
 	} else if (c->ack_none && c->txn) {
@@ -287,26 +294,33 @@ static void broken(worker_t *w, rrc_status_t st)
 	w->used = 0;
 }
 
-/* Write message seq of this connection into the PUBLISH body at out. */
-static rr_status_t put_message(worker_t *w, uint64_t planned, uint8_t *out, size_t cap, size_t *len)
+/* Message seq of this connection: its id into id, its header into the value. */
+static void next_message(worker_t *w, uint64_t planned, uint8_t *id)
 {
 	const bench_publish_run_t *run = w->run;
-	rr_record_t rec = {0};
 
-	rr_put_le64(rec.idem_key, run->c.run_id);
-	rr_put_le16(rec.idem_key + 8, (uint16_t) w->index);
-	rr_put_le16(rec.idem_key + 10, (uint16_t) w->seq);
-	rr_put_le32(rec.idem_key + 12, (uint32_t) (w->seq >> 16));
+	rr_put_le64(id, run->c.run_id);
+	rr_put_le16(id + 8, (uint16_t) w->index);
+	rr_put_le16(id + 10, (uint16_t) w->seq);
+	rr_put_le32(id + 12, (uint32_t) (w->seq >> 16));
 
 	memcpy(w->value, BENCH_PUB_MARKER, 4);
 	rr_put_le64(w->value + 4, run->c.run_id);
 	rr_put_le32(w->value + 12, w->index);
 	rr_put_le64(w->value + 16, w->seq);
 	rr_put_le64(w->value + 24, run->wall0_us + (planned - run->t0_us));
-	rec.value = w->value;
-	rec.value_len = run->c.message_bytes;
 	w->seq++;
-	return rr_net_publish_msg_encode(run->c.topic, &rec, out, cap, len);
+}
+
+/* Write the next message of this connection into the PUBLISH body at out. */
+static rr_status_t put_message(worker_t *w, uint64_t planned, uint8_t *out, size_t cap, size_t *len)
+{
+	rr_record_t rec = {0};
+
+	next_message(w, planned, rec.idem_key);
+	rec.value = w->value;
+	rec.value_len = w->run->c.message_bytes;
+	return rr_net_publish_msg_encode(w->run->c.topic, &rec, out, cap, len);
 }
 
 static void push(worker_t *w, uint32_t id, uint8_t reply, uint64_t planned, uint32_t messages,
@@ -391,6 +405,25 @@ static rrc_status_t send_txn(worker_t *w, uint64_t planned)
 	return rc;
 }
 
+/* One message through rrc_publish_send; its tag is the low 32 bits of its sequence. */
+static rrc_status_t send_library(worker_t *w, uint64_t planned)
+{
+	const bench_publish_t *c = &w->run->c;
+	uint8_t id[RRC_ID_BYTES];
+	uint32_t tag = (uint32_t) w->seq;
+
+	next_message(w, planned, id);
+
+	rrc_status_t rc =
+	    rrc_publish_send(w->conn, c->topic, id, NULL, 0, w->value, c->message_bytes, NULL, 0, tag);
+
+	if (rc == RRC_OK) {
+		push(w, tag, RR_NET_FRAME_PUBLISH_OK, planned, 1u, true);
+	}
+
+	return rc;
+}
+
 /* Send the next request. With --ack=none it is done once it is written. */
 static rrc_status_t send_request(worker_t *w, uint64_t planned, uint64_t now)
 {
@@ -408,6 +441,8 @@ static rrc_status_t send_request(worker_t *w, uint64_t planned, uint64_t now)
 
 	if (c->txn) {
 		rc = send_txn(w, planned);
+	} else if (c->library) {
+		rc = send_library(w, planned);
 	} else {
 		rc = send_publish(w, RR_NET_PUBLISH_ALONE,
 		                  c->ack_none ? RR_NET_ACK_NONE : RR_NET_ACK_COMMIT, 1u, planned, &id);
@@ -598,6 +633,65 @@ static rrc_status_t read_reply(worker_t *w, uint32_t wait_ms)
 	return take_reply(w, type, len, now);
 }
 
+/* One answer of rrc_publish_poll, for the oldest message that awaits one. */
+static rrc_status_t take_answer(worker_t *w, const rrc_publish_done_t *d, uint64_t now)
+{
+	if (w->used == 0 || (uint32_t) d->tag != w->slots[w->head].request_id) {
+		return RRC_ERR_PROTOCOL;
+	}
+
+	if (d->status == RRC_ERR_REDIRECT) {
+		w->pub.redirects++;
+		return RRC_ERR_REDIRECTS;
+	}
+
+	if (d->status == RRC_ERR_SERVER) {
+		server_fail(w, d->server_error);
+		w->head_failed = true;
+	} else if (d->status == RRC_ERR_REJECTED) {
+		fail(w, RRC_ERR_REJECTED);
+		w->head_failed = true;
+	} else if (d->status != RRC_OK) {
+		return (rrc_status_t) d->status;
+	} else if (d->result == RRC_PUBLISH_CONFLICT) {
+		w->head_conflicts++;
+	}
+
+	slot_t s = w->slots[w->head];
+
+	w->head = (w->head + 1u) % w->slot_cap;
+	w->used--;
+	w->progress_us = now;
+	end_request(w, &s, now);
+	return RRC_OK;
+}
+
+/* Wait up to wait_ms for the first answer, then take every answer that came. */
+static rrc_status_t read_answers(worker_t *w, uint32_t wait_ms)
+{
+	const rrc_publish_done_t *d = NULL;
+	uint64_t now = 0;
+	rrc_status_t rc = rrc_publish_poll(w->conn, wait_ms, &d);
+
+	if (rc != RRC_OK || d == NULL) {
+		return rc;
+	}
+
+	if (!now_us(w->run, &now)) {
+		return RRC_ERR_IO;
+	}
+
+	while (rc == RRC_OK && d != NULL) {
+		rc = take_answer(w, d, now);
+
+		if (rc == RRC_OK) {
+			rc = rrc_publish_poll(w->conn, 0, &d);
+		}
+	}
+
+	return rc;
+}
+
 /* Whether the request of number next is in the run, and when it is due. */
 static bool due(worker_t *w, uint64_t now, uint64_t *planned)
 {
@@ -656,7 +750,7 @@ static void work_loop(worker_t *w)
 
 			uint32_t wait = more && w->open < c->inflight ? wait_ms_until(now, planned) : STEP_MS;
 
-			rc = read_reply(w, wait);
+			rc = c->library ? read_answers(w, wait) : read_reply(w, wait);
 		}
 
 		if (rc != RRC_OK) {
@@ -688,6 +782,17 @@ static rrc_status_t setup(worker_t *w)
 		        "limits (max_frame_bytes = %u, max_message_bytes = %u)\n",
 		        w->frame_cap, (unsigned) run->c.message_bytes, (unsigned) info->max_frame_bytes,
 		        (unsigned) info->max_message_bytes);
+		return RRC_ERR_ARG;
+	}
+
+	if (run->c.library && run->c.inflight > info->max_in_flight) {
+		if (w->index == 0) {
+			fprintf(stderr,
+			        "rr_bench: --inflight = %u is above the node's client_max_in_flight = %u: "
+			        "--client=library sends no more than that\n",
+			        (unsigned) run->c.inflight, (unsigned) info->max_in_flight);
+		}
+
 		return RRC_ERR_ARG;
 	}
 
@@ -1006,6 +1111,7 @@ rr_status_t bench_publish_finish(bench_publish_run_t *run, bench_report_t *r)
 		r->pub.txn = c->txn ? 1u : 0u;
 		r->pub.ack_none = c->ack_none ? 1u : 0u;
 		r->pub.message_size = c->message_bytes;
+		r->pub.library = c->library ? 1u : 0u;
 		bench_report_add(r, &run->before, &after);
 	}
 

@@ -38,6 +38,22 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-18 · PR 351 · C API: rrc_publish_poll gives one answer by pointer
+
+- `rrc_publish_poll(conn, wait_ms, &done)` gives the next answer, in send order, as a
+  `const rrc_publish_done_t *` that the library owns, or NULL when no answer came within `wait_ms`
+  (at once when none is unanswered). The `out`, `cap` and `count` arguments are gone: call it again
+  for the next answer, with `wait_ms` 0 to take only what has come. A NULL `conn` or `out` is
+  `RRC_ERR_ARG`. Impact: required: calls with the old arguments no longer compile.
+- The answer stays valid until the next `rrc_publish_poll` or `rrc_close`; `rrc_publish_send` and
+  other calls on the connection leave it. `rrc_last_rejection` and `rrc_redirect_target` now
+  always describe the answer just given. Impact: required: an SDK that kept answers in its own
+  array copies each one before the next poll.
+- `rrc_publish_done_t` keeps its members; it is read by pointer and only grows at the end.
+  Impact: none.
+- `rrc_header_t` never changes, like `struct iovec`: callers keep building arrays of it. The
+  library checks its layout at build time. Impact: none.
+
 ### 2026-12-18 · PR 348 · C API: topic, node, group and ACL lists are list objects
 
 - `rrc_topic_list`, `rrc_node_list`, `rrc_group_list` and `rrc_acl_list` give an opaque list

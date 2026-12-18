@@ -152,6 +152,7 @@ struct rrc_conn {
 	uint32_t pub_lost; /* the first pub_lost of them are answered pub_lost_status */
 	rrc_status_t pub_lost_status;
 	rrci_buf_t pub_buf;
+	rrc_publish_done_t pub_done; /* the answer the last rrc_publish_poll gave */
 	uint16_t redirect_port;
 	char redirect_host[RR_NET_HOST_MAX + 1]; /* of the last RRC_ERR_REDIRECT given, else empty */
 	rrci_result_t result;
