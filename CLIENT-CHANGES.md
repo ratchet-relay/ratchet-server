@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-18 · PR TBD · C API: rrc_publish_poll gives one answer by pointer
+### 2026-12-18 · PR 351 · C API: rrc_publish_poll gives one answer by pointer
 
 - `rrc_publish_poll(conn, wait_ms, &done)` gives the next answer, in send order, as a
   `const rrc_publish_done_t *` that the library owns, or NULL when no answer came within `wait_ms`
