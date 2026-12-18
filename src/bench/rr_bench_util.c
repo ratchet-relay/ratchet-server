@@ -41,3 +41,34 @@ uint32_t bench_txn_batch(uint32_t message_bytes, uint32_t batch, uint64_t txn_ma
 
 	return fit < batch ? (uint32_t) fit : batch;
 }
+
+rr_status_t bench_node_options(const bench_node_t *n, rrc_options_t **out)
+{
+	rrc_options_t *o = NULL;
+	rrc_status_t rc = rrc_options_new(&o);
+
+	if (rc == RRC_OK) {
+		rc = rrc_options_set_node(o, n->host, n->port);
+	}
+
+	if (rc == RRC_OK) {
+		rc = rrc_options_set_tls(o, n->cert_file, n->key_file, n->ca_file);
+	}
+
+	if (rc == RRC_OK) {
+		rc = rrc_options_set_server_id(o, n->server_id);
+	}
+
+	if (rc == RRC_OK) {
+		rc = rrc_options_set_timeout_ms(o, n->timeout_ms);
+	}
+
+	if (rc != RRC_OK) {
+		rrc_options_free(o);
+		*out = NULL;
+		return rc == RRC_ERR_NOMEM ? RR_ERR_NOMEM : RR_ERR_INVALID;
+	}
+
+	*out = o;
+	return RR_OK;
+}

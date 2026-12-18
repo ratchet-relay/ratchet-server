@@ -20,6 +20,7 @@ typedef struct worker {
 
 struct bench_connect_run {
 	bench_connect_t c;
+	rrc_options_t *opts; /* built from c.conn, read by every thread */
 	bench_sample_t before;
 	uint64_t start_us;
 	uint64_t end_us;          /* of a run with a duration, else UINT64_MAX */
@@ -167,7 +168,7 @@ static void *work(void *arg)
 		}
 
 		rrc_conn_t *conn = NULL;
-		rrc_status_t st = rrc_connect(&c->conn, &conn);
+		rrc_status_t st = rrc_connect(run->opts, &conn);
 
 		if (!now_us(run, &now)) {
 			rrc_close(conn);
@@ -211,9 +212,14 @@ rr_status_t bench_connect_start(const bench_connect_t *c, bench_connect_run_t **
 
 	run->c = *c;
 
-	rr_status_t st = rr_mutex_init(&run->lock);
+	rr_status_t st = bench_node_options(&c->conn, &run->opts);
+
+	if (st == RR_OK) {
+		st = rr_mutex_init(&run->lock);
+	}
 
 	if (st != RR_OK) {
+		rrc_options_free(run->opts);
 		rr_free(run);
 		return st;
 	}
@@ -237,6 +243,7 @@ rr_status_t bench_connect_start(const bench_connect_t *c, bench_connect_run_t **
 		atomic_store(&run->stop, true);
 		join_started(run);
 		rr_mutex_destroy(&run->lock);
+		rrc_options_free(run->opts);
 		rr_free(run);
 		return st;
 	}
@@ -287,6 +294,7 @@ rr_status_t bench_connect_finish(bench_connect_run_t *run, bench_report_t *r)
 	}
 
 	rr_mutex_destroy(&run->lock);
+	rrc_options_free(run->opts);
 	rr_free(run);
 	return st;
 }

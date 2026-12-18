@@ -130,26 +130,46 @@ typedef enum rrc_server_error {
 
 typedef struct rrc_conn rrc_conn_t;
 
-typedef struct rrc_options {
-	const char *host; /* a name or an address */
-	uint16_t port;
-	const char *cert_file; /* the client certificate (PEM), its SPIFFE ID is the principal */
-	const char *key_file;
-	const char *ca_file; /* the CA that signed the server certificates */
-	/*
-	 * The SPIFFE ID every node must present, or a prefix that ends in '*', or NULL to check only
-	 * the chain. A redirect reaches other nodes, so use a prefix when more than one node can
-	 * answer.
-	 */
-	const char *server_id;
-	/*
-	 * Connect, read and write, 0 means 10,000. A request with no reply by then returns
-	 * RRC_ERR_TIMEOUT: its outcome is unknown, the link is closed, and the next call opens it
-	 * again to the same node.
-	 */
-	uint32_t timeout_ms;
-	uint32_t max_redirects; /* redirects one request follows, 0 means 5 */
-} rrc_options_t;
+/*
+ * The options of a connection. A connect reads them and never changes them, so one object may
+ * serve many connects, on several threads, while no thread sets it. Each setter copies its
+ * strings, returns RRC_ERR_ARG for a NULL object or a bad value and RRC_ERR_NOMEM when a copy
+ * fails, and keeps the old value then.
+ */
+typedef struct rrc_options rrc_options_t;
+
+/* A new object with no node and no TLS files, and every limit at its default. */
+rrc_status_t rrc_options_new(rrc_options_t **out);
+
+/* Safe with NULL. */
+void rrc_options_free(rrc_options_t *opts);
+
+/* The node to connect to: a name or an address of 1 to RRC_NODE_HOST_MAX bytes, a port not 0. */
+rrc_status_t rrc_options_set_node(rrc_options_t *opts, const char *host, uint16_t port);
+
+/*
+ * The client certificate (PEM, its SPIFFE ID is the principal), its key and the CA that signed
+ * the server certificates. Each is a path that is not empty.
+ */
+rrc_status_t rrc_options_set_tls(rrc_options_t *opts, const char *cert_file, const char *key_file,
+                                 const char *ca_file);
+
+/*
+ * The SPIFFE ID every node must present, or a prefix that ends in '*', of 1 to
+ * RRC_ACL_PRINCIPAL_MAX bytes; NULL checks only the chain, as a new object does. A redirect
+ * reaches other nodes, so use a prefix when more than one node can answer.
+ */
+rrc_status_t rrc_options_set_server_id(rrc_options_t *opts, const char *server_id);
+
+/*
+ * Connect, read and write, 0 means 10,000. A request with no reply by then returns
+ * RRC_ERR_TIMEOUT: its outcome is unknown, the link is closed, and the next call opens it again
+ * to the same node.
+ */
+rrc_status_t rrc_options_set_timeout_ms(rrc_options_t *opts, uint32_t timeout_ms);
+
+/* The redirects one request follows, 0 means 5. */
+rrc_status_t rrc_options_set_max_redirects(rrc_options_t *opts, uint32_t max_redirects);
 
 typedef struct rrc_server_info {
 	uint64_t session_id;
@@ -248,7 +268,10 @@ typedef struct rrc_acl_changed {
 	uint64_t log_index; /* 0 when the batch changed nothing and no entry was written */
 } rrc_acl_changed_t;
 
-/* Open a TLS 1.3 connection and do the hello. On success *out is the connection. */
+/*
+ * Open a TLS 1.3 connection and do the hello. On success *out is the connection. RRC_ERR_ARG when
+ * opts is NULL or has no node or no TLS files.
+ */
 rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
 
 /*
@@ -260,7 +283,7 @@ rrc_status_t rrc_connect(const rrc_options_t *opts, rrc_conn_t **out);
 rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *server_error);
 
 /*
- * Change the connect, read and write limit of the connection, as timeout_ms of rrc_options_t; 0
+ * Change the connect, read and write limit of the connection, as rrc_options_set_timeout_ms; 0
  * means 10,000. It takes effect at once, also on an open link. RRC_ERR_ARG for a NULL conn,
  * RRC_ERR_IO when the socket refuses the limit.
  */
@@ -781,7 +804,7 @@ typedef struct rrc_found_joiner {
  * of the cluster and its settings, with itself as a learner, and tell it to save both and start as
  * a member.
  * cluster is a connection to a member, and base gives the files and options for the connection to
- * the new node (base host and port name the node of cluster). Needs admin on "*". When the cluster
+ * the new node (the node of base names the node of cluster). Needs admin on "*". When the cluster
  * already lists the address, the call asks that node for its node list and changes nothing: RRC_OK
  * when it is a member or answers RRC_SRV_FOUNDED, RRC_ERR_SERVER with out->server_error
  * RRC_SRV_BUSY when it answers RRC_SRV_FORMING (a removal of the address has not applied yet: call
@@ -806,9 +829,9 @@ typedef struct rrc_found_wait {
 } rrc_found_wait_t;
 
 /*
- * Wait for a founding to finish. base gives the files and the options of the connection (its host
- * and port are ignored). Each pass connects to every named node and reads its node list, and it
- * repeats about every 500 ms until wait_ms passes. A connect in a pass takes at most 2 s. RRC_OK
+ * Wait for a founding to finish. base gives the files and the options of the connection (its node
+ * is ignored and may be unset). Each pass connects to every named node and reads its node list, and
+ * it repeats about every 500 ms until wait_ms passes. A connect in a pass takes at most 2 s. RRC_OK
  * when the leader applied the founding member list, lists every named node and holds a health
  * report of each. Until the list is applied the leader answers MEMBER_ADD with RRC_SRV_BUSY.
  * RRC_ERR_TIMEOUT when wait_ms passed first: *out shows what was missing. RRC_ERR_ARG for a bad
@@ -1005,15 +1028,15 @@ typedef struct rrc_batch {
 /*
  * Connect and subscribe to a topic under a subscription name (1 to RRC_SUB_NAME_MAX bytes). Needs
  * consume on the topic. The request follows a redirect to the node that serves the consumer, so
- * opts->server_id is a prefix when more than one node can answer. copts may be NULL for the
+ * the server_id of opts is a prefix when more than one node can answer. copts may be NULL for the
  * defaults. A second consumer of one name stands by and gets no messages until the first is gone.
  * The first is gone when it closes: the standby goes on right after its last acknowledgment. It is
  * also gone when its node hears nothing from the group leader for [consume] owner_timeout: the
  * standby may get again what was acknowledged within the last [consume] ack_flush_interval, and
  * the first gets no more messages. A new group leader needs nothing from the caller.
  * copts->start applies only when no consumer of the name is open: a standby keeps the place.
- * RRC_ERR_ARG: a NULL or empty name, a name that is too long, opts->host longer than
- * RRC_NODE_HOST_MAX, batch_max_messages above RRC_BATCH_MESSAGES_MAX, an unknown start, a
+ * RRC_ERR_ARG: opts NULL or with no node or no TLS files, a NULL or empty name, a name that is too
+ * long, batch_max_messages above RRC_BATCH_MESSAGES_MAX, an unknown start, a
  * keepalive_ms other than 0 outside RRC_CONSUMER_KEEPALIVE_MIN_MS (100, our choice; the server
  * takes 1,000) to RRC_CONSUMER_KEEPALIVE_MAX_MS, node_count above RRC_CONSUMER_NODES_MAX, nodes
  * NULL with a count, or a node with an empty host or port 0. RRC_ERR_SERVER: the server refused,
@@ -1044,14 +1067,14 @@ void rrc_consumer_close(rrc_consumer_t *consumer);
  * RRC_SRV_UNKNOWN_TOPIC, RRC_SRV_DENIED, RRC_SRV_CURSOR_BEHIND_RETENTION or RRC_SRV_BAD_REQUEST in
  * rrc_consumer_server_error); every later call returns it too.
  *
- * Reconnect: a call on a closed connection first dials one round, once each in this order: the
- * node that served last (left out when it sent RRC_SRV_STOPPING), opts->host, then copts->nodes;
+ * Reconnect: a call on a closed connection first dials one round, once each in this order: the node
+ * that served last (left out when it sent RRC_SRV_STOPPING), the node of opts, then copts->nodes;
  * an address is tried once. A round after a failed one starts at the address after the last one
  * tried and goes around, so that calls with a short timeout_ms, or behind a node that hangs, still
- * reach every address in turn; a round after a connection that worked starts at its node. Each
- * try follows redirects and subscribes with RRC_START_RESUME, whatever copts->start was, so
- * messages that were not acknowledged come again. The first try always runs; no later one starts
- * after timeout_ms, and each is bounded by opts->timeout_ms. The round never sleeps. When every try
+ * reach every address in turn; a round after a connection that worked starts at its node. Each try
+ * follows redirects and subscribes with RRC_START_RESUME, whatever copts->start was, so messages
+ * that were not acknowledged come again. The first try always runs; no later one starts after
+ * timeout_ms, and each is bounded by the timeout of opts. The round never sleeps. When every try
  * fails the call returns the last one's failure at once, for example RRC_ERR_SERVER with
  * RRC_SRV_BUSY (see rrc_not_taken): the caller waits and calls again. A refusal for good ends the
  * consumer with RRC_ERR_ENDED. A connection that drops during the call (a failed read, a pushed

@@ -47,6 +47,7 @@ typedef struct worker {
 
 struct bench_consume_run {
 	bench_consume_t c;
+	rrc_options_t *opts; /* built from c.conn, read by every thread */
 	bench_sample_t before;
 	uint64_t t0_us;
 	uint64_t wall0_us;
@@ -317,7 +318,8 @@ static rrc_status_t open_consumer(worker_t *w, const rrc_consumer_options_t *cop
 	uint32_t wait = OPEN_WAIT_FIRST_MS;
 	uint64_t start = 0;
 	uint64_t now = 0;
-	rrc_status_t rc = rrc_consumer_open(&c->conn, c->topic, w->name, copts, &w->cons, server_error);
+	rrc_status_t rc =
+	    rrc_consumer_open(run->opts, c->topic, w->name, copts, &w->cons, server_error);
 
 	if (!now_us(run, &start)) {
 		return rc;
@@ -327,7 +329,7 @@ static rrc_status_t open_consumer(worker_t *w, const rrc_consumer_options_t *cop
 	       now - start + (uint64_t) wait * 1000u < limit_us) {
 		rr_clock_sleep_ms(wait);
 		wait = wait < STEP_MS ? wait * 2u : STEP_MS;
-		rc = rrc_consumer_open(&c->conn, c->topic, w->name, copts, &w->cons, server_error);
+		rc = rrc_consumer_open(run->opts, c->topic, w->name, copts, &w->cons, server_error);
 	}
 
 	return rc;
@@ -415,6 +417,7 @@ static void free_run(bench_consume_run_t *run)
 		}
 	}
 
+	rrc_options_free(run->opts);
 	rr_free(run);
 }
 
@@ -432,6 +435,7 @@ rr_status_t bench_consume_start(const bench_consume_t *c, bench_consume_run_t **
 
 	run->c = *c;
 	run->end_us = UINT64_MAX;
+	st = bench_node_options(&c->conn, &run->opts);
 
 	while (st == RR_OK && run->c.run_id == 0) {
 		uint8_t raw[8];

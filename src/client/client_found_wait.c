@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "ratchet/client/rr_client.h"
+#include "client_conn_internal.h"
 #include "ratchet/platform/clock.h"
 
 #define POLL_MS 500u
@@ -59,8 +59,10 @@ static void ask_node(const rrc_options_t *base, const rrc_found_node_t *nodes, s
 	rrc_conn_t *c = NULL;
 	rrc_node_t *rows = NULL;
 	size_t row_count = 0;
+	char host[sizeof(nodes[i].host)];
 
-	o.host = nodes[i].host;
+	memcpy(host, nodes[i].host, sizeof(host));
+	o.host = host;
 	o.port = nodes[i].port;
 	o.timeout_ms = base->timeout_ms == 0 || base->timeout_ms > CONNECT_MS_MAX ? CONNECT_MS_MAX
 	                                                                          : base->timeout_ms;

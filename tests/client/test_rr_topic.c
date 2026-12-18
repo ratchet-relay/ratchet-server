@@ -353,22 +353,27 @@ static int pty_works(void)
 	return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
-static rrc_options_t conn_options(uint16_t port, const char *who)
+/* The object of the last call stays alive until the next: no test holds two. NULL on a failure. */
+static rrc_options_t *conn_options(uint16_t port, const char *who)
 {
-	static char cert[160];
-	static char key[160];
-	static char ca[160];
-	rrc_options_t o = {0};
+	static rrc_options_t *o;
+	char cert[160];
+	char key[160];
+	char ca[160];
 
+	rrc_options_free(o);
+	o = NULL;
 	tc_cert_path(who, cert, sizeof(cert));
 	tc_key_path(who, key, sizeof(key));
 	tc_ca_path(ca, sizeof(ca));
-	o.host = "127.0.0.1";
-	o.port = port;
-	o.cert_file = cert;
-	o.key_file = key;
-	o.ca_file = ca;
-	o.timeout_ms = 5000;
+
+	if (rrc_options_new(&o) != RRC_OK || rrc_options_set_node(o, "127.0.0.1", port) != RRC_OK ||
+	    rrc_options_set_tls(o, cert, key, ca) != RRC_OK ||
+	    rrc_options_set_timeout_ms(o, 5000) != RRC_OK) {
+		rrc_options_free(o);
+		o = NULL;
+	}
+
 	return o;
 }
 
@@ -429,7 +434,7 @@ static int test_drop(void)
 	char out[4096];
 	int leader = tc_leader();
 	uint16_t port = tc_ports[leader];
-	rrc_options_t o = conn_options(port, "admin");
+	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
 	rrc_acl_row_t rows[2];
 	rrc_acl_changed_t done;
@@ -446,7 +451,7 @@ static int test_drop(void)
 	rows[0].rule.actions = RRC_ACL_PUBLISH;
 	rows[1] = rows[0];
 	snprintf(rows[1].rule.topic, sizeof(rows[1].rule.topic), "a*");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	CHECK(rrc_acl_change(c, version, rows, 2, &done) == RRC_OK);
@@ -486,7 +491,7 @@ static int test_drop(void)
 	rrt_client_close(&raw);
 
 	/* The exact-name rule went with the topic. The prefix rule stays. */
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_acl_list(c, TC_USER, &rules, &count, &version) == RRC_OK);
 	CHECK(count == 1 && strcmp(rules[0].topic, "a*") == 0);
 	rrc_acl_free(rules);
@@ -530,7 +535,7 @@ static int test_sample(void)
 {
 	char out[4096];
 	uint16_t port = tc_ports[tc_leader()];
-	rrc_options_t o = conn_options(port, "admin");
+	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
 	rrc_acl_row_t row;
 	rrc_acl_rule_t *rules = NULL;
@@ -544,7 +549,7 @@ static int test_sample(void)
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "smp*");
 	row.rule.actions = RRC_ACL_PUBLISH;
 	CHECK(run("admin", port, "create-topic --partitions 1 --no-encryption smp") == 0);
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	CHECK(rrc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
@@ -556,7 +561,7 @@ static int test_sample(void)
 	CHECK(run("admin", port, "sample-topic smp") == 1);
 
 	o = conn_options(port, "admin");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
 	rrc_acl_free(rules);
 	row.rule.actions = RRC_ACL_CONSUME;
@@ -569,7 +574,7 @@ static int test_sample(void)
 	      0);
 
 	o = conn_options(port, "user");
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_header_t hdrs[] = {{"trace-id", 8, (const uint8_t *) "abc123", 6},
 	                       {"bin", 3, (const uint8_t *) "a\x01", 2}};
 
@@ -646,12 +651,12 @@ static int test_alter_usage(void)
 
 static int topic_info(uint16_t port, const char *name, rrc_topic_info_t *out)
 {
-	rrc_options_t o = conn_options(port, "admin");
+	rrc_options_t *o = conn_options(port, "admin");
 	rrc_conn_t *c = NULL;
 	rrc_topic_info_t *topics = NULL;
 	size_t count = 0;
 
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_topic_list(c, name, &topics, &count) == RRC_OK);
 	CHECK(count == 1);
 	*out = topics[0];
@@ -791,10 +796,10 @@ static int set_max_groups(uint64_t value)
 	rrc_cluster_settings_t s = {0};
 
 	for (int i = -1; i < TC_NODES; i++) {
-		rrc_options_t o = conn_options(tc_ports[i < 0 ? 0 : i], "admin");
+		rrc_options_t *o = conn_options(tc_ports[i < 0 ? 0 : i], "admin");
 		rrc_conn_t *c = NULL;
 
-		CHECK(rrc_connect(&o, &c) == RRC_OK);
+		CHECK(rrc_connect(o, &c) == RRC_OK);
 
 		if (i < 0) {
 			CHECK(rrc_set_setting(c, RRC_SETTING_MAX_GROUPS, value, NULL) == RRC_OK);

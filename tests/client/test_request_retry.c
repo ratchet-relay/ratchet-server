@@ -50,19 +50,18 @@ typedef struct run {
 static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max_redirects,
                     bool next, run_t *out)
 {
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_topic_drop_info_t info;
 
 	CHECK(fs_start(fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps, count) == 0);
-	o.host = "127.0.0.1";
-	o.port = fs->port;
-	o.cert_file = FAKE "/user.crt";
-	o.key_file = FAKE "/user.key";
-	o.ca_file = FAKE "/ca.crt";
-	o.timeout_ms = 5000;
-	o.max_redirects = max_redirects;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs->port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 5000) == RRC_OK);
+	CHECK(rrc_options_set_max_redirects(o, max_redirects) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 	out->st = rrc_topic_drop(c, "orders", 1, &info);
 	out->server_error = rrc_last_server_error(c);
 	out->next_st = next ? rrc_topic_drop(c, "orders", 1, &info) : RRC_OK;
@@ -181,7 +180,7 @@ static int test_not_taken(void)
 static int test_timeout_reopens(void)
 {
 	fs_t fs;
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_topic_drop_info_t info;
 
@@ -194,13 +193,12 @@ static int test_timeout_reopens(void)
 
 	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
 	               sizeof(steps) / sizeof(steps[0])) == 0);
-	o.host = "127.0.0.1";
-	o.port = fs.port;
-	o.cert_file = FAKE "/user.crt";
-	o.key_file = FAKE "/user.key";
-	o.ca_file = FAKE "/ca.crt";
-	o.timeout_ms = 1000;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs.port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 1000) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_TIMEOUT);
 	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_OK);
 	rrc_close(c);
@@ -212,7 +210,7 @@ static int test_timeout_reopens(void)
 static int test_stale_error_read_timeout(void)
 {
 	fs_t fs;
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_topic_drop_info_t info;
 
@@ -222,13 +220,12 @@ static int test_stale_error_read_timeout(void)
 
 	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
 	               sizeof(steps) / sizeof(steps[0])) == 0);
-	o.host = "127.0.0.1";
-	o.port = fs.port;
-	o.cert_file = FAKE "/user.crt";
-	o.key_file = FAKE "/user.key";
-	o.ca_file = FAKE "/ca.crt";
-	o.timeout_ms = 300;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs.port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 300) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
 
 	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);

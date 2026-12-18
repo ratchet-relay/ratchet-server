@@ -49,16 +49,15 @@ static const uint8_t msg_id[RRC_ID_BYTES] = {1};
 
 static int start(fs_t *fs, const fs_step_t *steps, size_t count, rrc_conn_t **c)
 {
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 
 	CHECK(fs_start(fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps, count) == 0);
-	o.host = "127.0.0.1";
-	o.port = fs->port;
-	o.cert_file = FAKE "/user.crt";
-	o.key_file = FAKE "/user.key";
-	o.ca_file = FAKE "/ca.crt";
-	o.timeout_ms = 2000;
-	CHECK(rrc_connect(&o, c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs->port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 2000) == RRC_OK);
+	CHECK(rrc_connect(o, c) == RRC_OK);
+	rrc_options_free(o);
 	return 0;
 }
 
@@ -280,7 +279,7 @@ static int test_stale_error_write_timeout(void)
 {
 	static uint8_t big[(1u << 20) - 4096u];
 	fs_t fs = {0};
-	rrc_options_t o = {0};
+	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	rrc_status_t st = RRC_OK;
 	uint64_t sent = 0;
@@ -292,13 +291,12 @@ static int test_stale_error_write_timeout(void)
 
 	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
 	               COUNT(steps)) == 0);
-	o.host = "127.0.0.1";
-	o.port = fs.port;
-	o.cert_file = FAKE "/user.crt";
-	o.key_file = FAKE "/user.key";
-	o.ca_file = FAKE "/ca.crt";
-	o.timeout_ms = 300;
-	CHECK(rrc_connect(&o, &c) == RRC_OK);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs.port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 300) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
 	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
 
 	while (st == RRC_OK && sent < WINDOW) {
