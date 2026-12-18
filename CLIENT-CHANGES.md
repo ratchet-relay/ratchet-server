@@ -38,7 +38,7 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
-### 2026-12-18 · PR TBD · C API and build: library file per minor, rejection by pointer, functions in the patch rule
+### 2026-12-18 · PR 355 · C API and build: library file per minor, rejection by pointer, functions in the patch rule
 
 - The library file carries the minor while the major is 0: `librr_client.so.0.1` (soname) and
   `librr_client.0.1.dylib` (install name `@rpath/librr_client.0.1.dylib`) instead of
