@@ -319,7 +319,34 @@ static int verify(uint64_t acked_commits, uint64_t acked_index, uint64_t *total_
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
 	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
-	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) >= acked_index);
+
+	/* Create may return before the entries past the synced mark are synced again and applied. */
+	uint64_t first_applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+	uint64_t applied = first_applied;
+	uint64_t ticks = 0;
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (applied < acked_index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		ticks++;
+		applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK);
+
+		if (applied < acked_index && now - start >= 10000000u) {
+			fprintf(stderr, "applied %llu < acked %llu after %llu ticks (10 s)\n",
+			        (unsigned long long) applied, (unsigned long long) acked_index,
+			        (unsigned long long) ticks);
+			rr_server_destroy(srv);
+			return 1;
+		}
+	}
+
+	printf("verify: applied at create %llu, acked %llu, ticks %llu\n",
+	       (unsigned long long) first_applied, (unsigned long long) acked_index,
+	       (unsigned long long) ticks);
 
 	if (acked_commits > 0) {
 		CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_OK);
