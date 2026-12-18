@@ -41,7 +41,7 @@ rr_status_t rr_net_client_hello_decode(const uint8_t *body, size_t len, rr_net_c
 void rr_net_server_hello_encode(const rr_net_server_hello_t *m, uint8_t *out)
 {
 	rr_put_le16(out, m->version);
-	rr_put_le16(out + 2, 0);
+	rr_put_le16(out + 2, m->flags);
 	rr_put_le32(out + 4, m->caps);
 	rr_put_le64(out + 8, m->session_id);
 	rr_put_le32(out + 16, m->max_message_bytes);
@@ -50,15 +50,28 @@ void rr_net_server_hello_encode(const rr_net_server_hello_t *m, uint8_t *out)
 	rr_put_le32(out + 28, m->txn_max_messages);
 	rr_put_le32(out + 32, m->txn_timeout_ms);
 	rr_put_le32(out + 36, m->max_in_flight);
+	rr_put_le16(out + 40, m->last_version);
+	rr_put_le16(out + 42, 0);
 }
 
 rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_server_hello_t *out)
 {
-	if (len != RR_NET_SERVER_HELLO_BYTES || rr_get_le16(body + 2) != 0) {
+	if (len != RR_NET_SERVER_HELLO_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint16_t flags = rr_get_le16(body + 2);
+	uint16_t last = rr_get_le16(body + 40);
+	bool deprecated = (flags & RR_NET_SERVER_HELLO_DEPRECATED) != 0;
+
+	if ((flags & ~RR_NET_SERVER_HELLO_DEPRECATED) != 0 || deprecated != (last != 0) ||
+	    rr_get_le16(body + 42) != 0) {
 		return RR_ERR_CORRUPT;
 	}
 
 	out->version = rr_get_le16(body);
+	out->flags = flags;
+	out->last_version = last;
 	out->caps = rr_get_le32(body + 4);
 	out->session_id = rr_get_le64(body + 8);
 	out->max_message_bytes = rr_get_le32(body + 16);
@@ -67,6 +80,67 @@ rr_status_t rr_net_server_hello_decode(const uint8_t *body, size_t len, rr_net_s
 	out->txn_max_messages = rr_get_le32(body + 28);
 	out->txn_timeout_ms = rr_get_le32(body + 32);
 	out->max_in_flight = rr_get_le32(body + 36);
+	return RR_OK;
+}
+
+rr_status_t rr_net_server_hello_version(const uint8_t *body, size_t len, uint16_t *version)
+{
+	if (len < 2) {
+		return RR_ERR_CORRUPT;
+	}
+
+	*version = rr_get_le16(body);
+	return RR_OK;
+}
+
+/* The first version of the major of v: each 0.y is a major of its own. */
+static uint16_t major_of(uint16_t v)
+{
+	return v < 0x0100u ? v : (uint16_t) (v & 0xFF00u);
+}
+
+void rr_net_server_hello_deprecation(uint16_t agreed, uint16_t node, uint16_t *flags,
+                                     uint16_t *last_version)
+{
+	if (major_of(agreed) >= major_of(node)) {
+		*flags = 0;
+		*last_version = 0;
+		return;
+	}
+
+	*flags = RR_NET_SERVER_HELLO_DEPRECATED;
+
+	if (agreed >= 0x0100u) {
+		*last_version = (uint16_t) (major_of(agreed) + 0x0100u);
+	} else {
+		/* The last 0.y is the major before 1.0. */
+		*last_version = node >= 0x0100u ? 0x0100u : (uint16_t) (agreed + 1u);
+	}
+}
+
+void rr_net_version_refused_encode(const rr_net_version_refused_t *m,
+                                   uint8_t out[RR_NET_VERSION_REFUSED_BYTES])
+{
+	rr_put_le16(out, m->min);
+	rr_put_le16(out + 2, m->max);
+}
+
+rr_status_t rr_net_version_refused_decode(const uint8_t *body, size_t len,
+                                          rr_net_version_refused_t *out)
+{
+	if (len != RR_NET_VERSION_REFUSED_BYTES) {
+		return RR_ERR_CORRUPT;
+	}
+
+	uint16_t min = rr_get_le16(body);
+	uint16_t max = rr_get_le16(body + 2);
+
+	if (min == 0 || min > max) {
+		return RR_ERR_CORRUPT;
+	}
+
+	out->min = min;
+	out->max = max;
 	return RR_OK;
 }
 

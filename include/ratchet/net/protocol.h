@@ -95,12 +95,20 @@
  * Client protocol (version 1). Node frame types are below 16 and client frame types start at 16,
  * so a type of one kind is never read as the other. Bodies are little endian. Every request has a
  * request id that its reply repeats.
- *   CLIENT_HELLO:    version (2), reserved (2), capabilities (4)
- *   SERVER_HELLO:    version (2), reserved (2), capabilities (4), session id (8), max message (4),
- *                    max frame body (4), transaction max bytes (4), transaction max messages (4),
- *                    transaction timeout ms (4), max in flight (4). The session id is also the
- *                    producer id. Max in flight is the most requests the client may send before it
- *                    reads a reply (see Pipelining).
+ *   CLIENT_HELLO:    version (2), reserved (2), capabilities (4). The version is the highest
+ *                    one the client speaks.
+ *   SERVER_HELLO:    version (2), flags (2: DEPRECATED), capabilities (4), session id (8), max
+ *                    message (4), max frame body (4), transaction max bytes (4), transaction max
+ *                    messages (4), transaction timeout ms (4), max in flight (4), last version (2),
+ *                    reserved (2). The version is the agreed one: the highest the node speaks at or
+ *                    below the client's. Every later frame of the connection is in that version.
+ *                    The session id is also the producer id. Max in flight is the most requests the
+ *                    client may send before it reads a reply (see Pipelining). DEPRECATED: the
+ *                    agreed version leaves the window at a later release; last version is then the
+ *                    first release of the last major whose nodes still accept it (0.2 is 0x0002,
+ *                    every 2.x is 0x0200), else 0.
+ *   VERSION_REFUSED: lowest version (2), highest version (2): the versions the node speaks. The
+ *                    answer to a CLIENT_HELLO below the lowest. The node closes after it.
  *   ERROR:           request id (4), code (2), reserved (2)
  *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
@@ -342,6 +350,15 @@
  */
 #define RR_NET_CLIENT_VERSION 1u
 
+/*
+ * A protocol version is major << 8 | minor; each 0.y counts as a major, so release 0.1 is 0x0001.
+ * The node speaks RR_NET_CLIENT_VERSION_MIN to RR_NET_CLIENT_VERSION (the highest).
+ * Same in every version, never changed, so any client reaches any node and gets an answer: the
+ * hello exchange uses frame header version 1, CLIENT_HELLO is 8 bytes as above, the version is the
+ * first word of SERVER_HELLO, and VERSION_REFUSED and ERROR keep their layouts.
+ */
+#define RR_NET_CLIENT_VERSION_MIN 1u
+
 /* The largest body of a client frame before the handshake is done. */
 #define RR_NET_CLIENT_PREAUTH_MAX 4096u
 
@@ -349,7 +366,9 @@
 #define RR_NET_CLIENT_BODY_SLACK (64u * 1024u)
 
 #define RR_NET_CLIENT_HELLO_BYTES 8u
-#define RR_NET_SERVER_HELLO_BYTES 40u
+#define RR_NET_SERVER_HELLO_BYTES 44u
+#define RR_NET_SERVER_HELLO_DEPRECATED 0x0001u /* a flag of SERVER_HELLO */
+#define RR_NET_VERSION_REFUSED_BYTES 4u
 #define RR_NET_CLIENT_IN_FLIGHT_MAX 256u /* the most max in flight that a SERVER_HELLO announces */
 #define RR_NET_ERROR_BYTES 8u
 #define RR_NET_REDIRECT_FIXED 15u
@@ -668,7 +687,8 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_GROUP_LIST = 73,      /* request: read one group by index */
 	RR_NET_FRAME_GROUP_INFO = 74,      /* the reply to GROUP_LIST */
 	RR_NET_FRAME_LEADER_TRANSFER = 75, /* request: move the leader of a group to a voter */
-	RR_NET_FRAME_LEADER_TRANSFER_OK = 76 /* the transfer started */
+	RR_NET_FRAME_LEADER_TRANSFER_OK = 76, /* the transfer started */
+	RR_NET_FRAME_VERSION_REFUSED = 77  /* the reply to a CLIENT_HELLO below the node's versions */
 } rr_net_frame_type_t;
 
 /* Codes of an ERROR frame. Codes marked retry may succeed when the client tries again. */

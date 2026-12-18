@@ -171,6 +171,21 @@ static int expect_hello(rrt_client_t *c, rr_net_server_hello_t *h)
 	return 0;
 }
 
+/* The next frame is a VERSION_REFUSED with this node's versions. */
+static int expect_refused(rrt_client_t *c)
+{
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+	rr_net_version_refused_t v;
+
+	CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_VERSION_REFUSED);
+	CHECK(rr_net_version_refused_decode(body, len, &v) == RR_OK);
+	CHECK(v.min == RR_NET_CLIENT_VERSION_MIN && v.max == RR_NET_CLIENT_VERSION);
+	return 0;
+}
+
 static int expect_error(rrt_client_t *c, uint16_t code)
 {
 	uint8_t type = 0;
@@ -338,10 +353,10 @@ static int test_refusals(uint16_t port)
 	unsigned before = handled;
 	uint8_t junk[RR_NET_FRAME_HEADER_BYTES];
 
-	/* A newer protocol version gets an error code and a close. */
+	/* A version below the lowest gets the node's versions and a close. */
 	CHECK(open_client(&c, port, "client") == 0);
-	CHECK(send_hello(&c, 2) == 0);
-	CHECK(expect_error(&c, RR_NET_ERR_BAD_REQUEST) == 0);
+	CHECK(send_hello(&c, 0) == 0);
+	CHECK(expect_refused(&c) == 0);
 	CHECK(expect_closed(&c) == 0);
 	rrt_client_close(&c);
 
@@ -1565,6 +1580,27 @@ static int expect_create_ok(rrt_client_t *c, uint32_t rid)
 	return 0;
 }
 
+/* A client that speaks a newer version is answered with the highest this node speaks. */
+static int test_newer_client_steps_down(uint16_t port)
+{
+	static const uint16_t asked[] = {RR_NET_CLIENT_VERSION + 1u, 0xFFFFu};
+
+	for (size_t i = 0; i < sizeof(asked) / sizeof(asked[0]); i++) {
+		rrt_client_t c;
+		rr_net_server_hello_t h;
+
+		CHECK(open_client(&c, port, "client") == 0);
+		CHECK(send_hello(&c, asked[i]) == 0);
+		CHECK(expect_hello(&c, &h) == 0);
+		CHECK(h.version == RR_NET_CLIENT_VERSION && h.flags == 0 && h.last_version == 0);
+		CHECK(send_topic_create(&c, 77) == 0);
+		CHECK(expect_create_ok(&c, 77) == 0);
+		rrt_client_close(&c);
+	}
+
+	return 0;
+}
+
 static int await_count(_Atomic unsigned *v, unsigned want, unsigned ms)
 {
 	struct timespec ts = {0, 5 * 1000000L};
@@ -1783,8 +1819,8 @@ int main(void)
 		return 1;
 	}
 
-	int rc =
-	    test_handshake_and_request(port) || test_refusals(port) || test_intermediate_client(port);
+	int rc = test_handshake_and_request(port) || test_refusals(port) ||
+	         test_intermediate_client(port) || test_newer_client_steps_down(port);
 
 	rr_net_peers_stop(p);
 

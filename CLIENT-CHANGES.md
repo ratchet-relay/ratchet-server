@@ -38,6 +38,41 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-18 · PR 359 · Protocol, C API and server behavior: protocol version negotiation, VERSION_REFUSED, deprecation in SERVER_HELLO
+
+- Protocol: the `CLIENT_HELLO` version is the highest version the client speaks. The `SERVER_HELLO`
+  version is the agreed one: the highest the node speaks at or below the client's. It may be lower
+  than what the client sent, and every later frame of the connection is in that version. A version
+  is `major << 8 | minor`, each 0.y a major: release 0.1 is 1, still the only version.
+- Protocol: new frame `VERSION_REFUSED` (77), the answer to a `CLIENT_HELLO` below the node's
+  lowest version: lowest (2), highest (2). The node closes after it. Constants
+  `RR_NET_CLIENT_VERSION_MIN` and `RR_NET_VERSION_REFUSED_BYTES`.
+- Server behavior: a `CLIENT_HELLO` above 1 now gets `SERVER_HELLO` 1 and is served in version 1;
+  before, `ERROR BAD_REQUEST` and a close. A `CLIENT_HELLO` of 0 gets `VERSION_REFUSED` {1, 1};
+  before, `ERROR BAD_REQUEST`.
+- Protocol: fixed in every version, so any client always gets an answer from any node: the hello
+  exchange uses frame header version 1, `CLIENT_HELLO` is 8 bytes, the version is the first word of
+  `SERVER_HELLO`, and `VERSION_REFUSED` and `ERROR` keep their layouts.
+- Protocol: `SERVER_HELLO` is 44 bytes, was 40. The reserved word after the version is now flags,
+  with `RR_NET_SERVER_HELLO_DEPRECATED` (1): nodes of a later release refuse the agreed version.
+  Appended: last version (2), the first release of the last major that still accepts it (0.2 is 2,
+  every 2.x is `0x0200`), nonzero exactly when the flag is set; then reserved (2), zero. A decoder
+  refuses any other flag bit, a last version that does not match the flag, and a nonzero reserved
+  word. No node sets the flag yet: it needs a node that speaks two versions.
+- C API: new status `RRC_ERR_VERSION` (-15): the node and the library share no protocol version.
+  `rrc_not_taken` is 0 for it.
+- C API: `rrc_connect_ex` takes a fourth argument, `rrc_versions_t *node_versions` (NULL ok): on
+  `RRC_ERR_VERSION` the node's range, `{0, max}` when the node named only its highest. New struct
+  `rrc_versions_t` {min, max}, `rrc_last_node_versions` (the range after a request that opened the
+  link again), `rrc_protocol_versions` (the library's own range) and `rrc_conn_deprecated` (1 and
+  the last version when the agreed version is deprecated; each open of the link sets it again).
+  The library prints nothing.
+- Tools: on `RRC_ERR_VERSION` the tools print the node's range and which side to upgrade (exit 1);
+  on a deprecated version one line on stderr after the command, exit code unchanged.
+- Impact: required. An SDK sends its highest version, accepts a `SERVER_HELLO` version from its
+  lowest up to the one it sent, decodes `VERSION_REFUSED` at the hello, decodes the 44-byte
+  `SERVER_HELLO` with its flags, and logs a warning when `DEPRECATED` is set.
+
 ### 2026-12-18 · PR 356 · Protocol, C API and server behavior: SEGMENT_STALLED, a failed group writer no longer stops the node
 
 - A writer of the topic segments of a data group that finds the disk full in `data_dir`, or no

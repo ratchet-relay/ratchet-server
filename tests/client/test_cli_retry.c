@@ -3,7 +3,8 @@
 /*
  * The command-line tools try a request again within -t when the node did not take it (BUSY,
  * STOPPING, NO_LEADER), and never when its outcome is unknown or the node refused it. rr_topic
- * drop-topic runs against a scripted server; rr_health is a probe and tries once.
+ * drop-topic runs against a scripted server; rr_health is a probe and tries once. A node that
+ * shares no protocol version, or flags the agreed one as deprecated, gets a line on stderr.
  */
 
 #include <stdatomic.h>
@@ -33,6 +34,7 @@
 #define OUT ROOT "/out.txt"
 #define ACCEPT() {FS_ACCEPT, 0, NULL, 0, 0, NULL}
 #define REFUSE(data) {FS_REFUSE, 0, (data), sizeof(data), 0, NULL}
+#define ANSWER(type, data) {FS_ANSWER, (type), (data), sizeof(data), 0, NULL}
 #define EXPECT(type) {FS_EXPECT, (type), NULL, 0, 0, NULL}
 #define SEND(type, data, len) {FS_SEND, (type), (data), (len), 0, NULL}
 #define CLOSE() {FS_CLOSE, 0, NULL, 0, 0, NULL}
@@ -51,6 +53,8 @@ static uint8_t no_leader[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t stopping[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t denied[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t hello_stopping[RR_NET_ERROR_BYTES];
+static uint8_t hello_deprecated[RR_NET_SERVER_HELLO_BYTES];
+static uint8_t version_refused[RR_NET_VERSION_REFUSED_BYTES];
 static uint8_t dry_ok[IDS_MAX + 1u][RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
 static uint8_t real_ok[IDS_MAX + 1u][RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
 static size_t drop_ok_len;
@@ -104,6 +108,22 @@ static int output_has(const char *text)
 	return strstr(buf, text) != NULL;
 }
 
+static int output_ends_with(const char *text)
+{
+	char buf[4096];
+	FILE *f = fopen(OUT, "rb");
+	size_t n = 0;
+	size_t len = strlen(text);
+
+	if (f != NULL) {
+		n = fread(buf, 1, sizeof(buf) - 1u, f);
+		fclose(f);
+	}
+
+	buf[n] = '\0';
+	return n >= len && strcmp(buf + n - len, text) == 0;
+}
+
 static int show_output_on_fail(int rc)
 {
 	char buf[4096];
@@ -134,6 +154,7 @@ static int test_busy_then_ok(void)
 	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic orders", steps, sizeof(steps) / sizeof(steps[0]),
 	               &r) == 0);
 	CHECK(r.code == 5);
+	CHECK(!output_has("deprecated"));
 	return 0;
 }
 
@@ -326,6 +347,15 @@ static int setup(void)
 
 	rr_net_error_encode(&e, hello_stopping);
 
+	rr_net_server_hello_t sh = {.version = RR_NET_CLIENT_VERSION,
+	                            .max_in_flight = 16,
+	                            .flags = RR_NET_SERVER_HELLO_DEPRECATED,
+	                            .last_version = 0x0002};
+	rr_net_version_refused_t vr = {0x0003, 0x0005};
+
+	rr_net_server_hello_encode(&sh, hello_deprecated);
+	rr_net_version_refused_encode(&vr, version_refused);
+
 	for (uint32_t id = 1; id <= IDS_MAX; id++) {
 		rr_net_error_t b = {id, RR_NET_ERR_BUSY};
 		rr_net_error_t l = {id, RR_NET_ERR_NO_LEADER};
@@ -355,6 +385,35 @@ static int setup(void)
 	return rc;
 }
 
+/* No common version: the node's range and which side to upgrade, exit 1, no retry. */
+static int test_version_refused(void)
+{
+	const fs_step_t steps[] = {ANSWER(RR_NET_FRAME_VERSION_REFUSED, version_refused)};
+	run_t r;
+
+	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic orders", steps, sizeof(steps) / sizeof(steps[0]),
+	               &r) == 0);
+	CHECK(r.code == 1);
+	CHECK(output_has("rr_topic: the node speaks client protocol versions 0.3 to 0.5, this client "
+	                 "0.1 to 0.1: upgrade the client\n"));
+	return 0;
+}
+
+/* A deprecated version: the command runs, one line follows it, and the exit code stays. */
+static int test_deprecated(void)
+{
+	const fs_step_t steps[] = {ANSWER(RR_NET_FRAME_SERVER_HELLO, hello_deprecated), EXPECT(DROP),
+	                           SEND(RR_NET_FRAME_TOPIC_DROP_OK, dry_ok[1], drop_ok_len), END()};
+	run_t r;
+
+	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic orders", steps, sizeof(steps) / sizeof(steps[0]),
+	               &r) == 0);
+	CHECK(r.code == 5);
+	CHECK(output_ends_with("\nrr_topic: this client's protocol (0.1) is deprecated: nodes after "
+	                       "0.2 refuse it; upgrade the client\n"));
+	return 0;
+}
+
 typedef struct test_case {
 	const char *name;
 	int (*fn)(void);
@@ -373,6 +432,8 @@ static const test_case_t cases[] = {
     {"lost_connection_not_retried", test_lost_connection_not_retried},
     {"health_not_retried", test_health_not_retried},
     {"health_stopping_hello", test_health_stopping_hello},
+    {"version_refused", test_version_refused},
+    {"deprecated", test_deprecated},
 };
 
 /* With no argument every case runs; with names, only those. */

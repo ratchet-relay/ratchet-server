@@ -29,7 +29,8 @@ typedef enum fs_op {
 	FS_ERROR_ALL,
 	/* refuse each new connection as FS_REFUSE until none comes for ms: a client that stops */
 	FS_REFUSE_ALL,
-	FS_UNLISTEN /* stop listening: a new connection is refused at once */
+	FS_UNLISTEN, /* stop listening: a new connection is refused at once */
+	FS_ANSWER    /* as FS_ACCEPT, but answer the hello with a frame of this type and data as body */
 } fs_op_t;
 
 #define FS_CAPTURE_BYTES 512u

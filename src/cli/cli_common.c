@@ -18,6 +18,10 @@
 static cli_conn_opts_t last_opts;
 static const char *last_prog = "rr";
 
+/* The last version that accepts the protocol of a connection, when it was deprecated, else 0. */
+static uint16_t deprecated_last;
+static const char *deprecated_prog = "rr";
+
 void cli_conn_opts_init(cli_conn_opts_t *o)
 {
 	o->host = "127.0.0.1";
@@ -413,12 +417,82 @@ static rrc_status_t fill_options(const cli_conn_opts_t *o, rrc_options_t **out)
 	return st;
 }
 
+/* A protocol version as the release that brought it: 0x0001 is 0.1, 0x0103 is 1.3. */
+static void version_text(uint16_t v, char *out, size_t cap)
+{
+	snprintf(out, cap, "%u.%u", (unsigned) (v >= 0x0100u ? v >> 8 : 0u),
+	         (unsigned) (v >= 0x0100u ? v & 0xFFu : v));
+}
+
+static void print_versions(const char *prog, const rrc_versions_t *node)
+{
+	rrc_versions_t own;
+	char lo[16];
+	char hi[16];
+	char own_lo[16];
+	char own_hi[16];
+
+	rrc_protocol_versions(&own);
+	version_text(node->min, lo, sizeof(lo));
+	version_text(node->max, hi, sizeof(hi));
+	version_text(own.min, own_lo, sizeof(own_lo));
+	version_text(own.max, own_hi, sizeof(own_hi));
+
+	if (node->min != 0) {
+		fprintf(stderr, "%s: the node speaks client protocol versions %s to %s, ", prog, lo, hi);
+	} else {
+		fprintf(stderr, "%s: the node speaks client protocol versions up to %s, ", prog, hi);
+	}
+
+	fprintf(stderr, "this client %s to %s: upgrade the %s\n", own_lo, own_hi,
+	        node->min > own.max ? "client" : "node");
+}
+
+static void print_deprecated(void)
+{
+	rrc_versions_t own;
+	char agreed[16];
+	char last[16];
+
+	(void) fflush(stdout);
+	rrc_protocol_versions(&own);
+	version_text(own.max, agreed, sizeof(agreed));
+
+	if (deprecated_last >= 0x0100u) {
+		snprintf(last, sizeof(last), "%u.x", (unsigned) (deprecated_last >> 8));
+	} else {
+		version_text(deprecated_last, last, sizeof(last));
+	}
+
+	fprintf(stderr,
+	        "%s: this client's protocol (%s) is deprecated: nodes after %s refuse it; upgrade the "
+	        "client\n",
+	        deprecated_prog, agreed, last);
+}
+
+/* A deprecated protocol is reported once, after the command, on stderr. */
+static void note_deprecated(const char *prog, const rrc_conn_t *c)
+{
+	uint16_t last = 0;
+
+	if (rrc_conn_deprecated(c, &last) == 0 || deprecated_last != 0) {
+		return;
+	}
+
+	deprecated_last = last;
+	deprecated_prog = prog;
+
+	if (atexit(print_deprecated) != 0) {
+		print_deprecated();
+	}
+}
+
 /*
  * Connect within the time left. A node that refuses the hello with STOPPING is tried again, and
  * once it did, so is a refused or timed out connect (the node restarts): nothing was sent on it.
  */
 static rrc_status_t open_conn(const cli_conn_opts_t *o, cli_retry_t *r, bool stopping,
-                              rrc_conn_t **out, int *server_error)
+                              rrc_conn_t **out, int *server_error, rrc_versions_t *node)
 {
 	rrc_options_t *opts = NULL;
 	rrc_status_t st = fill_options(o, &opts);
@@ -429,7 +503,7 @@ static rrc_status_t open_conn(const cli_conn_opts_t *o, cli_retry_t *r, bool sto
 		st = rrc_options_set_timeout_ms(opts, left_ms(r));
 
 		if (st == RRC_OK) {
-			st = rrc_connect_ex(opts, out, server_error);
+			st = rrc_connect_ex(opts, out, server_error, node);
 		}
 
 		stopping = stopping || (st == RRC_ERR_SERVER && *server_error == RRC_SRV_STOPPING);
@@ -446,6 +520,7 @@ int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 {
 	rrc_status_t st;
 	int server_error = RRC_SRV_NONE;
+	rrc_versions_t node = {0, 0};
 	cli_retry_t r;
 	cli_conn_opts_t resolved = *in;
 	const cli_conn_opts_t *o = &resolved;
@@ -468,15 +543,21 @@ int cli_connect(const char *prog, const cli_conn_opts_t *in, rrc_conn_t **out)
 	}
 
 	retry_begin(&r, cli_timeout_ms(o));
-	st = open_conn(o, &r, false, out, &server_error);
+	st = open_conn(o, &r, false, out, &server_error, &node);
 
 	if (st != RRC_OK) {
 		fprintf(stderr, "%s: cannot connect to %s:%u: %s\n", prog, o->host, (unsigned) o->port,
 		        st == RRC_ERR_SERVER ? rrc_server_strerror(server_error) : rrc_strerror(st));
+
+		if (st == RRC_ERR_VERSION) {
+			print_versions(prog, &node);
+		}
+
 		connect_hint(prog, o, st);
 		return o->no_retry ? cli_status_exit(st) : cli_result_exit(st, server_error);
 	}
 
+	note_deprecated(prog, *out);
 	(void) rrc_set_timeout(*out, o->timeout_ms);
 	last_opts = resolved;
 	last_prog = prog;
@@ -514,15 +595,22 @@ bool cli_retry_on(cli_retry_t *r, rrc_conn_t **c, rrc_status_t st, int server_er
 	/* The node stops: a new connection to --host, which may be another node by then. */
 	rrc_conn_t *fresh = NULL;
 	int hello_error = RRC_SRV_NONE;
-	rrc_status_t cst = open_conn(&last_opts, r, true, &fresh, &hello_error);
+	rrc_versions_t node = {0, 0};
+	rrc_status_t cst = open_conn(&last_opts, r, true, &fresh, &hello_error, &node);
 
 	if (cst != RRC_OK) {
 		fprintf(stderr, "%s: cannot connect again to %s:%u: %s\n", last_prog, last_opts.host,
 		        (unsigned) last_opts.port,
 		        cst == RRC_ERR_SERVER ? rrc_server_strerror(hello_error) : rrc_strerror(cst));
+
+		if (cst == RRC_ERR_VERSION) {
+			print_versions(last_prog, &node);
+		}
+
 		return false;
 	}
 
+	note_deprecated(last_prog, fresh);
 	rrc_close(*c);
 	*c = fresh;
 	return true;
@@ -548,6 +636,13 @@ int cli_report(const char *prog, const rrc_conn_t *c, rrc_status_t st)
 		        (unsigned) j->code, j->text[0] != '\0' ? ": " : "", j->text);
 	} else {
 		fprintf(stderr, "%s: %s\n", prog, rrc_strerror(st));
+	}
+
+	if (st == RRC_ERR_VERSION) {
+		rrc_versions_t node;
+
+		rrc_last_node_versions(c, &node);
+		print_versions(prog, &node);
 	}
 
 	return cli_result_exit(st, server_error);

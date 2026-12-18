@@ -172,7 +172,7 @@ static int error_all(fs_t *fs, fs_conn_t *k, const fs_step_t *s)
 static int accept_one(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k)
 {
 	rr_net_server_hello_t sh = {
-	    RR_NET_CLIENT_VERSION, 0, 99, 1u << 20, 1u << 20, 1u << 20, 100, 60000, 16};
+	    RR_NET_CLIENT_VERSION, 0, 99, 1u << 20, 1u << 20, 1u << 20, 100, 60000, 16, 0, 0};
 	uint8_t out[RR_NET_SERVER_HELLO_BYTES];
 
 	if (accept_tls(fs, ctx, k, ACCEPT_MS) != 0) {
@@ -190,6 +190,11 @@ static int run_step(fs_t *fs, SSL_CTX *ctx, fs_conn_t *k, const fs_step_t *s)
 			return accept_one(fs, ctx, k);
 		case FS_REFUSE:
 			return refuse_one(fs, ctx, k, s);
+		case FS_ANSWER:
+			return accept_tls(fs, ctx, k, ACCEPT_MS) != 0 ||
+			               send_frame(k, s->type, s->data, s->len) != 0
+			           ? 1
+					   : 0;
 		case FS_REFUSE_ALL:
 			return refuse_all(fs, ctx, k, s);
 		case FS_ERROR_ALL:
