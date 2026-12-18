@@ -177,8 +177,7 @@ static int grant(void *arg)
 	rrc_options_t *o = NULL;
 	rrc_conn_t *conn = NULL;
 	rrc_acl_batch_t *row = NULL;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 
 	RR_UNUSED(arg);
@@ -189,8 +188,8 @@ static int grant(void *arg)
 	CHECK(rrc_acl_batch_new(&row) == RRC_OK);
 	CHECK(rrc_acl_batch_add(row, RRC_ACL_ADD, BENCH_ADMIN_ID, "*",
 	                        RRC_ACL_PUBLISH | RRC_ACL_CONSUME) == RRC_OK);
-	CHECK(rrc_acl_list(conn, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(conn, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	CHECK(rrc_acl_change(conn, version, row, NULL) == RRC_OK);
 	rrc_acl_batch_free(row);
 	rrc_close(conn);

@@ -40,10 +40,11 @@ static void usage(FILE *to)
 }
 
 /* Run the rows on a copy of the rules, to see whether the last full-admin rule would go. */
-static int count_full_admin_after(const rrc_acl_rule_t *rules, size_t count, const acl_row_t *rows,
-                                  size_t rows_n, size_t *out)
+static int count_full_admin_after(const rrc_acl_list_t *rules, const acl_row_t *rows, size_t rows_n,
+                                  size_t *out)
 {
 	static rrc_acl_rule_t work[WORK_MAX];
+	size_t count = rrc_acl_list_count(rules);
 	size_t n = count;
 	size_t admins = 0;
 
@@ -51,7 +52,9 @@ static int count_full_admin_after(const rrc_acl_rule_t *rules, size_t count, con
 		return -1;
 	}
 
-	memcpy(work, rules, count * sizeof(*rules));
+	for (size_t i = 0; i < count; i++) {
+		work[i] = *rrc_acl_list_at(rules, i);
+	}
 
 	for (size_t i = 0; i < rows_n; i++) {
 		size_t at = n;
@@ -86,21 +89,19 @@ static int count_full_admin_after(const rrc_acl_rule_t *rules, size_t count, con
 	return 0;
 }
 
-static int plan_alter(void *ctx, const rrc_acl_rule_t *rules, size_t count, acl_row_t *rows,
-                      size_t *rows_n)
+static int plan_alter(void *ctx, const rrc_acl_list_t *rules, acl_row_t *rows, size_t *rows_n)
 {
 	alter_ctx_t *a = ctx;
 	size_t before = 0;
 	size_t after = 0;
 
-	acl_plan_grants(&a->grants, rules, count, rows, rows_n);
+	acl_plan_grants(&a->grants, rules, rows, rows_n);
 
-	for (size_t i = 0; i < count; i++) {
-		before += (size_t) acl_full_admin(&rules[i]);
+	for (size_t i = 0; i < rrc_acl_list_count(rules); i++) {
+		before += (size_t) acl_full_admin(rrc_acl_list_at(rules, i));
 	}
 
-	if (before == 0 || count_full_admin_after(rules, count, rows, *rows_n, &after) != 0 ||
-	    after > 0) {
+	if (before == 0 || count_full_admin_after(rules, rows, *rows_n, &after) != 0 || after > 0) {
 		return 0;
 	}
 
@@ -184,10 +185,8 @@ int acl_alter(int argc, char **argv)
 	const char *principal = argv[optind];
 	alter_ctx_t plan = {{principal, grants, n}, force};
 	acl_done_t done = {0, 0};
-	rrc_acl_rule_t *before = NULL;
-	rrc_acl_rule_t *after = NULL;
-	size_t before_n = 0;
-	size_t after_n = 0;
+	rrc_acl_list_t *before = NULL;
+	rrc_acl_list_t *after = NULL;
 	uint64_t version = 0;
 	rrc_conn_t *c = NULL;
 	int rc = cli_connect("rr_acl", &conn, &c);
@@ -196,18 +195,18 @@ int acl_alter(int argc, char **argv)
 		return rc;
 	}
 
-	rc = acl_apply("rr_acl", &c, NULL, plan_alter, &plan, &done, &before, &before_n);
+	rc = acl_apply("rr_acl", &c, NULL, plan_alter, &plan, &done, &before);
 
 	if (rc == CLI_EXIT_OK) {
 		rrc_status_t st = RRC_OK;
 
 		if (done.log_index != 0) {
-			CLI_RETRY(st, c, rrc_acl_list(c, principal, &after, &after_n, &version));
+			CLI_RETRY(st, c, rrc_acl_list(c, principal, &after, &version));
 		}
 
 		if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_DENIED) {
 			printf("rules of %s before:\n", principal);
-			acl_print_principal(stdout, before, before_n, principal);
+			acl_print_principal(stdout, before, principal);
 			printf("changed (ACL version %llu, log index %llu)\n",
 			       (unsigned long long) done.version, (unsigned long long) done.log_index);
 			fputs("note: this certificate cannot read the rules after the change: it has no admin "
@@ -217,20 +216,20 @@ int acl_alter(int argc, char **argv)
 			rc = cli_report("rr_acl", c, st);
 		} else {
 			printf("rules of %s before:\n", principal);
-			acl_print_principal(stdout, before, before_n, principal);
+			acl_print_principal(stdout, before, principal);
 
 			if (done.log_index == 0) {
 				printf("no change (ACL version %llu)\n", (unsigned long long) done.version);
 			} else {
 				printf("rules of %s after (ACL version %llu, log index %llu):\n", principal,
 				       (unsigned long long) done.version, (unsigned long long) done.log_index);
-				acl_print_principal(stdout, after, after_n, principal);
+				acl_print_principal(stdout, after, principal);
 			}
 		}
 	}
 
-	rrc_acl_free(before);
-	rrc_acl_free(after);
+	rrc_acl_list_free(before);
+	rrc_acl_list_free(after);
 	rrc_close(c);
 	return rc;
 }

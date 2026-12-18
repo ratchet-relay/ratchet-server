@@ -143,8 +143,7 @@ static int setup_topic(void)
 	tc_acl_row_t rows[2] = {{.op = RRC_ACL_ADD}, {.op = RRC_ACL_ADD}};
 	rrc_topic_ext_change_t *ch = NULL;
 	uint64_t version = 0;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	rrc_status_t st = RRC_ERR_REDIRECTS;
 
 	tc_cert_path("admin", cert, sizeof(cert));
@@ -170,8 +169,8 @@ static int setup_topic(void)
 
 	CHECK(st == RRC_OK);
 	CHECK(tc_topic_create(c, "plain", NULL, NULL) == RRC_OK);
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(rows[0].rule.principal, sizeof(rows[0].rule.principal), "%s", TC_USER);
 	snprintf(rows[1].rule.principal, sizeof(rows[1].rule.principal), "%s", TC_ADMIN);
 

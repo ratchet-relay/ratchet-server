@@ -21,15 +21,16 @@ static int row_is_node(const rrc_node_t *r, const rrci_addr_t *n, int answered_h
 }
 
 /* Only the list of the leader says whether it lists and has a report of every node. */
-static void read_view(const rrc_node_t *rows, size_t row_count, const rrc_node_addrs_t *nodes,
-                      size_t from, rrc_found_wait_t *out)
+static void read_view(const rrc_node_list_t *rows, const rrc_node_addrs_t *nodes, size_t from,
+                      rrc_found_wait_t *out)
 {
+	size_t row_count = rrc_node_list_count(rows);
 	int is_leader = 0;
 
 	for (size_t r = 0; r < row_count; r++) {
-		if (rows[r].leader) {
+		if (rrc_node_list_at(rows, r)->leader) {
 			out->leader_known = 1;
-			is_leader = is_leader || rows[r].self;
+			is_leader = is_leader || rrc_node_list_at(rows, r)->self;
 		}
 	}
 
@@ -40,8 +41,8 @@ static void read_view(const rrc_node_t *rows, size_t row_count, const rrc_node_a
 	out->leader_view = 1;
 
 	for (size_t r = 0; r < row_count; r++) {
-		if (rows[r].self) {
-			out->founded = rows[r].founded;
+		if (rrc_node_list_at(rows, r)->self) {
+			out->founded = rrc_node_list_at(rows, r)->founded;
 		}
 	}
 
@@ -49,10 +50,12 @@ static void read_view(const rrc_node_t *rows, size_t row_count, const rrc_node_a
 		uint32_t bit = 1u << j;
 
 		for (size_t r = 0; r < row_count; r++) {
-			if (row_is_node(&rows[r], &nodes->addr[j], j == from)) {
+			const rrc_node_t *row = rrc_node_list_at(rows, r);
+
+			if (row_is_node(row, &nodes->addr[j], j == from)) {
 				out->listed |= bit;
-				out->reported = rows[r].state != RRC_HEALTH_UNKNOWN ? out->reported | bit
-				                                                    : out->reported & ~bit;
+				out->reported =
+				    row->state != RRC_HEALTH_UNKNOWN ? out->reported | bit : out->reported & ~bit;
 			}
 		}
 	}
@@ -63,8 +66,7 @@ static void ask_node(const rrc_options_t *base, const rrc_node_addrs_t *nodes, s
 {
 	rrc_options_t o = *base;
 	rrc_conn_t *c = NULL;
-	rrc_node_t *rows = NULL;
-	size_t row_count = 0;
+	rrc_node_list_t *rows = NULL;
 	char host[sizeof(nodes->addr[i].host)];
 
 	memcpy(host, nodes->addr[i].host, sizeof(host));
@@ -77,10 +79,10 @@ static void ask_node(const rrc_options_t *base, const rrc_node_addrs_t *nodes, s
 		return;
 	}
 
-	if (rrc_node_list(c, &rows, &row_count) == RRC_OK) {
+	if (rrc_node_list(c, &rows) == RRC_OK) {
 		out->answered |= 1u << i;
-		read_view(rows, row_count, nodes, i, out);
-		rrc_node_free(rows);
+		read_view(rows, nodes, i, out);
+		rrc_node_list_free(rows);
 	}
 
 	rrc_close(c);

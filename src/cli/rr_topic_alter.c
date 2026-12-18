@@ -200,8 +200,7 @@ int topic_alter(int argc, char **argv)
 	rrc_topic_change_t *obj = NULL;
 	const rrc_topic_alter_info_t *plan = NULL;
 	const rrc_topic_alter_info_t *done = NULL;
-	rrc_topic_info_t *topics = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *topics = NULL;
 	rrc_conn_t *c = NULL;
 	uint64_t v = 0;
 	int dry_run = 0;
@@ -291,23 +290,24 @@ int topic_alter(int argc, char **argv)
 
 	/* A follower may answer the list with an old version: read once more from the leader. */
 	for (int attempt = 0; attempt < 2; attempt++) {
-		rrc_topic_free(topics);
+		rrc_topic_list_free(topics);
 		topics = NULL;
-		CLI_RETRY(st, c, rrc_topic_list(c, name, &topics, &count));
+		CLI_RETRY(st, c, rrc_topic_list(c, name, &topics));
 
 		if (st != RRC_OK) {
 			rc = cli_report("rr_topic", c, st);
 			goto out;
 		}
 
-		if (count != 1 || strcmp(topics[0].name, name) != 0) {
+		if (rrc_topic_list_count(topics) != 1 ||
+		    strcmp(rrc_topic_list_at(topics, 0)->name, name) != 0) {
 			fprintf(stderr, "rr_topic: no topic named %s that you may see\n", name);
 			rc = CLI_EXIT_FAIL;
 			goto out;
 		}
 
 		rrc_topic_change_free(obj);
-		st = build_change(&change, topics[0].settings_version, &obj);
+		st = build_change(&change, rrc_topic_list_at(topics, 0)->settings_version, &obj);
 
 		if (st == RRC_OK) {
 			CLI_RETRY(st, c, rrc_topic_alter(c, name, obj, 1, 0, &plan));
@@ -360,7 +360,7 @@ int topic_alter(int argc, char **argv)
 
 out:
 	rrc_topic_change_free(obj);
-	rrc_topic_free(topics);
+	rrc_topic_list_free(topics);
 	rrc_close(c);
 	return rc;
 }

@@ -12,8 +12,11 @@
 /* The help of command cmd, or with cmd NULL or unknown the list of commands. */
 void cluster_usage(FILE *to, const char *cmd);
 
-/* Sort the nodes by id and print them as a table. in_group: the members of one group, indented. */
-void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group);
+/* Row i of the nodes that from holds. */
+typedef const rrc_node_t *(*cluster_node_fn)(const void *from, size_t i);
+
+/* Print the nodes as a table in id order. in_group: the members of one group, indented. */
+void cluster_print_nodes(cluster_node_fn at, const void *from, size_t count, bool in_group);
 
 /* list-groups on an open connection, which a retry may replace (CLI_RETRY). Returns an exit code.
  */

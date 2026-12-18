@@ -20,6 +20,7 @@ add_library(rr_client_objs OBJECT
 	client_node_addrs.c
 	client_options.c
 	client_link.c
+	client_list.c
 	client_message.c
 	client_publish.c
 	client_publish_async.c

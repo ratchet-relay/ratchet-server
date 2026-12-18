@@ -472,8 +472,7 @@ static int test_drop(void)
 	const rrc_topic_drop_info_t *dry = NULL;
 	const rrc_topic_drop_info_t *done = NULL;
 	const rrc_topic_created_t *made = NULL;
-	rrc_topic_info_t *list = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *list = NULL;
 
 	CHECK(rrc_connect(o, &f) == RRC_OK);
 	CHECK(rrc_topic_drop(f, "payments", 1, &dry) == RRC_OK);
@@ -482,8 +481,8 @@ static int test_drop(void)
 	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
 
 	/* The dry run left the topic in place. */
-	CHECK(rrc_topic_list(f, "payments", &list, &count) == RRC_OK && count == 1);
-	rrc_topic_free(list);
+	CHECK(rrc_topic_list(f, "payments", &list) == RRC_OK && rrc_topic_list_count(list) == 1);
+	rrc_topic_list_free(list);
 
 	CHECK(rrc_topic_drop(f, "nothing", 1, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
@@ -500,8 +499,8 @@ static int test_drop(void)
 
 	CHECK(rrc_topic_drop(f, "payments", 0, &done) == RRC_OK);
 	CHECK(done->topic_id == 2 && done->log_index > 0);
-	CHECK(rrc_topic_list(f, "payments", &list, &count) == RRC_OK && count == 0);
-	rrc_topic_free(list);
+	CHECK(rrc_topic_list(f, "payments", &list) == RRC_OK && rrc_topic_list_count(list) == 0);
+	rrc_topic_list_free(list);
 	CHECK(rrc_topic_drop(f, "payments", 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
 
@@ -511,14 +510,22 @@ static int test_drop(void)
 	return 0;
 }
 
-static int read_topic(rrc_conn_t *c, const char *name, rrc_topic_info_t *out)
+/* The numbers of the topic, and its group when group (RRC_TOPIC_NAME_MAX + 1 bytes) is not NULL. */
+static int read_topic(rrc_conn_t *c, const char *name, rrc_topic_info_t *out, char *group)
 {
-	rrc_topic_info_t *list = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *list = NULL;
 
-	CHECK(rrc_topic_list(c, name, &list, &count) == RRC_OK && count == 1);
-	*out = list[0];
-	rrc_topic_free(list);
+	CHECK(rrc_topic_list(c, name, &list) == RRC_OK && rrc_topic_list_count(list) == 1);
+	*out = *rrc_topic_list_at(list, 0);
+
+	if (group != NULL) {
+		snprintf(group, RRC_TOPIC_NAME_MAX + 1u, "%s", out->group);
+	}
+
+	out->name = NULL;
+	out->group = NULL;
+	out->extensions = NULL;
+	rrc_topic_list_free(list);
 	return 0;
 }
 
@@ -563,7 +570,7 @@ static int test_alter(void)
 	const uint32_t seg = RRC_ALTER_SEGMENT;
 
 	CHECK(rrc_connect(o, &f) == RRC_OK);
-	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
+	CHECK(read_topic(f, "orders", &t, NULL) == 0 && t.settings_version == 1 && t.retention_ms == 0);
 
 	/* A dry run, answered by the leader of the topic's group, reports the change and keeps it. */
 	CHECK(alter_one(f, "orders", 1, ret, 3600000, 1, 0, &info) == RRC_OK);
@@ -572,15 +579,16 @@ static int test_alter(void)
 	CHECK(info->old_retention_ms == 0 && info->new_retention_ms == 3600000);
 	CHECK(info->old_segment_bytes == t.segment_bytes && info->new_segment_bytes == t.segment_bytes);
 	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
-	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1 && t.retention_ms == 0);
+	CHECK(read_topic(f, "orders", &t, NULL) == 0 && t.settings_version == 1 && t.retention_ms == 0);
 
 	/* A reduction without the confirmation is refused, with it the change is made. */
 	CHECK(alter_one(f, "orders", 1, ret, 3600000, 0, 0, &info) == RRC_ERR_SERVER && info == NULL);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_CONFIRM_REQUIRED);
-	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 1);
+	CHECK(read_topic(f, "orders", &t, NULL) == 0 && t.settings_version == 1);
 	CHECK(alter_one(f, "orders", 1, ret, 3600000, 0, 1, &info) == RRC_OK);
 	CHECK(info->log_index > 0 && info->settings_version == 2);
-	CHECK(read_topic(f, "orders", &t) == 0 && t.settings_version == 2 && t.retention_ms == 3600000);
+	CHECK(read_topic(f, "orders", &t, NULL) == 0 && t.settings_version == 2 &&
+	      t.retention_ms == 3600000);
 
 	/* The old version is stale now. */
 	CHECK(alter_one(f, "orders", 1, ret, 3600000, 0, 1, NULL) == RRC_ERR_SERVER);
@@ -591,13 +599,13 @@ static int test_alter(void)
 
 	CHECK(alter_one(f, "orders", 2, seg, twice, 0, 0, &info) == RRC_OK);
 	CHECK(info->log_index > 0 && info->settings_version == 3 && info->reductions == 0);
-	CHECK(read_topic(f, "orders", &t) == 0 && t.segment_bytes == twice);
+	CHECK(read_topic(f, "orders", &t, NULL) == 0 && t.segment_bytes == twice);
 	CHECK(alter_one(f, "orders", 3, seg, twice, 0, 0, &info) == RRC_OK);
 	CHECK(info->log_index == 0 && info->changed == 0 && info->settings_version == 3);
 
 	/* For ever is not a reduction. */
 	CHECK(alter_one(f, "orders", 3, ret, 0, 0, 0, &info) == RRC_OK && info->settings_version == 4);
-	CHECK(read_topic(f, "orders", &t) == 0 && t.retention_ms == 0 && t.settings_version == 4);
+	CHECK(read_topic(f, "orders", &t, NULL) == 0 && t.retention_ms == 0 && t.settings_version == 4);
 
 	CHECK(alter_one(f, "nothing", 4, ret, 0, 1, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
@@ -653,8 +661,7 @@ static int test_ext(void)
 	rrc_options_t *o = options(tc_ports[(tc_leader() + 1) % TC_NODES], "admin");
 	rrc_conn_t *f = NULL;
 	rrc_conn_t *u = NULL;
-	rrc_topic_info_t *list = NULL;
-	size_t count = 0;
+	rrc_topic_list_t *list = NULL;
 	const char *one[] = {"nothere"};
 	rrc_topic_ext_change_t *ch = enable_one("nothere");
 	rrc_topic_ext_change_t *bad = enable_one("Bad Name");
@@ -676,8 +683,8 @@ static int test_ext(void)
 
 	CHECK(tc_topic_create(f, "withext", &opts, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
-	CHECK(rrc_topic_list(f, "withext", &list, &count) == RRC_OK && count == 0);
-	rrc_topic_free(list);
+	CHECK(rrc_topic_list(f, "withext", &list) == RRC_OK && rrc_topic_list_count(list) == 0);
+	rrc_topic_list_free(list);
 
 	/* Bad arguments, no name or no version, and a name the wire refuses never reach it. */
 	CHECK(rrc_topic_ext(f, "orders", NULL, 0, NULL) == RRC_ERR_ARG);
@@ -722,15 +729,14 @@ static int test_ext_call(void)
 	uint8_t *reply = NULL;
 	size_t reply_len = 0;
 	uint64_t version = 0;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	static uint8_t big[RRC_EXT_BODY_MAX + 1u];
 
 	memset(big, 'z', sizeof(big));
 	CHECK(rrc_connect(o, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "ec_orders", NULL, NULL) == 0);
-	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(a, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "ec_*");
 	row.rule.actions = RRC_ACL_CONSUME;
@@ -807,9 +813,9 @@ static int kept_and_copied(rrc_conn_t *c)
 	char principal[64];
 	rrc_topic_options_t *t = NULL;
 	rrc_acl_batch_t *b = NULL;
+	char topic_group[RRC_TOPIC_NAME_MAX + 1];
 	rrc_topic_info_t info;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	const rrc_topic_created_t *made = NULL;
 	const rrc_acl_changed_t *changed = NULL;
@@ -826,24 +832,25 @@ static int kept_and_copied(rrc_conn_t *c)
 	CHECK(rrc_topic_options_add_extension(t, "") == RRC_ERR_ARG);
 	memset(group, 'x', sizeof(group) - 1u);
 	CHECK(create_opts_until_ok(c, "kept_one", t, &made) == 0 && made->topic_id > 0);
-	CHECK(read_topic(c, "kept_one", &info) == 0);
+	CHECK(read_topic(c, "kept_one", &info, topic_group) == 0);
 	CHECK(info.partitions == 2 && info.retention_ms == 5000 && info.encrypted == 0);
-	CHECK(strcmp(info.group, "kept_group") == 0 && info.extension_count == 0);
+	CHECK(strcmp(topic_group, "kept_group") == 0 && info.extension_count == 0);
 	CHECK(rrc_topic_drop(c, "kept_one", 1, &dry) == RRC_OK);
 	CHECK(strcmp(dry->group, "kept_group") == 0);
 
 	/* One object serves a second call: the group now exists, so the topic joins it. */
 	CHECK(rrc_topic_options_set_group(t, "kept_group", 0) == RRC_OK);
 	CHECK(create_opts_until_ok(c, "kept_two", t, &made) == 0);
-	CHECK(read_topic(c, "kept_two", &info) == 0 && strcmp(info.group, "kept_group") == 0);
+	CHECK(read_topic(c, "kept_two", &info, topic_group) == 0 &&
+	      strcmp(topic_group, "kept_group") == 0);
 	rrc_topic_options_free(t);
 	CHECK(rrc_topic_drop(c, "kept_one", 0, &dry) == RRC_OK && dry->group[0] == '\0');
 	CHECK(rrc_topic_drop(c, "kept_two", 0, &dry) == RRC_OK);
 	CHECK(strcmp(dry->group, "kept_group") == 0);
 
 	snprintf(principal, sizeof(principal), "spiffe://rr.test/kept");
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	CHECK(rrc_acl_batch_new(&b) == RRC_OK);
 	CHECK(rrc_acl_change(c, version, b, &changed) == RRC_ERR_ARG && changed == NULL);
 	CHECK(rrc_acl_change(c, version, NULL, NULL) == RRC_ERR_ARG);
@@ -854,10 +861,11 @@ static int kept_and_copied(rrc_conn_t *c)
 	CHECK(changed->version > version && changed->log_index > 0);
 	version = changed->version;
 	rrc_acl_batch_free(b);
-	CHECK(rrc_acl_list(c, "spiffe://rr.test/kept", &rules, &count, &version) == RRC_OK &&
-	      count == 1);
-	CHECK(strcmp(rules[0].topic, "kept_*") == 0 && rules[0].actions == RRC_ACL_CONSUME);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, "spiffe://rr.test/kept", &rules, &version) == RRC_OK &&
+	      rrc_acl_list_count(rules) == 1);
+	CHECK(strcmp(rrc_acl_list_at(rules, 0)->topic, "kept_*") == 0 &&
+	      rrc_acl_list_at(rules, 0)->actions == RRC_ACL_CONSUME);
+	rrc_acl_list_free(rules);
 
 	b = NULL;
 	CHECK(rrc_acl_batch_new(&b) == RRC_OK);
@@ -923,6 +931,173 @@ static int found_calls(rrc_conn_t *c, const rrc_options_t *o)
 	return 0;
 }
 
+/* NULL lists, an index past the end and a NULL free are safe for each kind. */
+static int list_edges(void)
+{
+	char marker = 0;
+	rrc_topic_list_t *t = NULL;
+	rrc_node_list_t *n = NULL;
+	rrc_group_list_t *g = NULL;
+	rrc_acl_list_t *a = NULL;
+
+	CHECK(rrc_topic_list_count(t) == 0 && rrc_topic_list_at(t, 0) == NULL);
+	CHECK(rrc_node_list_count(n) == 0 && rrc_node_list_at(n, 0) == NULL);
+	CHECK(rrc_group_list_count(g) == 0 && rrc_group_list_at(g, 0) == NULL);
+	CHECK(rrc_acl_list_count(a) == 0 && rrc_acl_list_at(a, 0) == NULL);
+	CHECK(rrc_group_member(NULL, 0) == NULL);
+	rrc_topic_list_sort_by_name(NULL);
+	rrc_topic_list_free(NULL);
+	rrc_node_list_free(NULL);
+	rrc_group_list_free(NULL);
+	rrc_acl_list_free(NULL);
+
+	/* A failed call clears *out: each starts from a pointer that is not NULL. */
+	t = (rrc_topic_list_t *) (void *) &marker;
+	n = (rrc_node_list_t *) (void *) &marker;
+	g = (rrc_group_list_t *) (void *) &marker;
+	a = (rrc_acl_list_t *) (void *) &marker;
+	CHECK(rrc_topic_list(NULL, NULL, &t) == RRC_ERR_ARG && t == NULL);
+	CHECK(rrc_node_list(NULL, &n) == RRC_ERR_ARG && n == NULL);
+	CHECK(rrc_group_list(NULL, &g) == RRC_ERR_ARG && g == NULL);
+	CHECK(rrc_acl_list(NULL, NULL, &a, NULL) == RRC_ERR_ARG && a == NULL);
+	return 0;
+}
+
+/* Every member of every group is a row of the node list, by id. */
+static int members_listed(const rrc_group_list_t *groups, const rrc_node_list_t *nodes)
+{
+	for (size_t i = 0; i < rrc_group_list_count(groups); i++) {
+		const rrc_group_t *g = rrc_group_list_at(groups, i);
+
+		CHECK(rrc_group_member(g, g->member_count) == NULL);
+
+		for (size_t k = 0; k < g->member_count; k++) {
+			const rrc_node_t *m = rrc_group_member(g, k);
+			int found = 0;
+
+			CHECK(m != NULL && m->host != NULL && (m->port != 0 || m->host[0] == '\0'));
+
+			for (size_t j = 0; j < rrc_node_list_count(nodes); j++) {
+				found += rrc_node_list_at(nodes, j)->id == m->id;
+			}
+
+			CHECK(found == 1);
+		}
+	}
+
+	return 0;
+}
+
+/* Lists belong to the caller: they outlive the next request and the connection. */
+static int test_list_objects(void)
+{
+	rrc_options_t *o = options(tc_ports[0], "admin");
+	rrc_conn_t *c = NULL;
+	rrc_topic_list_t *topics = NULL;
+	rrc_topic_list_t *none = NULL;
+	rrc_node_list_t *nodes = NULL;
+	rrc_group_list_t *groups = NULL;
+	rrc_acl_list_t *rules = NULL;
+	rrc_acl_list_t *empty = NULL;
+	rrc_acl_batch_t *b = NULL;
+	rrc_topic_ext_change_t *ch = enable_one("test_valid");
+	char name[RRC_TOPIC_NAME_MAX + 1];
+	char group[RRC_TOPIC_NAME_MAX + 1];
+	char principal[RRC_ACL_PRINCIPAL_MAX + 1];
+	uint64_t version = 0;
+	tc_topic_t opts = {.group = group, .create_group = 1};
+
+	CHECK(list_edges() == 0 && ch != NULL);
+	memset(name, 'n', sizeof(name) - 1u);
+	name[sizeof(name) - 1u] = '\0';
+	memset(group, 'g', sizeof(group) - 1u);
+	group[sizeof(group) - 1u] = '\0';
+	snprintf(principal, sizeof(principal), "spiffe://rr.test/");
+	memset(principal + strlen(principal), 'p', sizeof(principal) - 1u - strlen(principal));
+	principal[sizeof(principal) - 1u] = '\0';
+
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	CHECK(rrc_topic_list(c, NULL, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_node_list(c, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_group_list(c, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_acl_list(c, NULL, NULL, &version) == RRC_ERR_ARG);
+
+	/* Ids in the order lo_b, lo_a, then the long name: the sort puts them by name. */
+	CHECK(create_until_ok(c, "lo_b", NULL, NULL) == 0);
+	CHECK(create_until_ok(c, "lo_a", NULL, NULL) == 0);
+	CHECK(create_until_ok(c, name, &opts, NULL) == 0);
+	CHECK(rrc_topic_ext_change_set_force(ch, 1) == RRC_OK);
+	CHECK(rrc_topic_ext(c, "lo_a", ch, 0, NULL) == RRC_OK);
+	rrc_topic_ext_change_free(ch);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
+	rules = NULL;
+	CHECK(rrc_acl_batch_new(&b) == RRC_OK);
+	CHECK(rrc_acl_batch_add(b, RRC_ACL_ADD, principal, "lo_*", RRC_ACL_CONSUME) == RRC_OK);
+	CHECK(rrc_acl_change(c, version, b, NULL) == RRC_OK);
+	rrc_acl_batch_free(b);
+
+	/* An empty answer is a list, not NULL; a refused pattern leaves *out NULL. */
+	CHECK(rrc_topic_list(c, "lo_none*", &none) == RRC_OK && none != NULL);
+	CHECK(rrc_topic_list_count(none) == 0 && rrc_topic_list_at(none, 0) == NULL);
+	rrc_topic_list_sort_by_name(none);
+	topics = none;
+	CHECK(rrc_topic_list(c, "a b", &topics) == RRC_ERR_ARG && topics == NULL);
+	CHECK(rrc_acl_list(c, "spiffe://rr.test/nobody", &empty, NULL) == RRC_OK && empty != NULL);
+	CHECK(rrc_acl_list_count(empty) == 0 && rrc_acl_list_at(empty, 0) == NULL);
+
+	/* Four lists alive at once on one connection, read after more requests and the close. */
+	CHECK(rrc_topic_list(c, "*", &topics) == RRC_OK);
+	CHECK(rrc_acl_list(c, principal, &rules, &version) == RRC_OK && version > 0);
+	CHECK(rrc_node_list(c, &nodes) == RRC_OK);
+	CHECK(rrc_group_list(c, &groups) == RRC_OK);
+	CHECK(rrc_health(c, NULL, NULL) == RRC_OK);
+	rrc_close(c);
+
+	size_t count = rrc_topic_list_count(topics);
+	const rrc_topic_info_t *last = rrc_topic_list_at(topics, count - 1u);
+
+	CHECK(count >= 3 && rrc_topic_list_at(topics, count) == NULL);
+	CHECK(strcmp(last->name, name) == 0 && strcmp(last->group, group) == 0);
+	CHECK(last->extension_count == 0 && last->extensions == NULL);
+	CHECK(strcmp(rrc_topic_list_at(topics, count - 3u)->name, "lo_b") == 0);
+	rrc_topic_list_sort_by_name(topics);
+
+	for (size_t i = 1; i < count; i++) {
+		CHECK(strcmp(rrc_topic_list_at(topics, i - 1u)->name, rrc_topic_list_at(topics, i)->name) <
+		      0);
+	}
+
+	for (size_t i = 0; i < count; i++) {
+		const rrc_topic_info_t *t = rrc_topic_list_at(topics, i);
+
+		CHECK(t->name != NULL && t->group != NULL);
+
+		if (strcmp(t->name, "lo_a") == 0) {
+			CHECK(t->extension_count == 1 && strcmp(t->extensions[0], "test_valid") == 0);
+			CHECK(strcmp(t->group, RRC_GROUP_DEFAULT_NAME) == 0);
+		}
+	}
+
+	CHECK(rrc_acl_list_count(rules) == 1 && rrc_acl_list_at(rules, 1) == NULL);
+	CHECK(strcmp(rrc_acl_list_at(rules, 0)->principal, principal) == 0);
+	CHECK(strcmp(rrc_acl_list_at(rules, 0)->topic, "lo_*") == 0);
+	CHECK(rrc_acl_list_at(rules, 0)->actions == RRC_ACL_CONSUME);
+
+	CHECK(rrc_node_list_count(nodes) == TC_NODES && rrc_node_list_at(nodes, TC_NODES) == NULL);
+	CHECK(rrc_group_list_count(groups) == 4 && rrc_group_list_at(groups, 4) == NULL);
+	CHECK(strcmp(rrc_group_list_at(groups, 3)->name, group) == 0);
+	CHECK(members_listed(groups, nodes) == 0);
+
+	rrc_topic_list_free(none);
+	rrc_topic_list_free(topics);
+	rrc_acl_list_free(empty);
+	rrc_acl_list_free(rules);
+	rrc_node_list_free(nodes);
+	rrc_group_list_free(groups);
+	return 0;
+}
+
 /* A result is read through its pointer until the next request; a failure leaves it NULL. */
 static int test_admin_results(void)
 {
@@ -966,8 +1141,7 @@ static int test_reject(void)
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_topic_ext_change_t *ch = enable_one("test_valid");
 	const rrc_rejection_t *j = NULL;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	uint8_t id1[RRC_ID_BYTES] = {5, 1};
 	uint8_t id2[RRC_ID_BYTES] = {5, 2};
@@ -978,8 +1152,8 @@ static int test_reject(void)
 
 	CHECK(rrc_connect(ao, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "vr_orders", NULL, NULL) == 0);
-	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(a, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "vr_*");
 	row.rule.actions = RRC_ACL_PUBLISH;
@@ -1060,8 +1234,7 @@ static int test_publish(void)
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
 	tc_topic_t small = {.max_message_bytes = 16, .encryption = RRC_ENC_OFF};
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	uint8_t id[RRC_ID_BYTES] = {1, 2, 3};
@@ -1075,8 +1248,8 @@ static int test_publish(void)
 	CHECK(create_until_ok(a, "pt_tiny", &small, NULL) == 0);
 	CHECK(create_until_ok(a, "pt_headers", NULL, NULL) == 0);
 
-	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(a, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pt_*");
 	row.rule.actions = RRC_ACL_PUBLISH;
@@ -1132,8 +1305,7 @@ static int test_sample(void)
 	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 	rrc_sample_t s;
@@ -1142,8 +1314,8 @@ static int test_sample(void)
 
 	CHECK(rrc_connect(o, &a) == RRC_OK);
 	CHECK(create_until_ok(a, "pt_empty", &(tc_topic_t) {.encryption = RRC_ENC_OFF}, NULL) == 0);
-	CHECK(rrc_acl_list(a, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(a, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "pt_*");
 	row.rule.actions = RRC_ACL_CONSUME;
@@ -1365,8 +1537,7 @@ static int test_health(void)
 	rrc_conn_t *c = NULL;
 	int state = -1;
 	uint32_t reasons = 1;
-	rrc_node_t *nodes = NULL;
-	size_t count = 0;
+	rrc_node_list_t *nodes = NULL;
 
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_health(c, &state, &reasons) == RRC_OK);
@@ -1379,7 +1550,7 @@ static int test_health(void)
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(rrc_health(c, &state, &reasons) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
-	CHECK(rrc_node_list(c, &nodes, &count) == RRC_ERR_SERVER);
+	CHECK(rrc_node_list(c, &nodes) == RRC_ERR_SERVER && nodes == NULL);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED);
 	rrc_close(c);
 
@@ -1395,73 +1566,79 @@ static int test_health(void)
 			int ok = 0;
 			int founded = 0;
 
-			CHECK(rrc_node_list(c, &nodes, &count) == RRC_OK);
+			CHECK(rrc_node_list(c, &nodes) == RRC_OK);
 
-			for (size_t i = 0; i < count; i++) {
-				ok += nodes[i].state == RRC_HEALTH_OK;
-				founded += nodes[i].founded;
+			for (size_t i = 0; i < rrc_node_list_count(nodes); i++) {
+				ok += rrc_node_list_at(nodes, i)->state == RRC_HEALTH_OK;
+				founded += rrc_node_list_at(nodes, i)->founded;
 			}
 
 			if (ok == TC_NODES && founded == 1) {
 				break;
 			}
 
-			rrc_node_free(nodes);
+			rrc_node_list_free(nodes);
 			nodes = NULL;
 			rr_clock_sleep_ms(100);
 		}
 
-		CHECK(nodes != NULL && count == TC_NODES);
+		CHECK(nodes != NULL && rrc_node_list_count(nodes) == TC_NODES);
 
 		int leaders = 0;
 		int selves = 0;
 
-		for (size_t i = 0; i < count; i++) {
-			leaders += nodes[i].leader;
-			selves += nodes[i].self;
-			CHECK(nodes[i].voting && nodes[i].state == RRC_HEALTH_OK && nodes[i].reasons == 0);
-			CHECK(nodes[i].founded == nodes[i].self);
+		for (size_t i = 0; i < rrc_node_list_count(nodes); i++) {
+			const rrc_node_t *nd = rrc_node_list_at(nodes, i);
+
+			leaders += nd->leader;
+			selves += nd->self;
+			CHECK(nd->voting && nd->state == RRC_HEALTH_OK && nd->reasons == 0);
+			CHECK(nd->founded == nd->self);
 		}
 
 		CHECK(leaders == 1 && selves == 1);
-		rrc_node_free(nodes);
+		rrc_node_list_free(nodes);
 		nodes = NULL;
 		rrc_close(c);
 	}
 
-	CHECK(rrc_node_list(NULL, &nodes, &count) == RRC_ERR_ARG);
+	CHECK(rrc_node_list(NULL, &nodes) == RRC_ERR_ARG);
 	return 0;
 }
 
 /* Every node lists the same groups, each with one leader that is a voter of the group. */
-static int check_groups(const rrc_group_t *g, size_t count)
+static int check_groups(const rrc_group_list_t *list)
 {
-	CHECK(count == 3);
-	CHECK(strcmp(g[0].name, RRC_GROUP_CLUSTER_NAME) == 0 && g[0].is_cluster && !g[0].is_default);
-	CHECK(strcmp(g[1].name, RRC_GROUP_DEFAULT_NAME) == 0 && g[1].is_default && !g[1].is_cluster);
-	CHECK(strcmp(g[2].name, "billing") == 0 && !g[2].is_cluster && !g[2].is_default);
-	CHECK(g[0].topic_count == 0 && g[2].topic_count == 1);
+	CHECK(rrc_group_list_count(list) == 3);
 
-	for (size_t i = 0; i < count; i++) {
+	const rrc_group_t *g0 = rrc_group_list_at(list, 0);
+	const rrc_group_t *g1 = rrc_group_list_at(list, 1);
+	const rrc_group_t *g2 = rrc_group_list_at(list, 2);
+
+	CHECK(strcmp(g0->name, RRC_GROUP_CLUSTER_NAME) == 0 && g0->is_cluster && !g0->is_default);
+	CHECK(strcmp(g1->name, RRC_GROUP_DEFAULT_NAME) == 0 && g1->is_default && !g1->is_cluster);
+	CHECK(strcmp(g2->name, "billing") == 0 && !g2->is_cluster && !g2->is_default);
+	CHECK(g0->topic_count == 0 && g2->topic_count == 1);
+
+	for (size_t i = 0; i < rrc_group_list_count(list); i++) {
+		const rrc_group_t *g = rrc_group_list_at(list, i);
 		int leaders = 0;
 		int selves = 0;
 
-		CHECK(g[i].hosted && !g[i].degraded && g[i].txlog_bytes > 0);
-		CHECK(g[i].zone[0] == '\0' && g[i].tag_count == 0);
-		CHECK(g[i].member_count == TC_NODES && g[i].members != NULL);
-		CHECK(i == 0 || g[i].members == g[i - 1].members + g[i - 1].member_count);
-		CHECK(i > 0 || (const void *) g[0].members == (const void *) (g + count));
+		CHECK(g->hosted && !g->degraded && g->txlog_bytes > 0);
+		CHECK(g->zone[0] == '\0' && g->tag_count == 0 && g->tags == NULL);
+		CHECK(g->member_count == TC_NODES && rrc_group_member(g, g->member_count) == NULL);
 
-		for (size_t k = 0; k < g[i].member_count; k++) {
-			const rrc_node_t *m = &g[i].members[k];
+		for (size_t k = 0; k < g->member_count; k++) {
+			const rrc_node_t *m = rrc_group_member(g, k);
 
-			CHECK(m->voting && m->state == RRC_HEALTH_OK);
+			CHECK(m != NULL && m->voting && m->state == RRC_HEALTH_OK);
 			leaders += m->leader;
 			selves += m->self;
 
 			if (m->leader) {
-				CHECK(m->id == g[i].leader_id && m->port == g[i].leader_port);
-				CHECK(strcmp(m->host, g[i].leader_host) == 0);
+				CHECK(m->id == g->leader_id && m->port == g->leader_port);
+				CHECK(strcmp(m->host, g->leader_host) == 0);
 			}
 		}
 
@@ -1475,21 +1652,19 @@ static int test_group_list(void)
 {
 	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *c = NULL;
-	rrc_group_t *groups = NULL;
-	size_t count = 0;
+	rrc_group_list_t *groups = NULL;
 	tc_topic_t topic = {.group = "billing", .create_group = 1};
 
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	CHECK(create_until_ok(c, "invoices", &topic, NULL) == 0);
-	CHECK(rrc_group_list(NULL, &groups, &count) == RRC_ERR_ARG);
-	CHECK(rrc_group_list(c, NULL, &count) == RRC_ERR_ARG);
-	CHECK(rrc_group_list(c, &groups, NULL) == RRC_ERR_ARG);
-	rrc_group_free(NULL);
+	CHECK(rrc_group_list(NULL, &groups) == RRC_ERR_ARG);
+	CHECK(rrc_group_list(c, NULL) == RRC_ERR_ARG);
+	rrc_group_list_free(NULL);
 	rrc_close(c);
 
 	o = options(tc_ports[0], "user");
 	CHECK(rrc_connect(o, &c) == RRC_OK);
-	CHECK(rrc_group_list(c, &groups, &count) == RRC_ERR_SERVER);
+	CHECK(rrc_group_list(c, &groups) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(c) == RRC_SRV_DENIED && groups == NULL);
 	rrc_close(c);
 
@@ -1501,23 +1676,25 @@ static int test_group_list(void)
 		CHECK(rrc_connect(o, &c) == RRC_OK);
 
 		for (int t = 0; t < 150 && !healthy; t++) {
-			CHECK(rrc_group_list(c, &groups, &count) == RRC_OK);
+			CHECK(rrc_group_list(c, &groups) == RRC_OK);
 			healthy = 1;
 
-			for (size_t i = 0; i < count; i++) {
-				healthy &= !groups[i].degraded && groups[i].member_count == TC_NODES;
+			for (size_t i = 0; i < rrc_group_list_count(groups); i++) {
+				const rrc_group_t *g = rrc_group_list_at(groups, i);
+
+				healthy &= !g->degraded && g->member_count == TC_NODES;
 			}
 
 			if (!healthy) {
-				rrc_group_free(groups);
+				rrc_group_list_free(groups);
 				groups = NULL;
 				rr_clock_sleep_ms(100);
 			}
 		}
 
-		CHECK(groups != NULL && check_groups(groups, count) == 0);
-		CHECK(groups[0].leader_port == tc_ports[tc_cluster_leader()]);
-		rrc_group_free(groups);
+		CHECK(groups != NULL && check_groups(groups) == 0);
+		CHECK(rrc_group_list_at(groups, 0)->leader_port == tc_ports[tc_cluster_leader()]);
+		rrc_group_list_free(groups);
 		groups = NULL;
 		rrc_close(c);
 	}
@@ -1530,8 +1707,8 @@ static int test_group_list(void)
 static const rrc_node_t *member_of(const rrc_group_t *g, int32_t id)
 {
 	for (size_t i = 0; i < g->member_count; i++) {
-		if (g->members[i].id == id) {
-			return &g->members[i];
+		if (rrc_group_member(g, i)->id == id) {
+			return rrc_group_member(g, i);
 		}
 	}
 
@@ -1541,27 +1718,28 @@ static const rrc_node_t *member_of(const rrc_group_t *g, int32_t id)
 /* 1 when node 1 lists billing as degraded with node id marked, and the default group without. */
 static int marked(rrc_conn_t *other, int32_t id, int want)
 {
-	rrc_group_t *groups = NULL;
-	size_t count = 0;
+	rrc_group_list_t *groups = NULL;
 	int ok = 0;
 
-	if (rrc_group_list(other, &groups, &count) != RRC_OK) {
+	if (rrc_group_list(other, &groups) != RRC_OK) {
 		return 0;
 	}
 
-	if (count == 3) {
-		const rrc_node_t *in_default = member_of(&groups[1], id);
-		const rrc_node_t *in_billing = member_of(&groups[2], id);
+	if (rrc_group_list_count(groups) == 3) {
+		const rrc_group_t *def = rrc_group_list_at(groups, 1);
+		const rrc_group_t *billing = rrc_group_list_at(groups, 2);
+		const rrc_node_t *in_default = member_of(def, id);
+		const rrc_node_t *in_billing = member_of(billing, id);
 		uint32_t reasons = want ? RRC_HEALTH_GROUP_NOT_OPEN : 0u;
 
-		ok = in_default != NULL && in_billing != NULL && !groups[1].degraded &&
-		     groups[2].degraded == want && groups[2].hosted && in_billing->group_not_open == want &&
+		ok = in_default != NULL && in_billing != NULL && !def->degraded &&
+		     billing->degraded == want && billing->hosted && in_billing->group_not_open == want &&
 		     in_default->group_not_open == 0 && in_billing->reasons == reasons &&
 		     in_default->reasons == reasons &&
 		     in_billing->state == (want ? RRC_HEALTH_DEGRADED : RRC_HEALTH_OK);
 	}
 
-	rrc_group_free(groups);
+	rrc_group_list_free(groups);
 	return ok;
 }
 
@@ -1571,9 +1749,8 @@ static int test_group_not_open(void)
 	rrc_options_t *o = options(tc_ports[0], "admin");
 	rrc_conn_t *self = NULL;
 	rrc_conn_t *other = NULL;
-	rrc_node_t *nodes = NULL;
-	rrc_group_t *groups = NULL;
-	size_t count = 0;
+	rrc_node_list_t *nodes = NULL;
+	rrc_group_list_t *groups = NULL;
 	uint32_t reasons = 0;
 	int32_t id = 0;
 	int state = -1;
@@ -1582,13 +1759,13 @@ static int test_group_not_open(void)
 	CHECK(rrc_connect(o, &self) == RRC_OK);
 	o = options(tc_ports[1], "admin");
 	CHECK(rrc_connect(o, &other) == RRC_OK);
-	CHECK(rrc_node_list(self, &nodes, &count) == RRC_OK);
+	CHECK(rrc_node_list(self, &nodes) == RRC_OK);
 
-	for (size_t i = 0; i < count; i++) {
-		id = nodes[i].self ? nodes[i].id : id;
+	for (size_t i = 0; i < rrc_node_list_count(nodes); i++) {
+		id = rrc_node_list_at(nodes, i)->self ? rrc_node_list_at(nodes, i)->id : id;
 	}
 
-	rrc_node_free(nodes);
+	rrc_node_list_free(nodes);
 	CHECK(id != 0 && marked(other, id, 0));
 	rr_server_test_hold_group(tc_srv[0], 2);
 	rr_server_test_close_group(tc_srv[0], 2);
@@ -1601,18 +1778,24 @@ static int test_group_not_open(void)
 	}
 
 	CHECK(seen);
-	CHECK(rrc_group_list(self, &groups, &count) == RRC_OK && count == 3);
-	CHECK(groups[2].degraded && !groups[2].hosted && groups[2].member_count == 0);
-	CHECK(!groups[1].degraded && groups[1].hosted);
-	rrc_group_free(groups);
-	CHECK(rrc_node_list(other, &nodes, &count) == RRC_OK);
+	CHECK(rrc_group_list(self, &groups) == RRC_OK && rrc_group_list_count(groups) == 3);
 
-	for (size_t i = 0; i < count; i++) {
-		CHECK(nodes[i].group_not_open == 0);
-		CHECK(nodes[i].reasons == (nodes[i].id == id ? RRC_HEALTH_GROUP_NOT_OPEN : 0u));
+	const rrc_group_t *billing = rrc_group_list_at(groups, 2);
+
+	CHECK(billing->degraded && !billing->hosted && billing->member_count == 0);
+	CHECK(rrc_group_member(billing, 0) == NULL);
+	CHECK(!rrc_group_list_at(groups, 1)->degraded && rrc_group_list_at(groups, 1)->hosted);
+	rrc_group_list_free(groups);
+	CHECK(rrc_node_list(other, &nodes) == RRC_OK);
+
+	for (size_t i = 0; i < rrc_node_list_count(nodes); i++) {
+		const rrc_node_t *nd = rrc_node_list_at(nodes, i);
+
+		CHECK(nd->group_not_open == 0);
+		CHECK(nd->reasons == (nd->id == id ? RRC_HEALTH_GROUP_NOT_OPEN : 0u));
 	}
 
-	rrc_node_free(nodes);
+	rrc_node_list_free(nodes);
 	rr_server_test_hold_group(tc_srv[0], 0);
 	seen = 0;
 
@@ -1856,6 +2039,10 @@ int main(void)
 		rc = test_group_not_open();
 	}
 #endif
+
+	if (rc == 0) {
+		rc = test_list_objects();
+	}
 
 	if (rc == 0) {
 		rc = test_admin_results();

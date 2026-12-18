@@ -1,18 +1,37 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "cli_common.h"
 #include "rr_cluster.h"
 
-static int by_id(const void *a, const void *b)
+/* (id, row) order, so rows with one id keep their order. */
+static bool before(const rrc_node_t *a, size_t ai, const rrc_node_t *b, size_t bi)
 {
-	int32_t x = ((const rrc_node_t *) a)->id;
-	int32_t y = ((const rrc_node_t *) b)->id;
+	return a->id < b->id || (a->id == b->id && ai < bi);
+}
 
-	return (x > y) - (x < y);
+/* The row after prev in (id, row) order; prev == count starts. Quadratic: at most 16 rows. */
+static size_t next_by_id(cluster_node_fn at, const void *from, size_t count, size_t prev)
+{
+	size_t pick = count;
+
+	for (size_t i = 0; i < count; i++) {
+		const rrc_node_t *r = at(from, i);
+
+		if ((prev == count || before(at(from, prev), prev, r, i)) &&
+		    (pick == count || before(r, i, at(from, pick), pick))) {
+			pick = i;
+		}
+	}
+
+	return pick;
+}
+
+static const rrc_node_t *list_row(const void *from, size_t i)
+{
+	return rrc_node_list_at(from, i);
 }
 
 static const char *state_name(int state)
@@ -218,78 +237,84 @@ static int set_setting(rrc_conn_t **c, uint16_t key, const found_values_t *s)
 	return 0;
 }
 
-void cluster_print_nodes(rrc_node_t *nodes, size_t count, bool in_group)
+void cluster_print_nodes(cluster_node_fn at, const void *from, size_t count, bool in_group)
 {
 	const char *indent = in_group ? "  " : "";
+	size_t i = count;
 
-	qsort(nodes, count, sizeof(*nodes), by_id);
 	printf("%s%-24s %-9s %-10s %-10s %-11s %s\n", indent, "ADDRESS", "ROLE", "VOTING", "HEALTH",
 	       "ID", "REASONS");
 
-	for (size_t i = 0; i < count; i++) {
+	for (size_t n = 0; n < count; n++) {
+		const rrc_node_t *r = NULL;
 		char addr[RRC_NODE_HOST_MAX + 16];
 		char why[64];
 
-		if (nodes[i].port != 0) {
-			snprintf(addr, sizeof(addr), "%s:%u", nodes[i].host, (unsigned) nodes[i].port);
+		i = next_by_id(at, from, count, i);
+		r = at(from, i);
+
+		if (r->port != 0) {
+			snprintf(addr, sizeof(addr), "%s:%u", r->host, (unsigned) r->port);
 		} else {
-			snprintf(addr, sizeof(addr), "%s", nodes[i].self ? "(this node)" : "-");
+			snprintf(addr, sizeof(addr), "%s", r->self ? "(this node)" : "-");
 		}
 
-		reasons_text(nodes[i].reasons, in_group, nodes[i].group_not_open != 0, why, sizeof(why));
+		reasons_text(r->reasons, in_group, r->group_not_open != 0, why, sizeof(why));
 		printf("%s%-24s %-9s %-10s %-10s %-11d %s\n", indent, addr,
-		       nodes[i].leader ? "leader" : "follower",
-		       nodes[i].voting ? "yes" : (nodes[i].read_only ? "read-only" : "no"),
-		       state_name(nodes[i].state), (int) nodes[i].id, why);
+		       r->leader ? "leader" : "follower",
+		       r->voting ? "yes" : (r->read_only ? "read-only" : "no"), state_name(r->state),
+		       (int) r->id, why);
 	}
 }
 
 static int list_nodes(rrc_conn_t **c)
 {
-	rrc_node_t *nodes = NULL;
-	size_t count = 0;
+	rrc_node_list_t *nodes = NULL;
 	int exit_code = 0;
 	rrc_status_t st = RRC_OK;
 
-	CLI_RETRY(st, *c, rrc_node_list(*c, &nodes, &count));
+	CLI_RETRY(st, *c, rrc_node_list(*c, &nodes));
 
 	if (st != RRC_OK) {
 		return cli_report("rr_cluster", *c, st);
 	}
 
-	cluster_print_nodes(nodes, count, false);
+	size_t count = rrc_node_list_count(nodes);
+
+	cluster_print_nodes(list_row, nodes, count, false);
 
 	/* The worst node decides: CLI_EXIT_UNHEALTHY is above CLI_EXIT_DEGRADED. */
 	for (size_t i = 0; i < count; i++) {
-		int code = cli_health_exit(nodes[i].state);
+		int code = cli_health_exit(rrc_node_list_at(nodes, i)->state);
 
 		exit_code = code > exit_code ? code : exit_code;
 	}
 
-	rrc_node_free(nodes);
+	rrc_node_list_free(nodes);
 	return exit_code;
 }
 
 /* Name each group that the node leads; the cluster group when the list names none. */
 static void hint_led_groups(rrc_conn_t *c, const char *host, uint16_t port)
 {
-	rrc_group_t *groups = NULL;
-	size_t count = 0;
+	rrc_group_list_t *groups = NULL;
 	size_t named = 0;
 
-	if (rrc_group_list(c, &groups, &count) == RRC_OK) {
-		for (size_t i = 0; i < count; i++) {
-			if (groups[i].leader_port == port && strcmp(groups[i].leader_host, host) == 0) {
+	if (rrc_group_list(c, &groups) == RRC_OK) {
+		for (size_t i = 0; i < rrc_group_list_count(groups); i++) {
+			const rrc_group_t *g = rrc_group_list_at(groups, i);
+
+			if (g->leader_port == port && strcmp(g->leader_host, host) == 0) {
 				fprintf(stderr,
 				        "rr_cluster: move the leader first: rr_cluster transfer-leader "
 				        "--group=%s\n",
-				        groups[i].name);
+				        g->name);
 				named++;
 			}
 		}
 	}
 
-	rrc_group_free(groups);
+	rrc_group_list_free(groups);
 
 	if (named == 0) {
 		fprintf(stderr, "rr_cluster: move the leader first: rr_cluster transfer-leader "

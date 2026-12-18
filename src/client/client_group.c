@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "client_conn_internal.h"
+#include "client_list_internal.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/platform/clock.h"
@@ -40,56 +42,64 @@ static rrc_status_t read_group(rrc_conn_t *c, uint32_t index, rr_net_group_info_
 	return RRC_OK;
 }
 
-_Static_assert(sizeof(rrc_group_t) % _Alignof(rrc_node_t) == 0,
-               "the member rows follow the groups in one block");
+/* rrc_group_member reads the members through the public part. */
+typedef struct group_row {
+	rrc_group_t pub;
+	const rrc_node_t *members;
+} group_row_t;
 
-/* The groups, then the member rows of every group in group order. The block moves as it grows. */
-typedef struct group_block {
-	rrc_group_t *groups;
-	size_t total;
-	size_t rows;
-	size_t row_cap;
-} group_block_t;
+_Static_assert(offsetof(group_row_t, pub) == 0, "a group row starts with its public part");
 
-static rrc_node_t *block_rows(const group_block_t *b)
+struct rrc_group_list {
+	size_t count;
+	group_row_t *items;
+};
+
+static const char EMPTY[] = "";
+
+static group_row_t *group_at(const rrci_block_t *b, size_t i)
 {
-	return (rrc_node_t *) (void *) (b->groups + b->total);
+	return (group_row_t *) (void *) (b->base + rrci_list_items_offset(sizeof(rrc_group_list_t))) +
+	       i;
 }
 
-static rrc_status_t reserve_rows(group_block_t *b, size_t more)
+/* The tail of a group: name, zone, tag slots and tags, member rows, member hosts. */
+static rrc_status_t put_group(const rr_net_group_info_t *r, rrci_block_t *b, size_t i)
 {
-	if (b->rows + more <= b->row_cap) {
-		return RRC_OK;
+	size_t off = 0;
+	rrc_status_t rc = r->name[0] == '\0' ? RRC_ERR_PROTOCOL : RRC_OK;
+
+	if (rc == RRC_OK) {
+		rc = rrci_list_put_str(b, r->name, RRC_TOPIC_NAME_MAX);
 	}
 
-	size_t cap = b->row_cap * 2 > b->rows + more ? b->row_cap * 2 : b->rows + more;
-	void *p = rr_realloc(RR_MEM_CLIENT, b->groups,
-	                     b->total * sizeof(rrc_group_t) + cap * sizeof(rrc_node_t));
-
-	if (p == NULL) {
-		return RRC_ERR_NOMEM;
+	if (rc == RRC_OK) {
+		rc = rrci_list_put_str(b, r->zone, RRC_ZONE_MAX);
 	}
 
-	b->groups = p;
-	b->row_cap = cap;
-	return RRC_OK;
-}
-
-static rrc_status_t copy_group(const rr_net_group_info_t *r, group_block_t *b, size_t i)
-{
-	if (r->name[0] == '\0') {
-		return RRC_ERR_PROTOCOL;
+	if (rc == RRC_OK && r->tag_count > 0) {
+		rc = rrci_list_put(b, r->tag_count * sizeof(const char *), &off);
 	}
 
-	rrc_status_t rc = reserve_rows(b, r->member_count);
+	for (size_t k = 0; rc == RRC_OK && k < r->tag_count; k++) {
+		rc = rrci_list_put_str(b, r->tags[k], RRC_TAG_MAX);
+	}
+
+	if (rc == RRC_OK && r->member_count > 0) {
+		rc = rrci_list_put(b, r->member_count * sizeof(rrc_node_t), &off);
+	}
+
+	for (size_t k = 0; rc == RRC_OK && k < r->member_count; k++) {
+		rrci_node_copy(&r->members[k], (rrc_node_t *) (void *) (b->base + off) + k);
+		rc = rrci_list_put_str(b, r->members[k].host, RRC_NODE_HOST_MAX);
+	}
 
 	if (rc != RRC_OK) {
 		return rc;
 	}
 
-	rrc_group_t *g = &b->groups[i];
+	rrc_group_t *g = &group_at(b, i)->pub;
 
-	memcpy(g->name, r->name, sizeof(g->name));
 	g->is_cluster = (r->flags & RR_NET_GROUP_CLUSTER) != 0;
 	g->is_default = (r->flags & RR_NET_GROUP_DEFAULT) != 0;
 	g->degraded = (r->flags & RR_NET_GROUP_DEGRADED) != 0;
@@ -98,47 +108,68 @@ static rrc_status_t copy_group(const rr_net_group_info_t *r, group_block_t *b, s
 	g->leader_id = r->leader;
 	g->topic_count = r->topic_count;
 	g->txlog_bytes = r->txlog_bytes;
-	memcpy(g->zone, r->zone, sizeof(g->zone));
 	g->tag_count = r->tag_count;
-
-	for (size_t k = 0; k < r->tag_count; k++) {
-		memcpy(g->tags[k], r->tags[k], sizeof(g->tags[k]));
-	}
-
-	rrc_node_t *rows = block_rows(b) + b->rows;
-
-	memset(rows, 0, r->member_count * sizeof(*rows));
 	g->member_count = r->member_count;
-	b->rows += r->member_count;
-
-	for (size_t k = 0; k < r->member_count; k++) {
-		rrci_node_copy(&r->members[k], &rows[k]);
-
-		if (r->leader != 0 && r->members[k].id == r->leader) {
-			g->leader_port = r->members[k].port;
-			memcpy(g->leader_host, r->members[k].host, sizeof(g->leader_host));
-		}
-	}
-
 	return RRC_OK;
 }
 
-static void link_rows(const group_block_t *b)
+static void link_group(rrci_walk_t *w, group_row_t *row)
 {
-	rrc_node_t *rows = block_rows(b);
+	rrc_group_t *g = &row->pub;
 
-	for (size_t i = 0; i < b->total; i++) {
-		if (b->groups[i].member_count > 0) {
-			b->groups[i].members = rows;
-			rows += b->groups[i].member_count;
+	g->name = rrci_walk_str(w);
+	g->zone = rrci_walk_str(w);
+	g->leader_host = EMPTY;
+
+	if (g->tag_count > 0) {
+		const char **tags = rrci_walk_take(w, g->tag_count * sizeof(const char *));
+
+		for (size_t k = 0; k < g->tag_count; k++) {
+			tags[k] = rrci_walk_str(w);
+		}
+
+		g->tags = tags;
+	}
+
+	if (g->member_count == 0) {
+		return;
+	}
+
+	rrc_node_t *members = rrci_walk_take(w, g->member_count * sizeof(rrc_node_t));
+
+	for (size_t k = 0; k < g->member_count; k++) {
+		members[k].host = rrci_walk_str(w);
+
+		if (g->leader_id != 0 && members[k].id == g->leader_id) {
+			g->leader_port = members[k].port;
+			g->leader_host = members[k].host;
 		}
 	}
+
+	row->members = members;
+}
+
+static rrc_group_list_t *link_groups(unsigned char *base, size_t total)
+{
+	rrc_group_list_t *list = (rrc_group_list_t *) (void *) base;
+	size_t items = rrci_list_items_offset(sizeof(*list));
+	rrci_walk_t w = {base, items + total * sizeof(group_row_t)};
+
+	list->count = total;
+	list->items = (group_row_t *) (void *) (base + items);
+
+	for (size_t i = 0; i < total; i++) {
+		link_group(&w, &list->items[i]);
+	}
+
+	return list;
 }
 
 /* One pass. *stale is set when the count moved during the pass. */
-static rrc_status_t list_pass(rrc_conn_t *c, rr_net_group_info_t *r, rrc_group_t **groups,
-                              size_t *count, int *stale)
+static rrc_status_t list_pass(rrc_conn_t *c, rr_net_group_info_t *r, rrc_group_list_t **out,
+                              int *stale)
 {
+	rrci_block_t b;
 	rrc_status_t rc = read_group(c, 0, r);
 
 	if (rc != RRC_OK) {
@@ -151,12 +182,7 @@ static rrc_status_t list_pass(rrc_conn_t *c, rr_net_group_info_t *r, rrc_group_t
 		return RRC_ERR_PROTOCOL;
 	}
 
-	group_block_t b = {rr_zalloc(RR_MEM_CLIENT, total, sizeof(rrc_group_t)), total, 0, 0};
-
-	if (b.groups == NULL) {
-		return RRC_ERR_NOMEM;
-	}
-
+	rc = rrci_list_begin(&b, sizeof(rrc_group_list_t), total, sizeof(group_row_t));
 	*stale = 0;
 
 	for (uint32_t i = 0; i < total && rc == RRC_OK; i++) {
@@ -170,24 +196,26 @@ static rrc_status_t list_pass(rrc_conn_t *c, rr_net_group_info_t *r, rrc_group_t
 		}
 
 		if (rc == RRC_OK) {
-			rc = copy_group(r, &b, i);
+			rc = put_group(r, &b, i);
 		}
 	}
 
 	if (rc != RRC_OK || *stale) {
-		rr_free(b.groups);
+		rrci_list_drop(&b);
 		return rc;
 	}
 
-	link_rows(&b);
-	*groups = b.groups;
-	*count = total;
+	*out = link_groups(rrci_list_end(&b), total);
 	return RRC_OK;
 }
 
-rrc_status_t rrc_group_list(rrc_conn_t *c, rrc_group_t **groups, size_t *count)
+rrc_status_t rrc_group_list(rrc_conn_t *c, rrc_group_list_t **out)
 {
-	if (c == NULL || groups == NULL || count == NULL) {
+	if (out != NULL) {
+		*out = NULL;
+	}
+
+	if (c == NULL || out == NULL) {
 		return RRC_ERR_ARG;
 	}
 
@@ -201,7 +229,7 @@ rrc_status_t rrc_group_list(rrc_conn_t *c, rrc_group_t **groups, size_t *count)
 	int stale = 1;
 
 	for (unsigned attempt = 0; attempt < LIST_ATTEMPTS && rc == RRC_OK && stale; attempt++) {
-		rc = list_pass(c, r, groups, count, &stale);
+		rc = list_pass(c, r, out, &stale);
 	}
 
 	rr_free(r);
@@ -214,9 +242,28 @@ rrc_status_t rrc_group_list(rrc_conn_t *c, rrc_group_t **groups, size_t *count)
 	return rc;
 }
 
-void rrc_group_free(rrc_group_t *groups)
+size_t rrc_group_list_count(const rrc_group_list_t *list)
 {
-	rr_free(groups);
+	return list != NULL ? list->count : 0;
+}
+
+const rrc_group_t *rrc_group_list_at(const rrc_group_list_t *list, size_t i)
+{
+	return list != NULL && i < list->count ? &list->items[i].pub : NULL;
+}
+
+const rrc_node_t *rrc_group_member(const rrc_group_t *group, size_t i)
+{
+	if (group == NULL || i >= group->member_count) {
+		return NULL;
+	}
+
+	return &((const group_row_t *) (const void *) group)->members[i];
+}
+
+void rrc_group_list_free(rrc_group_list_t *list)
+{
+	rr_free(list);
 }
 
 /* The index of the named group, or RRC_ERR_SERVER with RRC_SRV_NOT_FOUND. */

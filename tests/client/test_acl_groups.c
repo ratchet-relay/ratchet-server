@@ -110,15 +110,14 @@ static int create(rrc_conn_t *c, const char *name)
 static int grant(rrc_conn_t *c, const char *topic)
 {
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "%s", topic);
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
-	CHECK(rrc_acl_list(c, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(c, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	CHECK(tc_acl_change(c, version, &row, 1, NULL) == RRC_OK);
 	return tc_wait_allowed(TC_USER, topic, RRC_ACL_PUBLISH);
 }
@@ -154,9 +153,8 @@ static int test_stale_rules(void)
 	rrc_conn_t *a = NULL;
 	rrc_conn_t *u = NULL;
 	rrc_conn_t *l = NULL;
-	rrc_topic_info_t *topics = NULL;
+	rrc_topic_list_t *topics = NULL;
 	rrc_sample_t s;
-	size_t count = 0;
 	int data = -1;
 	int cluster = -1;
 	uint32_t old = 0;
@@ -193,7 +191,7 @@ static int test_stale_rules(void)
 	CHECK(rrc_sample(u, "reuse", 0, &s) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_BUSY);
 	CHECK(connect_as("admin", cut, &l) == 0);
-	CHECK(rrc_topic_list(l, NULL, &topics, &count) == RRC_ERR_SERVER);
+	CHECK(rrc_topic_list(l, NULL, &topics) == RRC_ERR_SERVER && topics == NULL);
 	CHECK(rrc_last_server_error(l) == RRC_SRV_BUSY);
 
 	CHECK(make_data_leader(cut) == 0);
@@ -224,15 +222,14 @@ static int test_stale_rules(void)
 static int acl_add(rrc_conn_t *c, rrc_conn_t *lister, const char *topic, uint8_t actions)
 {
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "%s", topic);
 	row.rule.actions = actions;
-	CHECK(rrc_acl_list(lister, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(lister, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	return tc_acl_change(c, version, &row, 1, NULL) == RRC_OK ? 0 : 1;
 }
 

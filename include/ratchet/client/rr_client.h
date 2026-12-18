@@ -249,22 +249,28 @@ typedef struct rrc_topic_created {
 
 #define RRC_TOPIC_NAME_MAX 255u
 
-/* The settings of a topic and a snapshot of its size. */
+/*
+ * The settings of a topic and a snapshot of its size, read through rrc_topic_list_at. The strings
+ * belong to the list.
+ */
 typedef struct rrc_topic_info {
-	char name[RRC_TOPIC_NAME_MAX + 1];
-	char group[RRC_TOPIC_NAME_MAX + 1]; /* the data group of the topic */
+	const char *name;
+	const char *group;             /* the data group of the topic */
+	const char *const *extensions; /* the enabled extensions; NULL when extension_count is 0 */
+	size_t extension_count;        /* at most RRC_EXTS_MAX */
+	uint64_t segment_bytes;
+	uint64_t retention_ms; /* 0 keeps for ever */
+	uint64_t messages;     /* held now: a snapshot, not exact */
 	uint32_t topic_id;
 	uint32_t partitions;
 	uint32_t max_message_bytes;
-	uint64_t segment_bytes;
-	uint64_t retention_ms;     /* 0 keeps for ever */
-	uint64_t messages;         /* held now: a snapshot, not exact */
-	uint8_t encrypted;         /* 0 or 1 */
 	uint32_t settings_version; /* starts at 1, goes up with each change of the settings */
 	uint32_t ext_version;      /* starts at 1, goes up with each change of the extensions */
-	size_t extension_count;    /* the enabled extensions, at most RRC_EXTS_MAX */
-	char extensions[RRC_EXTS_MAX][RRC_EXT_NAME_MAX + 1];
+	uint8_t encrypted;         /* 0 or 1 */
 } rrc_topic_info_t;
+
+/* A list of topics that the caller owns: rrc_topic_list_free releases it. */
+typedef struct rrc_topic_list rrc_topic_list_t;
 
 #define RRC_ACL_PUBLISH 1u
 #define RRC_ACL_CONSUME 2u
@@ -281,12 +287,18 @@ typedef struct rrc_topic_info {
 #define RRC_ACL_REMOVE 2u           /* take the actions away, delete a rule that has none left */
 #define RRC_ACL_REMOVE_PRINCIPAL 3u /* delete every rule of the principal pattern (exact match) */
 
-/* A principal and a topic are a value or a prefix that ends in '*'. */
+/*
+ * A principal and a topic are a value or a prefix that ends in '*'. Read through rrc_acl_list_at:
+ * the strings belong to the list.
+ */
 typedef struct rrc_acl_rule {
-	char principal[RRC_ACL_PRINCIPAL_MAX + 1];
-	char topic[RRC_ACL_TOPIC_MAX + 1];
+	const char *principal;
+	const char *topic;
 	uint8_t actions; /* RRC_ACL_* bits */
 } rrc_acl_rule_t;
+
+/* A list of ACL rules that the caller owns: rrc_acl_list_free releases it. */
+typedef struct rrc_acl_list rrc_acl_list_t;
 
 /* A batch of 1 to RRC_ACL_BATCH_MAX rule changes for rrc_acl_change. */
 typedef struct rrc_acl_batch rrc_acl_batch_t;
@@ -374,15 +386,27 @@ rrc_status_t rrc_topic_create(rrc_conn_t *conn, const char *name, const rrc_topi
 /*
  * List the topics that the principal may see: those with at least one of publish, consume or admin
  * on them. pattern is NULL, "" or "*" for every such topic, an exact name, or a prefix that ends in
- * '*'. Any node answers. On success *topics is an array of *count entries in topic id order (NULL
- * when *count is 0) that rrc_topic_free releases. The sizes are a snapshot, and a list that changes
- * length during the read is read again: RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
+ * '*'. Any node answers. On success *out is a list in topic id order, possibly empty, that the
+ * caller frees with rrc_topic_list_free; it outlives the next request and rrc_close. On failure
+ * *out is NULL. The sizes are a snapshot, and a list that changes length during the read is read
+ * again: RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
  */
-rrc_status_t rrc_topic_list(rrc_conn_t *conn, const char *pattern, rrc_topic_info_t **topics,
-                            size_t *count);
+rrc_status_t rrc_topic_list(rrc_conn_t *conn, const char *pattern, rrc_topic_list_t **out);
+
+/* 0 for NULL. */
+size_t rrc_topic_list_count(const rrc_topic_list_t *list);
+
+/* Valid until the list is freed. NULL for a NULL list or i at or past the count. */
+const rrc_topic_info_t *rrc_topic_list_at(const rrc_topic_list_t *list, size_t i);
+
+/*
+ * Sort the list by name, in place. A pointer that rrc_topic_list_at gave before points at another
+ * topic after. Safe with NULL.
+ */
+void rrc_topic_list_sort_by_name(rrc_topic_list_t *list);
 
 /* Safe with NULL. */
-void rrc_topic_free(rrc_topic_info_t *topics);
+void rrc_topic_list_free(rrc_topic_list_t *list);
 
 /*
  * What a drop of a topic removes, or removed. The counts are a snapshot taken just before the drop.
@@ -645,7 +669,9 @@ rrc_status_t rrc_health(rrc_conn_t *conn, int *state, uint32_t *reasons);
 #define RRC_NODE_HOST_MAX 253u /* the DNS limit of a host name */
 #define RRC_NODE_REPORT_NONE 0xFFFFFFFFu
 
+/* Read through rrc_node_list_at or rrc_group_member: the host belongs to the list. */
 typedef struct rrc_node {
+	const char *host; /* "" when port is 0 */
 	int32_t id;
 	int voting;
 	int leader;
@@ -658,18 +684,27 @@ typedef struct rrc_node {
 	uint32_t reasons;
 	uint32_t report_age_ms; /* RRC_NODE_REPORT_NONE when the node never reported */
 	uint16_t port;
-	char host[RRC_NODE_HOST_MAX + 1];
 } rrc_node_t;
+
+/* A list of nodes that the caller owns: rrc_node_list_free releases it. */
+typedef struct rrc_node_list rrc_node_list_t;
 
 /*
  * The members of the group and their health, as the node of this connection knows them. Any node
- * answers: the request is not redirected. Needs monitor or admin on "*". On success *nodes is an
- * array of *count entries in the order of the node that answered, released by rrc_node_free.
+ * answers: the request is not redirected. Needs monitor or admin on "*". On success *out is a list
+ * in the order of the node that answered, that the caller frees with rrc_node_list_free; it
+ * outlives the next request and rrc_close. On failure *out is NULL.
  */
-rrc_status_t rrc_node_list(rrc_conn_t *conn, rrc_node_t **nodes, size_t *count);
+rrc_status_t rrc_node_list(rrc_conn_t *conn, rrc_node_list_t **out);
+
+/* 0 for NULL. */
+size_t rrc_node_list_count(const rrc_node_list_t *list);
+
+/* Valid until the list is freed. NULL for a NULL list or i at or past the count. */
+const rrc_node_t *rrc_node_list_at(const rrc_node_list_t *list, size_t i);
 
 /* Safe with NULL. */
-void rrc_node_free(rrc_node_t *nodes);
+void rrc_node_list_free(rrc_node_list_t *list);
 
 /* The names of the two groups that every cluster has. No topic is in the cluster group. */
 #define RRC_GROUP_CLUSTER_NAME "cluster"
@@ -680,9 +715,19 @@ void rrc_node_free(rrc_node_t *nodes);
 #define RRC_TAGS_MAX 8u
 #define RRC_TAG_MAX 32u
 
+/* Read through rrc_group_list_at: the strings and the members belong to the list. */
 typedef struct rrc_group {
-	char name[RRC_TOPIC_NAME_MAX + 1];
-	int is_cluster; /* holds the membership and the topic table, and no topic */
+	const char *name;
+	const char *leader_host; /* "" when unknown */
+	const char *zone;        /* "" when not set */
+	const char *const *tags; /* NULL when tag_count is 0 */
+	size_t tag_count;
+	size_t member_count; /* read each with rrc_group_member */
+	/* On the node that answered, an upper bound: its log files times txlog_file_bytes. */
+	uint64_t txlog_bytes;
+	int32_t leader_id;    /* 0 when unknown */
+	uint32_t topic_count; /* 0 for the cluster group */
+	int is_cluster;       /* holds the membership and the topic table, and no topic */
 	int is_default;
 	/*
 	 * A voter is unhealthy, has no recent report or reported this group as not open on it, or no
@@ -694,32 +739,36 @@ typedef struct rrc_group {
 	int transferring;
 	/* The node that answered runs this group. When it does not, the members are not known. */
 	int hosted;
-	int32_t leader_id;                       /* 0 when unknown */
-	uint16_t leader_port;                    /* 0 when unknown */
-	char leader_host[RRC_NODE_HOST_MAX + 1]; /* "" when unknown */
-	uint32_t topic_count;                    /* 0 for the cluster group */
-	/* On the node that answered, an upper bound: its log files times txlog_file_bytes. */
-	uint64_t txlog_bytes;
-	char zone[RRC_ZONE_MAX + 1];
-	size_t tag_count;
-	char tags[RRC_TAGS_MAX][RRC_TAG_MAX + 1];
-	size_t member_count;
-	/* The leader field marks the leader of this group. NULL when member_count is 0. */
-	rrc_node_t *members;
+	uint16_t leader_port; /* 0 when unknown */
 } rrc_group_t;
+
+/* A list of groups that the caller owns: rrc_group_list_free releases it. */
+typedef struct rrc_group_list rrc_group_list_t;
 
 /*
  * The groups of the cluster as the node of this connection knows them: the cluster group first,
  * then the default group, then the others in the order they were made. Any node answers: the
- * request is not redirected. Needs monitor or admin on "*". On success *groups is an array of
- * *count entries (at least 2). The member rows of every group are in the same block, so
- * rrc_group_free releases all of it. A list that changes length during the read is read again:
+ * request is not redirected. Needs monitor or admin on "*". On success *out is a list of at least
+ * 2 groups that the caller frees with rrc_group_list_free; it outlives the next request and
+ * rrc_close. On failure *out is NULL. A list that changes length during the read is read again:
  * RRC_ERR_SERVER with RRC_SRV_BUSY when it keeps changing.
  */
-rrc_status_t rrc_group_list(rrc_conn_t *conn, rrc_group_t **groups, size_t *count);
+rrc_status_t rrc_group_list(rrc_conn_t *conn, rrc_group_list_t **out);
+
+/* 0 for NULL. */
+size_t rrc_group_list_count(const rrc_group_list_t *list);
+
+/* Valid until the list is freed. NULL for a NULL list or i at or past the count. */
+const rrc_group_t *rrc_group_list_at(const rrc_group_list_t *list, size_t i);
+
+/*
+ * Member i of a group that rrc_group_list_at gave (any other pointer is undefined); its leader
+ * field marks the leader of this group. NULL for a NULL group or i at or past member_count.
+ */
+const rrc_node_t *rrc_group_member(const rrc_group_t *group, size_t i);
 
 /* Safe with NULL. */
-void rrc_group_free(rrc_group_t *groups);
+void rrc_group_list_free(rrc_group_list_t *list);
 
 /*
  * After rrc_leader_transfer, on the same connection: wait until the transfer is over, as the node
@@ -1027,16 +1076,23 @@ rrc_status_t rrc_redirect_target(const rrc_conn_t *conn, const char **host, uint
  * has admin on (a pattern ending in '*' covers every pattern that starts with it without the '*',
  * any other only itself). Only rules of the table give that admin, never admin_principal. Each
  * rule comes once, in table order. principal is NULL for every rule, else only the rules
- * whose principal pattern equals it. On success *rules is an array of *count rules (NULL when
- * *count is 0) that rrc_acl_free releases, and *version is the version of the table that the whole
- * list comes from. A table that changes during the read is read again: RRC_ERR_SERVER with
+ * whose principal pattern equals it. On success *out is a list, possibly empty, that the caller
+ * frees with rrc_acl_list_free (it outlives the next request and rrc_close), and *version, when
+ * version is not NULL, is the version of the table that the whole list comes from. On failure *out
+ * is NULL. A table that changes during the read is read again: RRC_ERR_SERVER with
  * RRC_SRV_ACL_VERSION when it keeps changing.
  */
-rrc_status_t rrc_acl_list(rrc_conn_t *conn, const char *principal, rrc_acl_rule_t **rules,
-                          size_t *count, uint64_t *version);
+rrc_status_t rrc_acl_list(rrc_conn_t *conn, const char *principal, rrc_acl_list_t **out,
+                          uint64_t *version);
+
+/* 0 for NULL. */
+size_t rrc_acl_list_count(const rrc_acl_list_t *list);
+
+/* Valid until the list is freed. NULL for a NULL list or i at or past the count. */
+const rrc_acl_rule_t *rrc_acl_list_at(const rrc_acl_list_t *list, size_t i);
 
 /* Safe with NULL. */
-void rrc_acl_free(rrc_acl_rule_t *rules);
+void rrc_acl_list_free(rrc_acl_list_t *list);
 
 /*
  * Change the ACL rules with a batch of 1 to RRC_ACL_BATCH_MAX rows (RRC_ERR_ARG for NULL or none).

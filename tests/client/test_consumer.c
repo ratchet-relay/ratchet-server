@@ -260,13 +260,12 @@ static int read_range(rrc_consumer_t *c, uint32_t first, uint32_t last, uint8_t 
 
 static int grant_user(rrc_conn_t *admin)
 {
-	rrc_acl_rule_t *rules = NULL;
-	size_t count = 0;
+	rrc_acl_list_t *rules = NULL;
 	uint64_t version = 0;
 	tc_acl_row_t row = {.op = RRC_ACL_ADD};
 
-	CHECK(rrc_acl_list(admin, NULL, &rules, &count, &version) == RRC_OK);
-	rrc_acl_free(rules);
+	CHECK(rrc_acl_list(admin, NULL, &rules, &version) == RRC_OK);
+	rrc_acl_list_free(rules);
 	snprintf(row.rule.principal, sizeof(row.rule.principal), "%s", TC_USER);
 	snprintf(row.rule.topic, sizeof(row.rule.topic), "ct_*");
 	row.rule.actions = RRC_ACL_PUBLISH | RRC_ACL_CONSUME;
