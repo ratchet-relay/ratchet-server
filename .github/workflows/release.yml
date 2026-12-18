@@ -9,7 +9,8 @@ name: Release
 # names a tested commit. A commit with quarantined tests is refused unless allow_quarantined is
 # set; then the tag message names the tests that did not run. After the tag: the image (image.yml),
 # the source archive (built again from the archive, outside git, to check it says the release),
-# the GitHub release with notes (tools/release_notes.sh), SHA256SUMS and provenance attestations,
+# the GitHub release with notes (tools/release_notes.sh), SHA256SUMS, provenance and SBOM
+# attestations (tools/release_sbom.sh for the archive) and the image's cosign signature,
 # the wiki pages, the notice to the clients (notify-sdk.yml) and, for a cut, a pull request that
 # starts main after it (VERSION, and CLIENT-CHANGES.md trimmed to the entries after the cut).
 #
@@ -385,7 +386,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build libssl-dev openssl ca-certificates git
+            build-essential cmake ninja-build libssl-dev openssl ca-certificates git jq
 
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -406,6 +407,18 @@ jobs:
             --add-virtual-file="$name/cmake/rr_release_stage:release" \
             -o "$RUNNER_TEMP/dist/$name.tar.gz" HEAD
           echo "path=$RUNNER_TEMP/dist/$name.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Write the SBOM of the archive
+        id: sbom
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -o pipefail
+          sbom=$RUNNER_TEMP/dist/ratchet-relay-server-${VERSION#v}.spdx.json
+          bash tools/release_sbom.sh "$VERSION" HEAD "$REPO_URL" | jq . > "$sbom"
+          echo "path=$sbom" >> "$GITHUB_OUTPUT"
+          jq -r '.packages[] | "- \(.name) \(.versionInfo) (\(.licenseDeclared))"' "$sbom" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build the archive outside git and check its version
         env:
@@ -432,11 +445,20 @@ jobs:
         with:
           subject-path: ${{ steps.archive.outputs.path }}
 
+      - name: Attest the SBOM of the archive
+        if: env.DRY != 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: ${{ steps.archive.outputs.path }}
+          sbom-path: ${{ steps.sbom.outputs.path }}
+
       - name: Upload the archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: source
-          path: ${{ steps.archive.outputs.path }}
+          path: |
+            ${{ steps.archive.outputs.path }}
+            ${{ steps.sbom.outputs.path }}
           if-no-files-found: error
           retention-days: 7
 
@@ -462,6 +484,14 @@ jobs:
           name: source
           path: ${{ runner.temp }}/dist
 
+      - name: Download the SBOMs of the image
+        if: needs.image.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/sbom
+          pattern: sbom-image-*
+          merge-multiple: true
+
       - name: Write the notes and the checksums
         env:
           VERSION: ${{ needs.check.outputs.version }}
@@ -483,7 +513,13 @@ jobs:
             echo "::error::the notes of $VERSION have $size characters; a GitHub release takes 125000"
             exit 1
           fi
-          (cd "$RUNNER_TEMP/dist" && sha256sum -- *.tar.gz > SHA256SUMS)
+          if [ -n "$DIGEST" ]; then
+            for arch in amd64 arm64; do
+              mv "$RUNNER_TEMP/sbom/sbom-image-$arch.spdx.json" \
+                "$RUNNER_TEMP/dist/ratchet-relay-server-${VERSION#v}-image-$arch.spdx.json"
+            done
+          fi
+          (cd "$RUNNER_TEMP/dist" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
           cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the notes for the wiki
