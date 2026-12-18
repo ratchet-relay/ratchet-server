@@ -83,6 +83,7 @@ static void make_config(rr_config_t *cfg)
 	cfg->global.segment_bytes_min = 1;
 	snprintf(cfg->global.txlog_dir, sizeof(cfg->global.txlog_dir), "%s", TXLOG);
 	snprintf(cfg->global.data_dir, sizeof(cfg->global.data_dir), "%s", TOPICS);
+	snprintf(cfg->global.datadir, sizeof(cfg->global.datadir), "%s", ROOT);
 	cfg->global.encryption_enabled = false;
 	cfg->topic_defaults.encryption_enabled = false;
 	cfg->global.txlog_file_bytes = 1ull << 20;
