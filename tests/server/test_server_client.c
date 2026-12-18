@@ -5874,15 +5874,17 @@ static void why_not_redirected(const reply_t *r, int asked, uint16_t want, uint3
 	const char *verdict = "unexpected answer: server bug";
 
 	if (ran_out && lead < 0) {
-		verdict = "retry loop ran out, no node leads the group: election stall";
+		verdict = "BUSY or NO_LEADER in every round, no node leads the group: election stall";
 	} else if (ran_out && asked_term < lead_term) {
-		verdict = "retry loop ran out, the asked node is behind the leader's term: slow";
+		verdict =
+		    "BUSY or NO_LEADER in every round, the asked node is behind the leader's term: slow";
 	} else if (ran_out) {
-		verdict = "retry loop ran out, a leader is known at the asked node's term: server bug";
+		verdict = "BUSY or NO_LEADER in every round, a leader is known at the asked node's term: "
+		          "server bug";
 	} else if (redirect && lead < 0) {
 		verdict = "no node leads the group now: leadership moved (test assumption)";
 	} else if ((redirect && to == lead && ports[lead] != want) ||
-	           (r->type == RR_NET_FRAME_PUBLISH_OK && lead == asked)) {
+	           (!redirect && r->type != RR_NET_FRAME_ERROR && lead == asked)) {
 		verdict = "leadership moved off the expected node, the answer follows it (test assumption)";
 	} else if (redirect && to != lead && (asked_term < lead_term || m.term < lead_term)) {
 		verdict = "the asked node is behind the leader's term: slow";
@@ -5981,6 +5983,13 @@ static int test_second_group(void)
 
 	CHECK(redirects_to(&r, 10, p2));
 	CHECK(publish(&b, 11, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+
+	if (!redirects_to(&r, 11, p1)) {
+		why_not_redirected(
+		    &r, node_of(p2), p1, RR_GROUP_DEFAULT_ID, 1,
+		    is_error(&r, 11, RR_NET_ERR_BUSY) || is_error(&r, 11, RR_NET_ERR_NO_LEADER), -1);
+	}
+
 	CHECK(redirects_to(&r, 11, p1));
 	CHECK(publish(&b, 12, RR_NET_PUBLISH_ALONE, "events2", 1, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 12, 1, RR_NET_MSG_OK, 0));
@@ -5992,7 +6001,15 @@ static int test_second_group(void)
 	rrt_client_close(&other);
 
 	/* BEGIN names the group by a topic. A message of another group aborts the transaction. */
-	CHECK(begin_on(&a, 20, "events2", &r) == 0 && redirects_to(&r, 20, p2));
+	CHECK(begin_on(&a, 20, "events2", &r) == 0);
+
+	if (!redirects_to(&r, 20, p2)) {
+		why_not_redirected(
+		    &r, node_of(p1), p2, 2, 1,
+		    is_error(&r, 20, RR_NET_ERR_BUSY) || is_error(&r, 20, RR_NET_ERR_NO_LEADER), cut_node);
+	}
+
+	CHECK(redirects_to(&r, 20, p2));
 	CHECK(begin_on(&a, 21, "events9", &r) == 0 && is_error(&r, 21, RR_NET_ERR_UNKNOWN_TOPIC));
 	CHECK(begin_on(&a, 22, "secret", &r) == 0 && is_error(&r, 22, RR_NET_ERR_DENIED));
 	CHECK(begin_on(&b, 23, "events2", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
@@ -6009,7 +6026,15 @@ static int test_second_group(void)
 	CHECK(prepare(&b, 32, &r) == 0 && is_prepare_ok(&r, 32, txn));
 	rr_net_txn_id_split(txn, &group, &index);
 	CHECK(group == 2);
-	CHECK(decide(&a, RR_NET_FRAME_COMMIT, 33, txn, &r) == 0 && redirects_to(&r, 33, p2));
+	CHECK(decide(&a, RR_NET_FRAME_COMMIT, 33, txn, &r) == 0);
+
+	if (!redirects_to(&r, 33, p2)) {
+		why_not_redirected(
+		    &r, node_of(p1), p2, 2, 1,
+		    is_error(&r, 33, RR_NET_ERR_BUSY) || is_error(&r, 33, RR_NET_ERR_NO_LEADER), cut_node);
+	}
+
+	CHECK(redirects_to(&r, 33, p2));
 	CHECK(decide(&b, RR_NET_FRAME_COMMIT, 34, txn, &r) == 0 && is_commit_ok(&r, 34));
 
 	/* The leader of the group sends a consumer away once it knows that another node is healthy. */
