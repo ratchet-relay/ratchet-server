@@ -26,6 +26,7 @@ add_library(rr_txn STATIC
 	apply_sync.c
 	apply_writeback.c
 	apply_topic.c
+	apply_verdict.c
 	apply_visible.c
 	cursor_table.c
 	flusher_range.c

@@ -29,6 +29,7 @@ typedef struct apply_visible {
 typedef struct apply_store_topic {
 	uint32_t id;
 	uint32_t part_count;
+	uint64_t next_seq;       /* the sequence of the next message stored */
 	rr_topic_marks_t *marks; /* visible is the end of the last entry whose runs are all written */
 	apply_store_part_t *parts;
 	bool has_def;
@@ -109,12 +110,43 @@ typedef struct apply_drop {
 	rr_topic_def_t def;
 } apply_drop_t;
 
+#define APPLY_VERDICT_IGNORED 1u       /* the entry changes nothing */
+#define APPLY_VERDICT_HAS_DROPS 2u     /* a message of the entry is a duplicate */
+#define APPLY_VERDICT_SETTINGS_ONLY 4u /* a TOPIC_ATTACH that gives a topic other settings */
+
+/* A guess, not measured: the messages of an entry whose duplicates need no allocation. */
+#define APPLY_VERDICT_INLINE_BITS 64u
+
+/* What the decide half tells the store half about one entry. All zero: the store needs nothing. */
+typedef struct apply_verdict {
+	uint64_t index;       /* the entry */
+	uint64_t inline_bits; /* bit i: message i is a duplicate, for msg_count up to the inline bits */
+	uint64_t *bitmap;     /* the same for a larger entry. Owned */
+	rr_segment_t **segments; /* of the topic the entry adds: a handle per partition. Owned array */
+	rr_topic_marks_t *marks; /* of the topic the entry adds. A reference */
+	uint32_t prepare_len;    /* the PREPARE payload of a COMMIT decision */
+	uint32_t msg_count;      /* the messages the bitmap covers, set with the first duplicate */
+	uint8_t flags;           /* APPLY_VERDICT_* */
+} apply_verdict_t;
+
+/* Mark message ordinal of an entry of v->msg_count messages as a duplicate. */
+rr_status_t rr_apply_verdict_drop(apply_verdict_t *v, uint32_t ordinal);
+
+/* True when message ordinal, below v->msg_count, is a duplicate. */
+bool rr_apply_verdict_dropped(const apply_verdict_t *v, uint32_t ordinal);
+
+/* Free what the verdict owns and clear it. */
+void rr_apply_verdict_free(apply_verdict_t *v);
+
 /* The store half of an apply: the segment files of its topics, the runs and their writers. */
 typedef struct apply_store {
 	rr_apply_t *owner;           /* told of each sealed file, see rr_apply_note_sealed */
 	apply_store_topic_t *topics; /* sorted by id */
 	size_t topic_count;
 	rr_apply_topic_ops_t topic_ops;
+	rr_apply_log_ops_t log_ops;
+	uint8_t *prepare_buf; /* reused to read the PREPARE payload of a COMMIT decision */
+	size_t prepare_buf_cap;
 	uint64_t applied_index; /* the last entry stored */
 	uint64_t visible_epoch; /* counts the publishes of a visible sequence */
 	uint32_t group_id;
@@ -149,8 +181,18 @@ size_t rr_apply_store_find(const apply_store_t *s, uint32_t topic_id);
 rr_status_t rr_apply_store_add_topic(apply_store_t *s, const rr_apply_topic_t *t,
                                      rr_topic_marks_t *marks, bool files);
 
-/* Forget a topic that its writers were told to drop. Its handles are not closed here. */
-void rr_apply_store_remove_topic(apply_store_t *s, uint32_t topic_id);
+/*
+ * Take the topic, dropped by the entry at index, from the writers and the table. Its files go once
+ * the writers passed the entry, at once with no writers. Its handles are not closed here.
+ */
+rr_status_t rr_apply_store_remove_topic(apply_store_t *s, uint32_t topic_id, uint64_t index);
+
+/*
+ * Store what the entry after the last one stored needs stored: runs to the writers, the table
+ * change of a topic entry. v is what the decide half said of the entry. A failure stops the store.
+ */
+rr_status_t rr_apply_store_entry(apply_store_t *s, const rr_txlog_entry_t *e,
+                                 const apply_verdict_t *v);
 
 /* Give a topic of the table another definition. */
 void rr_apply_store_set_def(apply_store_t *s, const rr_topic_def_t *def);

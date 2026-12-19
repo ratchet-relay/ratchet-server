@@ -118,6 +118,7 @@ static rr_status_t fake_open(void *ctx, const rr_topic_def_t *def, const uint64_
 static int roll_calls;
 static int fail_roll;                /* 1: roll returns RR_ERR_IO */
 static uint32_t roll_ext_version[8]; /* the extension version of the def each roll was given */
+static uint32_t roll_ext_count[8];   /* its extension count */
 
 /* The server's contract: sync the old writer, make the next file, take over the old writer. */
 static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
@@ -127,6 +128,7 @@ static rr_status_t fake_roll(void *ctx, const rr_topic_def_t *def, uint32_t part
 
 	if (roll_calls < 8) {
 		roll_ext_version[roll_calls] = def->ext_version;
+		roll_ext_count[roll_calls] = def->ext_count;
 	}
 
 	roll_calls++;
@@ -1771,6 +1773,60 @@ static int test_alter_segment_bytes(void)
 	}
 
 	CHECK(roll_calls == 2);
+	rr_apply_destroy(a);
+	clean();
+	return 0;
+}
+
+/* A refused alter and a refused create leave the size the roll reads; an attach moves it. */
+static int test_attach_segment_bytes(void)
+{
+	rr_apply_t *a;
+	rr_topic_def_t d;
+	uint64_t seq = 0;
+
+	CHECK(new_rolling_apply(&a, &d) == 0);
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+
+	for (uint64_t i = 2; i <= 4; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+	}
+
+	CHECK(roll_calls == 2);
+
+	rr_alter_t stale = make_alter(1, "orders", 7, RR_ALTER_SEGMENT);
+	rr_topic_def_t taken = make_def(2, 1, "orders");
+
+	e = alter_entry(5, &stale);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = topic_entry(6, &taken);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && !rr_apply_has_topic(a, 2));
+	e = commit_entry(7, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && roll_calls == 3);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 5);
+
+	rr_topic_def_t next = d;
+
+	next.segment_bytes = 64u * 1024u * 1024u;
+	next.settings_version = 2;
+	next.ext_version = 1;
+	e = attach_entry(8, &next);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_topic_def(a, 1, &next) == RR_OK && next.segment_bytes == 64u * 1024u * 1024u);
+
+	for (uint64_t i = 9; i <= 12; i++) {
+		rr_txlog_entry_t c = commit_entry(i, 1);
+
+		CHECK(rr_apply_entry(a, &c) == RR_OK);
+	}
+
+	CHECK(roll_calls == 3);
+	CHECK(rr_apply_topic_next_seq(a, 1, &seq) == RR_OK && seq == 9);
 	rr_apply_destroy(a);
 	clean();
 	return 0;
@@ -3457,6 +3513,7 @@ static int test_writers_ext_queued(void)
 
 	CHECK(rr_apply_writers_drain(a) == RR_OK && roll_calls == 2);
 	CHECK(roll_ext_version[0] == 1 && roll_ext_version[1] == 2);
+	CHECK(roll_ext_count[0] == 0 && roll_ext_count[1] == 1);
 	rr_apply_destroy(a);
 	clean();
 	return 0;
@@ -3729,13 +3786,14 @@ int main(void)
 	    test_ext_follow() != 0 || test_ext_bad_payload() != 0 || test_ext_check() != 0 ||
 	    test_ext_file() != 0 || test_ext_file_edges() != 0 || test_alter() != 0 ||
 	    test_attach() != 0 || test_definitions_only() != 0 || test_alter_bad_payload() != 0 ||
-	    test_alter_segment_bytes() != 0 || test_create_and_commit() != 0 ||
-	    test_duplicates() != 0 || test_duplicate_ids() != 0 || test_window_follows_detach() != 0 ||
-	    test_id_mark() != 0 || test_checkpoint_keeps_config() != 0 ||
-	    test_apply_again_after_crash() != 0 || test_failures() != 0 || test_roll() != 0 ||
-	    test_ids_per_partition() != 0 || test_idle_partitions_cost_nothing() != 0 ||
-	    test_checkpoint_active_bytes() != 0 || test_roll_failure() != 0 || test_detach() != 0 ||
-	    test_drop() != 0 || test_drop_then_commit() != 0 || test_drop_delete_fails() != 0 ||
+	    test_alter_segment_bytes() != 0 || test_attach_segment_bytes() != 0 ||
+	    test_create_and_commit() != 0 || test_duplicates() != 0 || test_duplicate_ids() != 0 ||
+	    test_window_follows_detach() != 0 || test_id_mark() != 0 ||
+	    test_checkpoint_keeps_config() != 0 || test_apply_again_after_crash() != 0 ||
+	    test_failures() != 0 || test_roll() != 0 || test_ids_per_partition() != 0 ||
+	    test_idle_partitions_cost_nothing() != 0 || test_checkpoint_active_bytes() != 0 ||
+	    test_roll_failure() != 0 || test_detach() != 0 || test_drop() != 0 ||
+	    test_drop_then_commit() != 0 || test_drop_delete_fails() != 0 ||
 	    test_seal_job_window() != 0 || test_seal_start_fails() != 0 ||
 	    test_seal_job_straddler_below() != 0 || test_seal_waiting_files() != 0 ||
 	    test_seal_job_outlives_topic() != 0 || test_writers_add_queued() != 0 ||

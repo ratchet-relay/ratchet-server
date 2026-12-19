@@ -166,7 +166,7 @@ static uint8_t notify_change(const rr_apply_t *a, const rr_topic_def_t *def,
 	return (uint8_t) (failed | carry_failures(def, old_exts, old_count, old_mask, told));
 }
 
-rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_ext_change_t c;
 
@@ -182,6 +182,7 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) c.topic_id);
 		a->entry_refused = RR_ERR_NOT_FOUND;
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -195,12 +196,14 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            (unsigned long long) e->index, (unsigned) c.expected_version,
 		            (unsigned) def->ext_version, (unsigned) c.topic_id);
 		a->entry_refused = RR_ERR_CONFLICT;
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
 	if (!follows && !differs(def, &c)) {
 		RR_LOG_INFO("topic extensions at log index %llu change nothing (topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) c.topic_id);
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -260,16 +263,7 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	memcpy(old_exts, def->exts, sizeof(old_exts));
 
 	*def = next;
-	rr_apply_store_set_def(&a->store, &next);
 	a->topics_epoch++;
-
-	size_t si = rr_apply_store_find(&a->store, c.topic_id);
-	rr_status_t st = si != SIZE_MAX ? rr_apply_writer_table_def(&a->store, &a->store.topics[si])
-	                                : RR_ERR_CORRUPT;
-
-	if (st != RR_OK) {
-		return st;
-	}
 
 	if (follows) {
 		uint8_t failed = atomic_load_explicit(&a->topics[ti].ext_failed, memory_order_relaxed);

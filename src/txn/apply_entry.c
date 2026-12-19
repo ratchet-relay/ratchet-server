@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include <stdbool.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/assert.h"
@@ -26,26 +24,6 @@ _Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_T
                    RR_EXT_ENTRY_TOPIC_DETACH == RR_TXLOG_TOPIC_DETACH,
                "the extension entry kinds match the log format");
 
-static int slot_cmp(const void *pa, const void *pb)
-{
-	const apply_slot_t *a = pa;
-	const apply_slot_t *b = pb;
-
-	if (a->topic_idx != b->topic_idx) {
-		return a->topic_idx < b->topic_idx ? -1 : 1;
-	}
-
-	if (a->part != b->part) {
-		return a->part < b->part ? -1 : 1;
-	}
-
-	if (a->seq != b->seq) {
-		return a->seq < b->seq ? -1 : 1;
-	}
-
-	return 0;
-}
-
 /* Check every message of the payload names a live topic. Nothing changes. */
 static rr_status_t check_topics(const rr_apply_t *a, rr_txn_reader_t r)
 {
@@ -67,17 +45,16 @@ static rr_status_t check_topics(const rr_apply_t *a, rr_txn_reader_t r)
 }
 
 /*
- * Give every new message its topic sequence and partition, in log order. A message whose id is in
- * the window of its topic is dropped and counted: it gets no slot and no sequence. A reservation
- * of owner (a PREPARE) turns into the message. RR_ERR_NOT_FOUND when a message names a topic that
- * was dropped: nothing is assigned.
+ * Give every new message its topic sequence, in log order. A message whose id is in the window of
+ * its topic is dropped and counted: v gets its ordinal and it gets no sequence. A reservation of
+ * owner (a PREPARE) turns into the message. RR_ERR_NOT_FOUND when a message names a topic that was
+ * dropped: nothing is assigned.
  */
-static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint32_t *kept,
+static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, apply_verdict_t *v,
                           uint32_t *dropped)
 {
 	rr_status_t st = check_topics(a, r);
 
-	*kept = 0;
 	*dropped = 0;
 
 	if (st != RR_OK) {
@@ -86,7 +63,6 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 
 	for (uint32_t i = 0; i < r.msg_count; i++) {
 		rr_txn_msg_t m;
-		size_t pos = r.pos;
 
 		st = rr_txn_reader_next(&r, &m);
 
@@ -95,7 +71,6 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 		}
 
 		apply_topic_t *t = &a->topics[rr_apply_find_topic(a, m.topic_id)];
-		uint64_t seq = t->next_seq;
 		uint64_t holder = 0;
 		uint32_t part = rr_partition_for(m.rec.idem_key, t->part_count);
 
@@ -108,10 +83,17 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 		}
 
 		if (!taken) {
-			st = rr_apply_id_add(t, part, m.rec.idem_key, seq);
+			st = rr_apply_id_add(t, part, m.rec.idem_key, t->next_seq);
 		} else if (owner != 0 && holder == owner) {
-			st = rr_apply_id_settle(t, part, m.rec.idem_key, owner, seq);
+			st = rr_apply_id_settle(t, part, m.rec.idem_key, owner, t->next_seq);
 		} else {
+			v->msg_count = r.msg_count;
+			st = rr_apply_verdict_drop(v, i);
+
+			if (st != RR_OK) {
+				return st;
+			}
+
 			(*dropped)++;
 			continue;
 		}
@@ -120,39 +102,15 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 			return st;
 		}
 
-		apply_slot_t *slot = &a->store.slots[*kept];
-
-		slot->topic_idx = (uint32_t) (t - a->topics);
-		slot->part = part;
-		slot->seq = t->next_seq++;
-		slot->pos = (uint32_t) pos;
-		slot->rec_bytes = (uint32_t) (r.pos - pos - RR_TXN_MSG_PREFIX_BYTES);
-		(*kept)++;
+		t->next_seq++;
 	}
 
 	return RR_OK;
 }
 
-/* The runs of the topic of a->slots[first], whose slots are sorted by topic then partition. */
-static uint32_t count_runs(const apply_store_t *s, size_t first, size_t kept)
+rr_status_t rr_apply_messages(rr_apply_t *a, const rr_txn_reader_t *r, uint64_t commit_ts_us,
+                              uint64_t owner, apply_verdict_t *v, uint32_t *dropped)
 {
-	uint32_t runs = 1;
-
-	for (size_t i = first + 1; i < kept && s->slots[i].topic_idx == s->slots[first].topic_idx;
-	     i++) {
-		if (s->slots[i].part != s->slots[i - 1].part) {
-			runs++;
-		}
-	}
-
-	return runs;
-}
-
-rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
-                              uint64_t commit_ts_us, uint64_t owner, bool copy, uint32_t *dropped)
-{
-	uint32_t kept = 0;
-
 	*dropped = 0;
 
 	if (commit_ts_us > a->last_commit_ts_us) {
@@ -163,72 +121,20 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 		return RR_OK;
 	}
 
-	apply_store_t *s = &a->store;
-	rr_status_t st = rr_apply_store_scratch_reserve(s, r->msg_count);
-
-	if (st != RR_OK) {
-		return st;
-	}
-
-	st = assign(a, *r, owner, &kept, dropped);
+	rr_status_t st = assign(a, *r, owner, v, dropped);
 
 	if (st == RR_ERR_NOT_FOUND) {
 		RR_LOG_WARN("a transaction names a dropped topic and is ignored (commit time = %llu)",
 		            (unsigned long long) commit_ts_us);
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
-	if (st != RR_OK) {
-		return RR_ERR_CORRUPT;
-	}
-
-	if (kept == 0) {
-		return RR_OK;
-	}
-
-	qsort(s->slots, kept, sizeof(s->slots[0]), slot_cmp);
-
-	size_t first = 0;
-	uint64_t ticket = 0;
-
-	while (first < kept) {
-		size_t end = first + 1;
-		uint32_t ti = s->slots[first].topic_idx;
-		apply_store_topic_t *t = &s->topics[ti];
-
-		/* Both tables hold the same topics, sorted by id. */
-		RR_ASSERT(t->id == a->topics[ti].id);
-
-		while (end < kept && s->slots[end].topic_idx == ti &&
-		       s->slots[end].part == s->slots[first].part) {
-			end++;
-		}
-
-		if (first == 0 || s->slots[first - 1].topic_idx != ti) {
-			st = rr_apply_visible_open(t, a->topics[ti].next_seq, count_runs(s, first, kept),
-			                           &ticket);
-
-			if (st != RR_OK) {
-				return st;
-			}
-		}
-
-		apply_run_t run;
-
-		rr_apply_run_make(s, payload, len, commit_ts_us, first, end, ticket, &run);
-		st = s->failed ? RR_ERR_IO : rr_apply_writer_push(s, &run, &s->slots[first], copy);
-
-		if (st != RR_OK) {
-			return st;
-		}
-
-		first = end;
-	}
-
-	return RR_OK;
+	return st != RR_OK ? RR_ERR_CORRUPT : RR_OK;
 }
 
-static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32_t *messages)
+static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
+                                uint32_t *messages)
 {
 	rr_txn_reader_t r;
 
@@ -237,8 +143,7 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, uint32
 	}
 
 	uint32_t dropped = 0;
-	rr_status_t st =
-	    rr_apply_messages(a, e->payload, e->payload_len, &r, r.commit_ts_us, 0, false, &dropped);
+	rr_status_t st = rr_apply_messages(a, &r, r.commit_ts_us, 0, v, &dropped);
 
 	*messages = (uint32_t) r.msg_count - dropped;
 
@@ -254,6 +159,94 @@ static bool is_decision(const rr_txlog_entry_t *e)
 	return e->payload_len >= 2 && e->payload[1] == RR_TXN_FLAG_DECISION;
 }
 
+/* The entries the after_apply hook hears of. */
+static bool is_timed(const rr_txlog_entry_t *e)
+{
+	return e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE ||
+	       e->kind == RR_TXLOG_ACL || e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT ||
+	       e->kind == RR_TXLOG_CURSOR || e->kind == RR_TXLOG_LEASE || e->kind == RR_TXLOG_DETACH ||
+	       e->kind == RR_TXLOG_TOPIC_DROP || e->kind == RR_TXLOG_TOPIC_ALTER ||
+	       e->kind == RR_TXLOG_TOPIC_EXT || e->kind == RR_TXLOG_EXT_FILE ||
+	       e->kind == RR_TXLOG_TOPIC_ATTACH || e->kind == RR_TXLOG_TOPIC_DETACH;
+}
+
+static bool is_untimed(const rr_txlog_entry_t *e)
+{
+	return e->kind == RR_TXLOG_SETTING || e->kind == RR_TXLOG_CONFIG ||
+	       e->kind == RR_TXLOG_GROUP_SET || e->kind == RR_TXLOG_FOUNDING_LIST ||
+	       e->kind == RR_TXLOG_NOOP;
+}
+
+/*
+ * The decide half of an entry: the tables in memory and the outcome for the client. v gets what
+ * the store half cannot derive from the entry. *messages gets the messages of a plain COMMIT that
+ * are not duplicates.
+ */
+static rr_status_t decide_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
+                                uint32_t *messages)
+{
+	if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
+		return apply_commit(a, e, v, messages);
+	}
+
+	switch (e->kind) {
+		case RR_TXLOG_COMMIT:
+		case RR_TXLOG_ABORT:
+			return rr_apply_decision_entry(a, e, v);
+		case RR_TXLOG_PREPARE:
+			return rr_apply_prepare_entry(a, e);
+		case RR_TXLOG_TOPIC_CREATE:
+			return rr_apply_topic_create(a, e, v);
+		case RR_TXLOG_CURSOR:
+			return rr_apply_cursor_entry(a, e);
+		case RR_TXLOG_LEASE:
+			return rr_apply_lease_entry(a, e);
+		case RR_TXLOG_DETACH:
+			return rr_apply_detach_entry(a, e, v);
+		case RR_TXLOG_TOPIC_ATTACH:
+			return rr_apply_attach_entry(a, e, v);
+		case RR_TXLOG_TOPIC_DROP:
+		case RR_TXLOG_TOPIC_DETACH:
+			return rr_apply_drop_entry(a, e, v);
+		case RR_TXLOG_TOPIC_ALTER:
+			return rr_apply_alter_entry(a, e, v);
+		case RR_TXLOG_TOPIC_EXT:
+			return rr_apply_ext_entry(a, e, v);
+		case RR_TXLOG_EXT_FILE:
+			return rr_apply_extfile_entry(a, e);
+		case RR_TXLOG_ACL:
+			return rr_apply_acl_entry(a, e);
+		case RR_TXLOG_CONFIG:
+			return rr_apply_members_config_entry(a, e);
+		case RR_TXLOG_GROUP_SET:
+			return rr_apply_group_set_entry(a, e);
+		case RR_TXLOG_FOUNDING_LIST:
+			return rr_apply_members_founding_entry(a, e);
+		case RR_TXLOG_SETTING: {
+			rr_setting_change_t change;
+
+			/* The server applies the value: the settings live in the checkpoint file, not here. */
+			return rr_setting_decode(e->payload, e->payload_len, &change) != RR_OK ? RR_ERR_CORRUPT
+			                                                                       : RR_OK;
+		}
+		default:
+			return RR_OK;
+	}
+}
+
+#ifdef RR_TEST_HOOKS
+/* Both halves gave the messages of the entry the same sequences. */
+static void check_sequences(const rr_apply_t *a)
+{
+	RR_ASSERT(a->topic_count == a->store.topic_count);
+
+	for (size_t i = 0; i < a->topic_count; i++) {
+		RR_ASSERT(a->topics[i].id == a->store.topics[i].id);
+		RR_ASSERT(a->topics[i].next_seq == a->store.topics[i].next_seq);
+	}
+}
+#endif
+
 rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	if (rr_apply_stopped(a)) {
@@ -268,101 +261,76 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_ERR_INVALID;
 	}
 
-	if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_ACL ||
-	    e->kind == RR_TXLOG_PREPARE || e->kind == RR_TXLOG_ABORT || e->kind == RR_TXLOG_CURSOR ||
-	    e->kind == RR_TXLOG_LEASE || e->kind == RR_TXLOG_DETACH || e->kind == RR_TXLOG_TOPIC_DROP ||
-	    e->kind == RR_TXLOG_TOPIC_ALTER || e->kind == RR_TXLOG_TOPIC_EXT ||
-	    e->kind == RR_TXLOG_EXT_FILE || e->kind == RR_TXLOG_TOPIC_ATTACH ||
-	    e->kind == RR_TXLOG_TOPIC_DETACH) {
-		rr_status_t st = RR_OK;
-		uint32_t messages = 0;
-		bool hooks = !a->topic_ops.definitions_only;
-		uint64_t start_us = hooks && rr_hooks_active() ? rr_hooks_now_us() : 0;
+	bool timed = is_timed(e);
 
-		a->entry_refused = RR_OK;
-
-		if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
-			st = apply_commit(a, e, &messages);
-		} else if (e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_ABORT) {
-			st = rr_apply_decision_entry(a, e);
-		} else if (e->kind == RR_TXLOG_PREPARE) {
-			st = rr_apply_prepare_entry(a, e);
-		} else if (e->kind == RR_TXLOG_TOPIC_CREATE) {
-			st = rr_apply_topic_create(a, e);
-		} else if (e->kind == RR_TXLOG_CURSOR) {
-			st = rr_apply_cursor_entry(a, e);
-		} else if (e->kind == RR_TXLOG_LEASE) {
-			st = rr_apply_lease_entry(a, e);
-		} else if (e->kind == RR_TXLOG_DETACH) {
-			st = rr_apply_detach_entry(a, e);
-		} else if (e->kind == RR_TXLOG_TOPIC_ATTACH) {
-			st = rr_apply_attach_entry(a, e);
-		} else if (e->kind == RR_TXLOG_TOPIC_DROP || e->kind == RR_TXLOG_TOPIC_DETACH) {
-			st = rr_apply_drop_entry(a, e);
-		} else if (e->kind == RR_TXLOG_TOPIC_ALTER) {
-			st = rr_apply_alter_entry(a, e);
-		} else if (e->kind == RR_TXLOG_TOPIC_EXT) {
-			st = rr_apply_ext_entry(a, e);
-		} else if (e->kind == RR_TXLOG_EXT_FILE) {
-			st = rr_apply_extfile_entry(a, e);
-		} else {
-			st = rr_apply_acl_entry(a, e);
-		}
-
-		if (start_us != 0) {
-			rr_ext_apply_event_t ev = {0};
-
-			ev.size = (uint32_t) sizeof(ev);
-			ev.kind = (uint32_t) e->kind;
-			ev.messages = messages;
-			ev.payload_bytes = (uint32_t) e->payload_len;
-			ev.index = e->index;
-			ev.term = e->term;
-			ev.start_us = start_us;
-			ev.group_id = a->ext_group_id;
-			ev.group_role = a->ext_role;
-			rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
-		}
-
-		if (st == RR_OK && hooks &&
-		    (e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_TOPIC_DROP ||
-		     e->kind == RR_TXLOG_TOPIC_EXT || e->kind == RR_TXLOG_TOPIC_ATTACH ||
-		     e->kind == RR_TXLOG_TOPIC_DETACH)) {
-			rr_apply_ext_check(a);
-		}
-
-		if (st != RR_OK) {
-			RR_LOG_ERROR("apply of log index %llu failed, status %d, apply stopped",
-			             (unsigned long long) e->index, (int) st);
-			a->broken = true;
-			return st;
-		}
-	} else if (e->kind == RR_TXLOG_SETTING) {
-		rr_setting_change_t change;
-
-		/* The server applies the value: the settings live in the checkpoint file, not here. */
-		if (rr_setting_decode(e->payload, e->payload_len, &change) != RR_OK) {
-			RR_LOG_ERROR("apply of log index %llu failed: the setting entry is not valid, apply "
-			             "stopped",
-			             (unsigned long long) e->index);
-			a->broken = true;
-			return RR_ERR_CORRUPT;
-		}
-	} else if (e->kind == RR_TXLOG_CONFIG || e->kind == RR_TXLOG_GROUP_SET ||
-	           e->kind == RR_TXLOG_FOUNDING_LIST) {
-		rr_status_t st = e->kind == RR_TXLOG_CONFIG      ? rr_apply_members_config_entry(a, e)
-		                 : e->kind == RR_TXLOG_GROUP_SET ? rr_apply_group_set_entry(a, e)
-		                                                 : rr_apply_members_founding_entry(a, e);
-
-		if (st != RR_OK) {
-			RR_LOG_ERROR("apply of log index %llu failed, status %d, apply stopped",
-			             (unsigned long long) e->index, (int) st);
-			a->broken = true;
-			return st;
-		}
-	} else if (e->kind != RR_TXLOG_NOOP) {
+	if (!timed && !is_untimed(e)) {
 		return RR_ERR_UNIMPL;
 	}
+
+	apply_verdict_t v = {.index = e->index};
+	uint32_t messages = 0;
+	bool hooks = timed && !a->topic_ops.definitions_only;
+	uint64_t start_us = hooks && rr_hooks_active() ? rr_hooks_now_us() : 0;
+
+	if (timed) {
+		a->entry_refused = RR_OK;
+	}
+
+	rr_status_t st = decide_entry(a, e, &v, &messages);
+	bool decided = st == RR_OK;
+
+	if (decided) {
+		st = rr_apply_store_entry(&a->store, e, &v);
+	}
+
+	rr_apply_verdict_free(&v);
+
+	if (start_us != 0) {
+		rr_ext_apply_event_t ev = {0};
+
+		ev.size = (uint32_t) sizeof(ev);
+		ev.kind = (uint32_t) e->kind;
+		ev.messages = messages;
+		ev.payload_bytes = (uint32_t) e->payload_len;
+		ev.index = e->index;
+		ev.term = e->term;
+		ev.start_us = start_us;
+		ev.group_id = a->ext_group_id;
+		ev.group_role = a->ext_role;
+		rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
+	}
+
+	if (st == RR_OK && hooks &&
+	    (e->kind == RR_TXLOG_TOPIC_CREATE || e->kind == RR_TXLOG_TOPIC_DROP ||
+	     e->kind == RR_TXLOG_TOPIC_EXT || e->kind == RR_TXLOG_TOPIC_ATTACH ||
+	     e->kind == RR_TXLOG_TOPIC_DETACH)) {
+		rr_apply_ext_check(a);
+	}
+
+	if (st != RR_OK && e->kind == RR_TXLOG_SETTING) {
+		RR_LOG_ERROR("apply of log index %llu failed: the setting entry is not valid, apply "
+		             "stopped",
+		             (unsigned long long) e->index);
+		a->broken = true;
+		return st;
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("apply of log index %llu failed, status %d, apply stopped",
+		             (unsigned long long) e->index, (int) st);
+
+		if (!decided) {
+			a->broken = true;
+		}
+
+		return st;
+	}
+
+#ifdef RR_TEST_HOOKS
+	if (e->kind == RR_TXLOG_COMMIT) {
+		check_sequences(a);
+	}
+#endif
 
 	if (e->index == a->watch_index) {
 		a->watch_result = a->entry_refused;
@@ -370,7 +338,6 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	a->applied_index = e->index;
-	a->store.applied_index = e->index;
 	return RR_OK;
 }
 

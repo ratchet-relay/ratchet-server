@@ -35,9 +35,7 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 		rr_hooks_after_alter(&ev, 0, rr_apply_ext_mask(def));
 	}
 
-	/* The writers read none of these settings: their tables keep the old ones. */
 	*def = *next;
-	rr_apply_store_set_def(&a->store, next);
 	a->topics_epoch++;
 	RR_LOG_INFO("topic altered at log index %llu (topic_id = %u, settings version = %u)",
 	            (unsigned long long) index, (unsigned) next->topic_id,
@@ -45,7 +43,7 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 	return RR_OK;
 }
 
-rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_alter_t alter;
 
@@ -61,6 +59,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) alter.topic_id);
 		a->entry_refused = RR_ERR_NOT_FOUND;
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -72,6 +71,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            (unsigned long long) e->index, (unsigned) alter.expected_version,
 		            (unsigned) def->settings_version, (unsigned) alter.topic_id);
 		a->entry_refused = RR_ERR_CONFLICT;
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -94,6 +94,7 @@ rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	    next.segment_bytes == def->segment_bytes) {
 		RR_LOG_INFO("topic alter at log index %llu changes nothing (topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) alter.topic_id);
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 

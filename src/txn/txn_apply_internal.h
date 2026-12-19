@@ -121,8 +121,18 @@ struct rr_apply {
 	apply_store_t store;
 };
 
-/* Apply a TOPIC_CREATE entry. See rr_apply_entry. */
-rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
+/*
+ * The decide half of a TOPIC_CREATE entry. Like every entry function that takes a verdict, it sets
+ * APPLY_VERDICT_IGNORED in v when the entry changes nothing.
+ */
+rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
+
+/*
+ * Add the row of a topic that is not in a->topics and fill its duplicate window. *marks gets the
+ * marks of the row, not a reference. The store half is not told.
+ */
+rr_status_t rr_apply_topic_add_row(rr_apply_t *a, const rr_apply_topic_t *t,
+                                   rr_topic_marks_t **marks);
 
 /* False when a topic cannot be created in this group: an unknown id, or a new one that is taken. */
 bool rr_apply_group_fits(const rr_apply_t *a, uint32_t id, const char *new_name);
@@ -142,27 +152,30 @@ rr_status_t rr_apply_group_set_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 /* An id that is not in the table is a no-op. */
 void rr_apply_group_remove(rr_apply_t *a, uint32_t id);
 
-/* Apply a DETACH entry. See rr_apply_entry. */
-rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+/* The decide half of a DETACH entry. */
+rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
 
-/* Apply a TOPIC_DROP entry. See rr_apply_entry. */
-rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+/* The decide half of a TOPIC_DROP or TOPIC_DETACH entry. */
+rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
 
-/* Apply a TOPIC_ALTER entry. See rr_apply_entry. */
-rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+/* The decide half of a TOPIC_ALTER entry. */
+rr_status_t rr_apply_alter_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
 
 /*
- * Give a topic other settings, with the next settings version or a later one. def is the one in the
- * table. RR_ERR_CORRUPT for a bad definition.
+ * Give a topic other settings, with the next settings version or a later one. def is the one in
+ * a->topics. RR_ERR_CORRUPT for a bad definition.
  */
 rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic_def_t *next,
                               uint64_t index);
 
-/* Apply a TOPIC_ATTACH entry: a new topic, or newer settings of one that exists. */
-rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+/*
+ * The decide half of a TOPIC_ATTACH entry: a new topic, or newer settings of one that exists, which
+ * sets APPLY_VERDICT_SETTINGS_ONLY in v.
+ */
+rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
 
-/* Apply a TOPIC_EXT entry. See rr_apply_entry. */
-rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+/* The decide half of a TOPIC_EXT entry. */
+rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
 rr_status_t rr_apply_extfile_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /* Tell the extension ext of a topic that its state changed. def is the topic after the change. */
@@ -190,12 +203,12 @@ rr_status_t rr_apply_cursor_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 rr_status_t rr_apply_lease_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /*
- * Write the messages of a payload that the reader r has just opened. The commit time of every
- * message is commit_ts_us. payload is the buffer r reads. copy: the payload does not outlive the
- * call, so a queued run takes a copy of its messages.
+ * Give the messages of a payload that the reader r has just opened their sequences, with the commit
+ * time commit_ts_us. owner is the PREPARE whose reservations they settle, 0 for none. v gets the
+ * ordinal of every duplicate, or APPLY_VERDICT_IGNORED for a payload that names a dropped topic.
  */
-rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len, rr_txn_reader_t *r,
-                              uint64_t commit_ts_us, uint64_t owner, bool copy, uint32_t *dropped);
+rr_status_t rr_apply_messages(rr_apply_t *a, const rr_txn_reader_t *r, uint64_t commit_ts_us,
+                              uint64_t owner, apply_verdict_t *v, uint32_t *dropped);
 
 /*
  * Reserve the id of every message of a PREPARE payload for owner (the PREPARE log index), all or
@@ -259,9 +272,14 @@ rr_status_t rr_apply_result_add(rr_apply_t *a, uint64_t index, uint32_t dropped,
 /* Read the PREPARE payload of a row into a->prepare_buf. */
 rr_status_t rr_apply_read_prepare(rr_apply_t *a, const apply_prepared_t *p);
 
-/* Apply a PREPARE, a COMMIT with the DECISION flag, or an ABORT entry. See rr_apply_entry. */
+/* Apply a PREPARE entry. See rr_apply_entry. */
 rr_status_t rr_apply_prepare_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
-rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/*
+ * The decide half of a COMMIT with the DECISION flag or of an ABORT entry. v gets the size of the
+ * PREPARE payload of a COMMIT.
+ */
+rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v);
 
 /* Insert a prepared row, keeping the table sorted. */
 rr_status_t rr_apply_prepared_add(rr_apply_t *a, const rr_prepared_row_t *row);

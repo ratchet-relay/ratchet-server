@@ -12,6 +12,10 @@ add_executable(test_apply_run test_apply_run.c)
 target_link_libraries(test_apply_run PRIVATE rr_txn)
 add_test(NAME apply_run COMMAND test_apply_run)
 
+add_executable(test_apply_verdict test_apply_verdict.c)
+target_link_libraries(test_apply_verdict PRIVATE rr_txn)
+add_test(NAME apply_verdict COMMAND test_apply_verdict)
+
 add_executable(test_apply_writers test_apply_writers.c)
 target_link_libraries(test_apply_writers PRIVATE rr_txn)
 add_test(NAME apply_writers COMMAND test_apply_writers)
