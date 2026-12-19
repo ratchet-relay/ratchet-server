@@ -166,14 +166,17 @@ rr_status_t rr_net_redirect_encode(const rr_net_redirect_t *m, uint8_t *out, siz
 {
 	size_t host_len = strnlen(m->host, RR_NET_HOST_MAX + 1u);
 
-	if (host_len > RR_NET_HOST_MAX) {
+	if (host_len > RR_NET_HOST_MAX ||
+	    (m->role != RR_NET_REDIRECT_LEADER && m->role != RR_NET_REDIRECT_MEMBER)) {
 		return RR_ERR_INVALID;
 	}
 
 	rr_put_le32(out, m->request_id);
 	rr_put_le64(out + 4, m->term);
-	rr_put_le16(out + 12, m->port);
-	out[14] = (uint8_t) host_len;
+	rr_put_le32(out + 12, m->group_id);
+	rr_put_le16(out + 16, m->port);
+	out[18] = m->role;
+	out[19] = (uint8_t) host_len;
 	memcpy(out + RR_NET_REDIRECT_FIXED, m->host, host_len);
 	*len = RR_NET_REDIRECT_FIXED + host_len;
 	return RR_OK;
@@ -185,15 +188,19 @@ rr_status_t rr_net_redirect_decode(const uint8_t *body, size_t len, rr_net_redir
 		return RR_ERR_CORRUPT;
 	}
 
-	size_t host_len = body[14];
+	size_t host_len = body[19];
+	uint8_t role = body[18];
 
-	if (host_len > RR_NET_HOST_MAX || len != RR_NET_REDIRECT_FIXED + host_len) {
+	if (host_len > RR_NET_HOST_MAX || len != RR_NET_REDIRECT_FIXED + host_len ||
+	    (role != RR_NET_REDIRECT_LEADER && role != RR_NET_REDIRECT_MEMBER)) {
 		return RR_ERR_CORRUPT;
 	}
 
 	out->request_id = rr_get_le32(body);
 	out->term = rr_get_le64(body + 4);
-	out->port = rr_get_le16(body + 12);
+	out->group_id = rr_get_le32(body + 12);
+	out->port = rr_get_le16(body + 16);
+	out->role = role;
 	memcpy(out->host, body + RR_NET_REDIRECT_FIXED, host_len);
 	out->host[host_len] = '\0';
 	return RR_OK;

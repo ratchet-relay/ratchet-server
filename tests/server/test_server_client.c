@@ -4015,7 +4015,8 @@ static outcome_t try_create(uint16_t port, const char *name, uint32_t rid, uint1
 			out = OUT_OK;
 		} else if (r.type == RR_NET_FRAME_REDIRECT &&
 		           rr_net_redirect_decode(r.body, r.len, &rd) == RR_OK && rd.request_id == rid &&
-		           rd.term > 0 && strcmp(rd.host, "127.0.0.1") == 0) {
+		           rd.term > 0 && strcmp(rd.host, "127.0.0.1") == 0 &&
+		           rd.group_id == RR_GROUP_CLUSTER_ID && rd.role == RR_NET_REDIRECT_LEADER) {
 			*redirect = rd.port;
 			out = OUT_REDIRECT;
 		} else if (r.type == RR_NET_FRAME_ERROR &&
@@ -5934,13 +5935,14 @@ static int create_in_group(const char *name, const char *group, bool make, reply
 	return 1;
 }
 
-static int redirects_to(const reply_t *r, uint32_t rid, uint16_t port)
+/* A REDIRECT for rid to the node at port, as the leader of group. */
+static int redirects_to(const reply_t *r, uint32_t rid, uint16_t port, uint32_t group)
 {
 	rr_net_redirect_t m;
 
 	return r->type == RR_NET_FRAME_REDIRECT &&
 	       rr_net_redirect_decode(r->body, r->len, &m) == RR_OK && m.request_id == rid &&
-	       m.port == port;
+	       m.port == port && m.group_id == group && m.role == RR_NET_REDIRECT_LEADER;
 }
 
 static int node_at(uint16_t port)
@@ -6095,20 +6097,20 @@ static int test_second_group(void)
 		sleep_ms(50);
 	}
 
-	if (!redirects_to(&r, 10, p2)) {
+	if (!redirects_to(&r, 10, p2, 2)) {
 		why_not_redirected(&r, node_of(p1), p2, 2, rounds, ran_out, cut_node);
 	}
 
-	CHECK(redirects_to(&r, 10, p2));
+	CHECK(redirects_to(&r, 10, p2, 2));
 	CHECK(publish(&b, 11, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
 
-	if (!redirects_to(&r, 11, p1)) {
+	if (!redirects_to(&r, 11, p1, RR_GROUP_DEFAULT_ID)) {
 		why_not_redirected(
 		    &r, node_of(p2), p1, RR_GROUP_DEFAULT_ID, 1,
 		    is_error(&r, 11, RR_NET_ERR_BUSY) || is_error(&r, 11, RR_NET_ERR_NO_LEADER), -1);
 	}
 
-	CHECK(redirects_to(&r, 11, p1));
+	CHECK(redirects_to(&r, 11, p1, RR_GROUP_DEFAULT_ID));
 	CHECK(publish(&b, 12, RR_NET_PUBLISH_ALONE, "events2", 1, 10, &r) == 0);
 	CHECK(is_publish_ok(&r, 12, 1, RR_NET_MSG_OK, 0));
 
@@ -6121,13 +6123,13 @@ static int test_second_group(void)
 	/* BEGIN names the group by a topic. A message of another group aborts the transaction. */
 	CHECK(begin_on(&a, 20, "events2", &r) == 0);
 
-	if (!redirects_to(&r, 20, p2)) {
+	if (!redirects_to(&r, 20, p2, 2)) {
 		why_not_redirected(
 		    &r, node_of(p1), p2, 2, 1,
 		    is_error(&r, 20, RR_NET_ERR_BUSY) || is_error(&r, 20, RR_NET_ERR_NO_LEADER), cut_node);
 	}
 
-	CHECK(redirects_to(&r, 20, p2));
+	CHECK(redirects_to(&r, 20, p2, 2));
 	CHECK(begin_on(&a, 21, "events9", &r) == 0 && is_error(&r, 21, RR_NET_ERR_UNKNOWN_TOPIC));
 	CHECK(begin_on(&a, 22, "secret", &r) == 0 && is_error(&r, 22, RR_NET_ERR_DENIED));
 	CHECK(begin_on(&b, 23, "events2", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
@@ -6146,13 +6148,13 @@ static int test_second_group(void)
 	CHECK(group == 2);
 	CHECK(decide(&a, RR_NET_FRAME_COMMIT, 33, txn, &r) == 0);
 
-	if (!redirects_to(&r, 33, p2)) {
+	if (!redirects_to(&r, 33, p2, 2)) {
 		why_not_redirected(
 		    &r, node_of(p1), p2, 2, 1,
 		    is_error(&r, 33, RR_NET_ERR_BUSY) || is_error(&r, 33, RR_NET_ERR_NO_LEADER), cut_node);
 	}
 
-	CHECK(redirects_to(&r, 33, p2));
+	CHECK(redirects_to(&r, 33, p2, 2));
 	CHECK(decide(&b, RR_NET_FRAME_COMMIT, 34, txn, &r) == 0 && is_commit_ok(&r, 34));
 
 	/* The leader of the group sends a consumer away once it knows that another node is healthy. */
@@ -7661,7 +7663,8 @@ static int test_seek_follower(void)
 	}
 
 	CHECK(r.type == RR_NET_FRAME_REDIRECT && rr_net_redirect_decode(r.body, r.len, &rd) == RR_OK);
-	CHECK(rd.request_id == 30 && rd.port != leader_port);
+	CHECK(rd.request_id == 30 && rd.port != leader_port && rd.role == RR_NET_REDIRECT_MEMBER &&
+	      rd.group_id == RR_GROUP_DEFAULT_ID);
 
 	/* The other follower learns the new generation too: a consumer of the same name starts
 	 * from it. */
@@ -7926,6 +7929,7 @@ static int test_flush_on_disconnect(void)
 		if (redirected) {
 			CHECK(rr_net_redirect_decode(r.body, r.len, &rd) == RR_OK && rd.request_id == 72);
 			CHECK(rd.port == f1_port || rd.port == f2_port);
+			CHECK(rd.role == RR_NET_REDIRECT_MEMBER && rd.group_id == RR_GROUP_DEFAULT_ID);
 		}
 
 		rrt_client_close(&c);

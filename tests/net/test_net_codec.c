@@ -662,18 +662,44 @@ static int test_client_frames(void)
 	CHECK(e2.request_id == 77 && e2.code == RR_NET_ERR_BUSY);
 	CHECK(rr_net_error_decode(b, RR_NET_ERROR_BYTES - 1, &e2) == RR_ERR_CORRUPT);
 
-	rr_net_redirect_t r = {5, 9, 7443, "leader.example"};
+	rr_net_redirect_t r = {.request_id = 5,
+	                       .term = 9,
+	                       .port = 7443,
+	                       .host = "leader.example",
+	                       .group_id = 0x01020304u,
+	                       .role = RR_NET_REDIRECT_LEADER};
 	rr_net_redirect_t r2;
 
 	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_OK && len == RR_NET_REDIRECT_FIXED + 14u);
+	CHECK(rr_get_le32(b + 12) == 0x01020304u && rr_get_le16(b + 16) == 7443 && b[19] == 14u);
 	CHECK(rr_net_redirect_decode(b, len, &r2) == RR_OK);
-	CHECK(r2.request_id == 5 && r2.term == 9 && r2.port == 7443);
-	CHECK(strcmp(r2.host, "leader.example") == 0);
+	CHECK(r2.request_id == 5 && r2.term == 9 && r2.port == 7443 && r2.group_id == 0x01020304u);
+	CHECK(r2.role == RR_NET_REDIRECT_LEADER && strcmp(r2.host, "leader.example") == 0);
 	CHECK(rr_net_redirect_decode(b, len - 1, &r2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_redirect_decode(b, len + 1, &r2) == RR_ERR_CORRUPT);
 	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED - 1, &r2) == RR_ERR_CORRUPT);
-	b[14] = RR_NET_HOST_MAX + 1;
-	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED + b[14], &r2) == RR_ERR_CORRUPT);
+
+	/* The cluster group is 0; a member that serves the request is the other role. */
+	r.group_id = 0;
+	r.role = RR_NET_REDIRECT_MEMBER;
+	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_OK &&
+	      rr_net_redirect_decode(b, len, &r2) == RR_OK);
+	CHECK(r2.group_id == 0 && r2.role == RR_NET_REDIRECT_MEMBER);
+
+	/* Only the two roles. */
+	for (unsigned role = 0; role < 256; role++) {
+		bool known = role == RR_NET_REDIRECT_LEADER || role == RR_NET_REDIRECT_MEMBER;
+
+		b[18] = (uint8_t) role;
+		CHECK((rr_net_redirect_decode(b, len, &r2) == RR_OK) == known);
+		r.role = (uint8_t) role;
+		CHECK((rr_net_redirect_encode(&r, b, &len) == RR_OK) == known);
+	}
+
+	r.role = RR_NET_REDIRECT_LEADER;
+	CHECK(rr_net_redirect_encode(&r, b, &len) == RR_OK);
+	b[19] = RR_NET_HOST_MAX + 1;
+	CHECK(rr_net_redirect_decode(b, RR_NET_REDIRECT_FIXED + b[19], &r2) == RR_ERR_CORRUPT);
 	memset(r.host, 'h', sizeof(r.host) - 1);
 	r.host[sizeof(r.host) - 1] = '\0';
 	memset(r.host, 'h', RR_NET_HOST_MAX);

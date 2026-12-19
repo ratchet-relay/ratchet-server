@@ -177,6 +177,7 @@ static int test_answers_in_order(void)
 
 	CHECK(start(&fs, steps, COUNT(steps), &c) == 0);
 	CHECK(rrc_redirect_target(c, &host, &port) == RRC_ERR_ARG);
+	CHECK(rrc_redirect_group(c) == RRC_GROUP_NONE && rrc_redirect_leads(c) == 0);
 
 	for (uint64_t t = 0; t < 5; t++) {
 		CHECK(send_tag(c, 100 + t) == RRC_OK);
@@ -198,6 +199,7 @@ static int test_answers_in_order(void)
 	CHECK(d[3].status == RRC_ERR_REDIRECT);
 	CHECK(rrc_redirect_target(c, &host, &port) == RRC_OK && strcmp(host, "10.0.0.2") == 0 &&
 	      port == 7001);
+	CHECK(rrc_redirect_group(c) == 9 && rrc_redirect_term(c) == 3 && rrc_redirect_leads(c) == 1);
 	CHECK(d[4].status == RRC_OK && d[4].result == RRC_PUBLISH_CONFLICT);
 
 	/* Nothing is unanswered, so a blocking request goes on the same link. */
@@ -466,7 +468,12 @@ static int setup(void)
 	const uint8_t st_conflict = RR_NET_MSG_CONFLICT;
 	rr_net_error_t e = {2, RR_NET_ERR_DENIED};
 	rr_net_ext_rejected_t j = {3, 7, "audit", "no owner"};
-	rr_net_redirect_t r = {4, 3, 7001, "10.0.0.2"};
+	rr_net_redirect_t r = {.request_id = 4,
+	                       .term = 3,
+	                       .port = 7001,
+	                       .host = "10.0.0.2",
+	                       .group_id = 9,
+	                       .role = RR_NET_REDIRECT_LEADER};
 	rrt_ca_t ca;
 	size_t len = 0;
 	int rc = 1;

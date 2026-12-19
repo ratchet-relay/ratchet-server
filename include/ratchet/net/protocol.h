@@ -110,7 +110,10 @@
  *   VERSION_REFUSED: lowest version (2), highest version (2): the versions the node speaks. The
  *                    answer to a CLIENT_HELLO below the lowest. The node closes after it.
  *   ERROR:           request id (4), code (2), reserved (2)
- *   REDIRECT:        request id (4), term (8), port (2), host length (1), host
+ *   REDIRECT:        request id (4), term (8), group id (4), port (2), role (1: 1 the target
+ *                    leads the group, 2 the target is another member that serves the request),
+ *                    host length (1), host. Group id 0 is the cluster group. A request for a topic
+ *                    that does not exist, or without a right on it, goes to the default group.
  *   TOPIC_CREATE:    request id (4), partitions (4), segment bytes (8), max message bytes (8),
  *                    retention ms (8), encryption (1), name length (1), extension count (1, at
  *                    most 8), flags (1: FORCE, NEW_GROUP), group length (1), reserved (3), name,
@@ -371,7 +374,9 @@
 #define RR_NET_VERSION_REFUSED_BYTES 4u
 #define RR_NET_CLIENT_IN_FLIGHT_MAX 256u /* the most max in flight that a SERVER_HELLO announces */
 #define RR_NET_ERROR_BYTES 8u
-#define RR_NET_REDIRECT_FIXED 15u
+#define RR_NET_REDIRECT_FIXED 20u
+#define RR_NET_REDIRECT_LEADER 1u /* a role of REDIRECT */
+#define RR_NET_REDIRECT_MEMBER 2u
 #define RR_NET_HOST_MAX 253u /* a node host in any frame: the DNS limit, as RR_NODE_HOST_MAX */
 #define RR_NET_TOPIC_CREATE_FIXED 40u
 #define RR_NET_TOPIC_CREATE_OK_BYTES 16u
@@ -630,7 +635,7 @@ typedef enum rr_net_frame_type {
 	RR_NET_FRAME_CLIENT_HELLO = 16,    /* the first frame of a client connection */
 	RR_NET_FRAME_SERVER_HELLO = 17,    /* the reply to CLIENT_HELLO */
 	RR_NET_FRAME_ERROR = 18,           /* a failed request: an error code and no text */
-	RR_NET_FRAME_REDIRECT = 19,        /* this node is not the leader: where the leader is */
+	RR_NET_FRAME_REDIRECT = 19,        /* this node does not serve it: where to go instead */
 	RR_NET_FRAME_TOPIC_CREATE = 20,    /* admin request */
 	RR_NET_FRAME_TOPIC_CREATE_OK = 21, /* the topic exists */
 	RR_NET_FRAME_ACL_CHANGE = 22,      /* admin request: a batch of rule changes, all or nothing */
