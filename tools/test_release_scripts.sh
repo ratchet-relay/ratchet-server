@@ -112,6 +112,11 @@ has "first: SBOM of the archive" "gh attestation verify ratchet-relay-server-0.1
 has "first: SBOM of the image" "gh attestation verify oci://ghcr.io/example/server:v0.1.0 --repo example/server --predicate-type https://spdx.dev/Document/v2.3" "$first"
 has "first: cosign" "cosign verify ghcr.io/example/server:v0.1.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com \\" "$first"
 has "first: cosign identity" "  --certificate-identity '$URL/.github/workflows/image.yml@refs/heads/main'" "$first"
+has "first: cosign 3 label" "# cosign 3:" "$first"
+has "first: cosign 2 label" "# cosign 2.6 or later (an older cosign finds no signature):" "$first"
+has "first: cosign 2 identity" "  --certificate-identity '$URL/.github/workflows/image.yml@refs/heads/main' \\" "$first"
+has "first: cosign 2 bundle format" "  --new-bundle-format" "$first"
+expect "first: cosign commands" "$(grep -c '^cosign verify ' <<< "$first")" 2
 
 patch=$(bash "$TOOLS/release_notes.sh" v0.1.1 "$head" v0.1.0 "$URL" "" "")
 expect "patch: exit" $? 0
@@ -121,7 +126,7 @@ lacks "patch: old entry" "### A · PR 1" "$patch"
 lacks "patch: no image" "gh attestation verify oci://ghcr.io/example/server:v0.1.1 --repo example/server" "$patch"
 has "patch: source SBOM only" "- SBOMs (SPDX 2.3 JSON): \`ratchet-relay-server-0.1.1.spdx.json\` for the source." "$patch"
 has "patch: SBOM of the archive" "gh attestation verify ratchet-relay-server-0.1.1.tar.gz --repo example/server --predicate-type https://spdx.dev/Document/v2.3" "$patch"
-expect "patch: no cosign" "$(grep -c '^cosign ' <<< "$patch")" 0
+expect "patch: no cosign" "$(grep -c 'cosign' <<< "$patch")" 0
 has "patch: bug fix picked with its source" \
 	"- Fix the log replay (issue 7) ([PR 9]($URL/pull/9)), from [PR 5]($URL/pull/5)" "$patch"
 has "patch: plain commit" "- Bump to 0.1.1 ([PR 10]($URL/pull/10))" "$patch"

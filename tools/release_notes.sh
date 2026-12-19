@@ -81,8 +81,13 @@ echo "gh attestation verify $archive --repo $repo --predicate-type $SPDX"
 if [ -n "$IMAGE" ]; then
 	echo "gh attestation verify oci://$IMAGE:$VERSION --repo $repo"
 	echo "gh attestation verify oci://$IMAGE:$VERSION --repo $repo --predicate-type $SPDX"
+	echo "# cosign 3:"
 	echo "cosign verify $IMAGE:$VERSION --certificate-oidc-issuer $OIDC_ISSUER \\"
 	echo "  --certificate-identity '$REPO_URL/.github/workflows/image.yml@refs/heads/main'"
+	echo "# cosign 2.6 or later (an older cosign finds no signature):"
+	echo "cosign verify $IMAGE:$VERSION --certificate-oidc-issuer $OIDC_ISSUER \\"
+	echo "  --certificate-identity '$REPO_URL/.github/workflows/image.yml@refs/heads/main' \\"
+	echo "  --new-bundle-format"
 fi
 
 echo '```'
