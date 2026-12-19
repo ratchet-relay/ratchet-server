@@ -64,7 +64,7 @@ static rr_status_t read_data(struct rr_server *srv, const rr_snapshot_t *s, size
 	char path[RR_PATH_MAX + 640];
 	size_t got = 0;
 	rr_file_t f;
-	char root[RR_PATH_MAX + 64];
+	char root[RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48];
 	const rr_server_group_t *g = rr_server_group_find(srv, s->group_id);
 	bool staged = (s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) != 0;
 
@@ -72,19 +72,40 @@ static rr_status_t read_data(struct rr_server *srv, const rr_snapshot_t *s, size
 		return RR_ERR_NOT_FOUND;
 	}
 
-	if (staged ? rr_srvsnap_stage_path(g, s->index, root, sizeof(root)) != RR_OK
-	           : snprintf(root, sizeof(root), "%s", g->topics_dir) >= (int) sizeof(root)) {
+	const char *rel = rr_snapshot_file_name(s, i);
+	size_t rel_len = s->files[i].name_len;
+	rr_status_t st = RR_OK;
+
+	if (staged) {
+		st = rr_srvsnap_stage_path(g, s->index, root, sizeof(root));
+	} else if (g->tomb_count == 0) {
+		st = snprintf(root, sizeof(root), "%s", g->topics_dir) >= (int) sizeof(root)
+		         ? RR_ERR_INVALID
+		         : RR_OK;
+	} else {
+		/* A dropped topic of the checkpoint may sit in its tombstone folder. */
+		const char *slash = memchr(rel, '/', rel_len);
+
+		if (slash == NULL) {
+			return RR_ERR_INVALID;
+		}
+
+		st = rr_srvtomb_topic_dir(g, rel, (size_t) (slash - rel), root, sizeof(root));
+		rel_len -= (size_t) (slash - rel) + 1u;
+		rel = slash + 1;
+	}
+
+	if (st != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 
-	int w = snprintf(path, sizeof(path), "%s/%.*s", root, (int) s->files[i].name_len,
-	                 rr_snapshot_file_name(s, i));
+	int w = snprintf(path, sizeof(path), "%s/%.*s", root, (int) rel_len, rel);
 
 	if (w < 0 || (size_t) w >= sizeof(path)) {
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_file_open(path, RR_FILE_READ, &f);
+	st = rr_file_open(path, RR_FILE_READ, &f);
 
 	if (st == RR_OK) {
 		st = rr_file_pread(&f, buf, n, off, &got);

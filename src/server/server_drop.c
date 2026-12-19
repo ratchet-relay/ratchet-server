@@ -166,6 +166,22 @@ rr_status_t rr_srvtomb_path(const rr_server_group_t *g, uint32_t topic_id, char 
 	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
 }
 
+rr_status_t rr_srvtomb_topic_dir(const rr_server_group_t *g, const char *name, size_t len,
+                                 char *out, size_t cap)
+{
+	for (size_t i = 0; i < g->tomb_count; i++) {
+		const rr_srvtomb_t *t = &g->tombs[i];
+
+		if (t->moved && strlen(t->name) == len && memcmp(t->name, name, len) == 0) {
+			return rr_srvtomb_path(g, t->topic_id, out, cap);
+		}
+	}
+
+	int n = snprintf(out, cap, "%s/%.*s", g->topics_dir, (int) len, name);
+
+	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
+}
+
 rr_status_t rr_server_drop_topic(void *ctx, const rr_topic_def_t *def, uint64_t index)
 {
 	rr_server_group_t *g = ctx;

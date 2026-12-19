@@ -1015,6 +1015,13 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t 
 /* The tombstone folder of a topic: <topics_dir>/RR_SRVTOMB_PREFIX<topic_id>. */
 rr_status_t rr_srvtomb_path(const rr_server_group_t *g, uint32_t topic_id, char *out, size_t cap);
 
+/*
+ * The folder that holds the files of the topic named by the len bytes at name: its tombstone
+ * folder when a drop moved it there, else <topics_dir>/<name>. Raft thread.
+ */
+rr_status_t rr_srvtomb_topic_dir(const rr_server_group_t *g, const char *name, size_t len,
+                                 char *out, size_t cap);
+
 /* Delete the tombstones moved by drops at or below saved_index, after that checkpoint is saved. */
 void rr_srvtomb_saved(rr_server_group_t *g, uint64_t saved_index);
 
