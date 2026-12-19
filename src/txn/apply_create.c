@@ -35,7 +35,9 @@ rr_status_t rr_apply_create(uint64_t applied_index, uint8_t *segment_buf, rr_app
 	}
 
 	a->applied_index = applied_index;
-	a->segment_buf = segment_buf;
+	a->store.owner = a;
+	a->store.applied_index = applied_index;
+	a->store.segment_buf = segment_buf;
 	a->group_id_hwm = RR_GROUP_DEFAULT_ID;
 	*out = a;
 	return RR_OK;
@@ -53,7 +55,6 @@ void rr_apply_destroy(rr_apply_t *a)
 	for (size_t i = 0; i < a->topic_count; i++) {
 		rr_apply_topic_free_ids(&a->topics[i]);
 		rr_free(a->topics[i].parts);
-		rr_free(a->topics[i].vis);
 		rr_apply_topic_free_sealed(&a->topics[i]);
 		rr_topic_marks_release(a->topics[i].marks);
 	}
@@ -65,8 +66,7 @@ void rr_apply_destroy(rr_apply_t *a)
 	rr_lease_table_destroy(a->leases);
 	rr_free(a->topics);
 	rr_free(a->groups);
-	rr_free(a->slots);
-	rr_free(a->views);
+	rr_apply_store_free(&a->store);
 	rr_free(a);
 }
 
@@ -172,14 +172,15 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		return st != RR_OK ? st : RR_ERR_NOMEM;
 	}
 
-	for (uint32_t p = 0; p < t->partition_count; p++) {
-		parts[p].seg = t->segments[p];
-		parts[p].next_offset = t->next_offsets != NULL ? t->next_offsets[p] : 0;
+	a->topics = topics;
+	st = rr_apply_store_add_topic(&a->store, t, marks, files);
 
-		if (files && t->def != NULL) {
-			parts[p].file_bytes = rr_segment_size_bytes(t->segments[p]);
-			parts[p].file_next = rr_segment_next_offset(t->segments[p]);
-		}
+	if (st != RR_OK) {
+		rr_apply_topic_free_ids(&window);
+		rr_apply_topic_free_sealed(&window);
+		rr_free(parts);
+		rr_topic_marks_release(marks);
+		return st;
 	}
 
 	size_t at = a->topic_count;
@@ -200,11 +201,6 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 	topics[at].sealed_cap = window.sealed_cap;
 	topics[at].has_def = t->def != NULL;
 	atomic_store_explicit(&topics[at].ext_failed, 0, memory_order_relaxed);
-	topics[at].vis = NULL;
-	topics[at].vis_ticket = 0;
-	topics[at].vis_head = 0;
-	topics[at].vis_count = 0;
-	topics[at].vis_cap = 0;
 
 	if (t->def != NULL) {
 		topics[at].def = *t->def;
@@ -217,7 +213,7 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		a->topic_id_hwm = t->topic_id;
 	}
 
-	return rr_apply_writer_table_add(a, &topics[at]);
+	return rr_apply_writer_table_add(&a->store, &a->store.topics[at]);
 }
 
 uint64_t rr_apply_applied_index(const rr_apply_t *a)
@@ -239,7 +235,7 @@ rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint
 
 uint64_t rr_apply_visible_epoch(const rr_apply_t *a)
 {
-	return a->visible_epoch;
+	return a->visible_epoch + a->store.visible_epoch;
 }
 
 const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t topic_id)
@@ -311,31 +307,5 @@ rr_status_t rr_apply_topic_max_message(const rr_apply_t *a, uint32_t topic_id, u
 	}
 
 	*max = a->topics[i].has_def ? a->topics[i].def.max_message_bytes : RR_MESSAGE_HARD_MAX_BYTES;
-	return RR_OK;
-}
-
-rr_status_t rr_apply_scratch_reserve(rr_apply_t *a, size_t count)
-{
-	if (count <= a->scratch_cap) {
-		return RR_OK;
-	}
-
-	size_t cap = a->scratch_cap * 2 > count ? a->scratch_cap * 2 : count;
-	apply_slot_t *slots = rr_realloc(RR_MEM_TXN, a->slots, cap * sizeof(*slots));
-
-	if (slots == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	a->slots = slots;
-
-	rr_message_view_t *views = rr_realloc(RR_MEM_TXN, a->views, cap * sizeof(*views));
-
-	if (views == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	a->views = views;
-	a->scratch_cap = cap;
 	return RR_OK;
 }

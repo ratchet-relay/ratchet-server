@@ -2,11 +2,11 @@
 
 #include "ratchet/core/assert.h"
 #include "ratchet/core/mem.h"
-#include "txn_apply_internal.h"
+#include "txn_store_internal.h"
 
 #define VIS_FIRST_CAP 4u
 
-static rr_status_t grow(apply_topic_t *t)
+static rr_status_t grow(apply_store_topic_t *t)
 {
 	uint32_t cap = t->vis_cap == 0 ? VIS_FIRST_CAP : t->vis_cap * 2u;
 
@@ -31,7 +31,7 @@ static rr_status_t grow(apply_topic_t *t)
 	return RR_OK;
 }
 
-rr_status_t rr_apply_visible_open(apply_topic_t *t, uint64_t end_seq, uint32_t runs,
+rr_status_t rr_apply_visible_open(apply_store_topic_t *t, uint64_t end_seq, uint32_t runs,
                                   uint64_t *ticket)
 {
 	if (t->vis_count == t->vis_cap) {
@@ -51,7 +51,7 @@ rr_status_t rr_apply_visible_open(apply_topic_t *t, uint64_t end_seq, uint32_t r
 	return RR_OK;
 }
 
-void rr_apply_visible_done(rr_apply_t *a, apply_topic_t *t, uint64_t ticket)
+void rr_apply_visible_done(apply_store_t *s, apply_store_topic_t *t, uint64_t ticket)
 {
 	uint64_t at = ticket - t->vis_ticket;
 
@@ -65,7 +65,7 @@ void rr_apply_visible_done(rr_apply_t *a, apply_topic_t *t, uint64_t ticket)
 	while (t->vis_count > 0 && t->vis[t->vis_head].runs == 0) {
 		atomic_store_explicit(&t->marks->visible, t->vis[t->vis_head].end_seq,
 		                      memory_order_release);
-		a->visible_epoch++;
+		s->visible_epoch++;
 		t->vis_head = (t->vis_head + 1u) % t->vis_cap;
 		t->vis_count--;
 		t->vis_ticket++;
