@@ -18,6 +18,7 @@
 #include "ratchet/format/partition.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/file.h"
@@ -3537,6 +3538,102 @@ static int test_writers_detach_waits(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+static _Atomic bool gate_hold;
+static _Atomic uint32_t gate_runs;
+
+/* Writer thread: counts the runs, and keeps one from being written while gate_hold is set. */
+static rr_status_t writer_gate(void *ctx)
+{
+	RR_UNUSED(ctx);
+	atomic_fetch_add(&gate_runs, 1u);
+
+	while (atomic_load(&gate_hold)) {
+		rr_clock_sleep_ms(1);
+	}
+
+	return RR_OK;
+}
+
+static rr_apply_t *abandon_apply;
+
+/* As the server does for a checkpoint begun before the entry: the detach abandons it. */
+static rr_status_t abandoning_detach(void *ctx, const rr_topic_def_t *def, uint32_t part,
+                                     uint64_t floor, uint64_t index)
+{
+	rr_apply_checkpoint_abandon(abandon_apply);
+	return fake_detach(ctx, def, part, floor, index);
+}
+
+static bool gate_reached(uint32_t runs)
+{
+	for (int i = 0; i < 10000 && atomic_load(&gate_runs) < runs; i++) {
+		rr_clock_sleep_ms(1);
+	}
+
+	return atomic_load(&gate_runs) == runs;
+}
+#endif
+
+/*
+ * A detach that abandons the pending checkpoint from inside its poll, in the batch of reports that
+ * holds the last SYNC: the poll is not ready and fails nothing, and the next one finds none.
+ */
+static int test_checkpoint_abandoned_in_poll(void)
+{
+#ifdef RR_TEST_HOOKS
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .detach = abandoning_detach, .ctx = NULL};
+	rr_apply_writers_config_t wc = {.count = 1, .now = writer_now, .test_fail = writer_gate};
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_txlog_entry_t e = topic_entry(1, &d);
+	uint64_t index = 0;
+	bool ready = true;
+
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	abandon_apply = a;
+	detach_count = 0;
+	fail_detach = 0;
+	atomic_store(&gate_hold, false);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_writers_start(a, &wc) == RR_OK);
+
+	for (uint64_t i = 2; i <= 4; i++) {
+		e = kept_commit(i, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	CHECK(rr_apply_writers_drain(a) == RR_OK);
+
+	/* The writer waits at the run of entry 5, so it reports nothing while the rest is queued. */
+	atomic_store(&gate_runs, 0u);
+	atomic_store(&gate_hold, true);
+	e = kept_commit(5, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(rr_apply_checkpoint_begin(a, &index) == RR_OK && index == 5);
+
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 2, .floors = {2, 2}};
+
+	e = detach_entry(6, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && detach_count == 0);
+	e = kept_commit(7, 1);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && detach_count == 0);
+
+	/* At the run of entry 7 the writer has reported the SYNC and the DETACH before it. */
+	atomic_store(&gate_hold, false);
+	CHECK(gate_reached(2));
+	CHECK(rr_apply_checkpoint_poll(a, &ready) == RR_OK && !ready);
+	CHECK(detach_count == 2 && detach_index == 6);
+	CHECK(rr_apply_checkpoint_poll(a, &ready) == RR_ERR_INVALID && !ready);
+	CHECK(rr_apply_writers_drain(a) == RR_OK);
+	abandon_apply = NULL;
+	rr_apply_destroy(a);
+	clean();
+#endif
+	return 0;
+}
+
 /*
  * A drop does not wait for the writers: drop_files runs once the last writer of the topic passed
  * the entry, after the rolls of its queued runs are taken without the topic. A DETACH of the topic
@@ -3643,7 +3740,7 @@ int main(void)
 	    test_seal_job_straddler_below() != 0 || test_seal_waiting_files() != 0 ||
 	    test_seal_job_outlives_topic() != 0 || test_writers_add_queued() != 0 ||
 	    test_writers_ext_queued() != 0 || test_writers_detach_waits() != 0 ||
-	    test_writers_drop_waits() != 0) {
+	    test_writers_drop_waits() != 0 || test_checkpoint_abandoned_in_poll() != 0) {
 		clean();
 		return 1;
 	}

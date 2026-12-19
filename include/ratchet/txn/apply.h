@@ -445,9 +445,11 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
 /*
  * A checkpoint that does not wait for the writers. Begin captures the state at the applied index
  * (*index) and queues a SYNC behind every run on each writer; without writers it syncs here. Poll
- * sets *ready once every writer synced its partitions; a failed sync is returned. Finish writes the
- * captured state and the synced sizes into m, as rr_apply_checkpoint does. Abandon forgets it: a
- * later ack is ignored. One at a time: begin abandons a pending one. Apply thread only.
+ * sets *ready once every writer synced its partitions; a failed sync is returned. Poll takes the
+ * writers' reports, so a topic op may abandon the checkpoint inside it: that poll is RR_OK and not
+ * ready, and the next one RR_ERR_INVALID. Finish writes the captured state and the synced sizes
+ * into m, as rr_apply_checkpoint does. Abandon forgets it: a later ack is ignored. One at a time:
+ * begin abandons a pending one. Apply thread only.
  */
 rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index);
 rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready);
