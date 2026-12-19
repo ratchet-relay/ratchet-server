@@ -348,11 +348,11 @@ if(NOT RUN_OUT MATCHES "removed from")
 endif()
 
 # A mistake outside [ext.confext] is a warning: the section is still checked and the install goes on.
-string(REGEX REPLACE "\ntime_index_interval_ms = [^\n]*\n" "\ntime_index_interval_ms = abc\n"
+string(REGEX REPLACE "\nretention = [^\n]*\n" "\nretention = abc\n"
 	outside "${text3}")
 
 if(outside STREQUAL text3)
-	message(FATAL_ERROR "the config has no time_index_interval_ms line to break")
+	message(FATAL_ERROR "the config has no retention line to break")
 endif()
 
 file(REMOVE "${PREFIX}/lib/extensions/confext.so")
@@ -363,7 +363,7 @@ if(NOT EXISTS "${PREFIX}/lib/extensions/confext.so")
 	message(FATAL_ERROR "a mistake outside the section stopped the install:\n${RUN_OUT}")
 endif()
 
-if(NOT RUN_OUT MATCHES "rr\\.conf\\.example line [0-9]+: invalid value for: time_index_interval_ms[^\n]*a warning")
+if(NOT RUN_OUT MATCHES "rr\\.conf\\.example line [0-9]+: invalid value for: retention[^\n]*a warning")
 	message(FATAL_ERROR "the mistake outside the section was not shown as a warning:\n${RUN_OUT}")
 endif()
 

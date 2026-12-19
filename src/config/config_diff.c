@@ -55,10 +55,7 @@ static const struct {
     {"topic_defaults", "partitions"},
     {"topic_defaults", "segment_bytes"},
     {"topic_defaults", "retention"},
-    {"topic_defaults", "retention_bytes"},
     {"topic_defaults", "max_message_bytes"},
-    {"topic_defaults", "index_interval_bytes"},
-    {"topic_defaults", "time_index_interval_ms"},
     {"topic_defaults", "encryption"},
 };
 
@@ -71,20 +68,6 @@ rr_config_reload_class_t rr_config_reload_class(const char *section, const char 
 	}
 
 	return RR_RELOAD_RESTART;
-}
-
-static const char *fsync_name(rr_fsync_policy_t p)
-{
-	switch (p) {
-		case RR_FSYNC_EVERY_COMMIT:
-			return "every_commit";
-		case RR_FSYNC_GROUP:
-			return "group";
-		case RR_FSYNC_INTERVAL:
-			return "interval";
-		default:
-			return "unknown";
-	}
 }
 
 static void format_tags(const rr_global_config_t *g, char *out, size_t cap)
@@ -184,10 +167,6 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 		case RR_CFG_BOOL:
 			memcpy(&b, src, sizeof(b));
 			snprintf(out, cap, "%s", b ? "true" : "false");
-			break;
-		case RR_CFG_FSYNC:
-			memcpy(&iv, src, sizeof(iv));
-			snprintf(out, cap, "%s", fsync_name((rr_fsync_policy_t) iv));
 			break;
 		case RR_CFG_LOGLEVEL:
 			memcpy(&iv, src, sizeof(iv));

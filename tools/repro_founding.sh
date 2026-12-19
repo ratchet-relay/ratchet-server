@@ -174,7 +174,6 @@ admin_principal = $CLIENT_ID
 [resources]
 network_threads = 1
 writer_threads = 1
-pin_threads = false
 
 
 [extensions]

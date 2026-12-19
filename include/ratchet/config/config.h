@@ -58,12 +58,6 @@
 /* A duration setting that is "off". */
 #define RR_CONFIG_DURATION_OFF UINT64_MAX
 
-typedef enum rr_fsync_policy {
-	RR_FSYNC_EVERY_COMMIT = 0,
-	RR_FSYNC_GROUP = 1,
-	RR_FSYNC_INTERVAL = 2
-} rr_fsync_policy_t;
-
 typedef enum rr_server_role {
 	RR_ROLE_STANDALONE = 0, /* one node, no cluster: [cluster] is ignored */
 	RR_ROLE_CLUSTERED = 1,
@@ -135,8 +129,6 @@ typedef struct rr_global_config {
 	uint32_t node_connection_threads; /* 1 to RR_NET_LINKS_MAX: loops of the node connections */
 	uint32_t client_worker_threads;   /* 1 to RR_CLIENT_WORKER_THREADS_MAX */
 	uint32_t writer_threads;
-	uint32_t indexer_threads;
-	bool pin_threads;
 
 	char kek_path[RR_PATH_MAX];
 	bool encryption_enabled;
@@ -151,15 +143,14 @@ typedef struct rr_global_config {
 	uint64_t prepared_txn_max_bytes;   /* txn_max_bytes to 1 TB: payload bytes of prepared ones */
 	uint64_t ack_flush_interval_ms;    /* 10 ms to 1 min: how often cursor acks go to the leader */
 	uint64_t owner_timeout_ms;         /* 1 s to 1 h: silence before a lease owner is replaced */
-	uint32_t window_messages;    /* 1 to 1000000: unacked messages in flight per subscription */
-	uint32_t batch_messages;     /* 1 to batch_max_messages: default messages in a BATCH */
-	uint32_t batch_max_messages; /* 1 to RR_CONFIG_BATCH_MESSAGES_MAX */
-	uint32_t batch_bytes;        /* 4 KB to batch_max_bytes: default bytes in a BATCH */
-	uint32_t batch_max_bytes;    /* 4 KB to 8 MB, the hard message maximum */
-	uint32_t group_commit_max_delay_us;
-	uint32_t flusher_idle_poll_ms;        /* 1 to 60000 */
-	uint32_t flusher_queue_entries;       /* 64 to 1048576 */
-	uint64_t txlog_file_bytes;            /* 128 MB to 1 GB */
+	uint32_t window_messages;       /* 1 to 1000000: unacked messages in flight per subscription */
+	uint32_t batch_messages;        /* 1 to batch_max_messages: default messages in a BATCH */
+	uint32_t batch_max_messages;    /* 1 to RR_CONFIG_BATCH_MESSAGES_MAX */
+	uint32_t batch_bytes;           /* 4 KB to batch_max_bytes: default bytes in a BATCH */
+	uint32_t batch_max_bytes;       /* 4 KB to 8 MB, the hard message maximum */
+	uint32_t flusher_idle_poll_ms;  /* 1 to 60000 */
+	uint32_t flusher_queue_entries; /* 64 to 1048576 */
+	uint64_t txlog_file_bytes;      /* 128 MB to 1 GB */
 	uint64_t cluster_txlog_file_bytes;    /* 1 MB to 1 GB: the cluster group log */
 	uint64_t checkpoint_interval_ms;      /* 1 s to 1 h */
 	uint64_t synced_mark_interval_ms;     /* 0 to 1 h, or RR_CONFIG_DURATION_OFF */
@@ -167,7 +158,6 @@ typedef struct rr_global_config {
 	uint64_t txlog_retain_bytes;          /* 0 to 1 TB */
 	uint64_t segment_writeback_bytes;     /* 0 (off) or 1 MB to 1 GB */
 	uint64_t segment_writeback_ms;        /* 0 (off) or 100 ms to below checkpoint_interval_ms */
-	rr_fsync_policy_t fsync_policy;
 	uint64_t segment_bytes_min; /* not a setting: the floor of segment_bytes, set only by tests */
 
 	rr_log_level_t log_level; /* lines below this level are dropped */
@@ -183,10 +173,7 @@ typedef struct rr_topic_defaults {
 	uint32_t partitions;
 	uint64_t segment_bytes;
 	uint64_t retention_ms; /* 0 means keep for ever */
-	uint64_t retention_bytes;
 	uint64_t max_message_bytes;
-	uint32_t index_interval_bytes;
-	uint32_t time_index_interval_ms;
 	bool encryption_enabled;
 } rr_topic_defaults_t;
 

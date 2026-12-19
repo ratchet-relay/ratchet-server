@@ -157,19 +157,13 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) RR_SPIFFE_ID_MAX, g->admin_principal, strlen(g->admin_principal));
 	}
 
-	if (g->network_threads == 0 || g->indexer_threads == 0) {
-		return fail(err, err_len,
-		            "thread counts must be at least 1 (network_threads = %u, indexer_threads = %u)",
-		            (unsigned) g->network_threads, (unsigned) g->indexer_threads);
-	}
-
 	/* A guess, measured at W5: today's maximum, when partitions defaulted to writer_threads. */
 	if (g->writer_threads > 64u) {
 		return fail(err, err_len, "writer_threads must be 0 to 64 (writer_threads = %u)",
 		            (unsigned) g->writer_threads);
 	}
 
-	if (g->network_threads > RR_NETWORK_THREADS_MAX) {
+	if (g->network_threads == 0 || g->network_threads > RR_NETWORK_THREADS_MAX) {
 		return fail(err, err_len, "network_threads must be 1 to %u (network_threads = %u)",
 		            (unsigned) RR_NETWORK_THREADS_MAX, (unsigned) g->network_threads);
 	}
@@ -405,12 +399,6 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            g->kek_path);
 	}
 
-	if (g->fsync_policy != RR_FSYNC_EVERY_COMMIT && g->fsync_policy != RR_FSYNC_GROUP &&
-	    g->fsync_policy != RR_FSYNC_INTERVAL) {
-		return fail(err, err_len, "unknown fsync_policy (fsync_policy = %d)",
-		            (int) g->fsync_policy);
-	}
-
 	return RR_OK;
 }
 
@@ -437,13 +425,9 @@ static rr_status_t validate_topic_defaults(const rr_global_config_t *g,
 		            (unsigned long long) t->segment_bytes);
 	}
 
-	if (t->segment_bytes == 0 || t->index_interval_bytes == 0 || t->time_index_interval_ms == 0) {
-		return fail(
-		    err, err_len,
-		    "topic_defaults: segment and index intervals must not be 0 (segment_bytes = %llu, "
-		    "index_interval_bytes = %u, time_index_interval_ms = %u)",
-		    (unsigned long long) t->segment_bytes, (unsigned) t->index_interval_bytes,
-		    (unsigned) t->time_index_interval_ms);
+	if (t->segment_bytes == 0) {
+		return fail(err, err_len,
+		            "topic_defaults: segment_bytes must not be 0 (segment_bytes = 0)");
 	}
 
 	if (t->max_message_bytes == 0 || t->max_message_bytes > RR_MESSAGE_HARD_MAX_BYTES) {
