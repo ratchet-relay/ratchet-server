@@ -140,7 +140,9 @@ if(NOT RR_TEST_HOOKS)
 		--rate=100 --base-ms=500 --tail-ms=200)
 	add_test(NAME bench_drop_busy_smoke COMMAND bench_drop --sizes=2M --partitions=4 --files=4
 		--rate=100 --base-ms=500 --tail-ms=200 --busy)
-	set_tests_properties(bench_drop_smoke bench_drop_busy_smoke PROPERTIES TIMEOUT 180)
+	# Both use the folder bench_drop.data in the same working folder.
+	set_tests_properties(bench_drop_smoke bench_drop_busy_smoke PROPERTIES TIMEOUT 180
+		RESOURCE_LOCK bench_drop)
 endif()
 
 rr_apply_quarantine()
