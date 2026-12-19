@@ -128,7 +128,8 @@ static rr_status_t fill_window(const rr_apply_t *a, const rr_apply_topic_t *t, a
 	return a->topic_ops.scan_ids(a->topic_ops.ctx, t->def, first, t->next_seq, &sink);
 }
 
-rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
+rr_status_t rr_apply_topic_add_row(rr_apply_t *a, const rr_apply_topic_t *t,
+                                   rr_topic_marks_t **marks_out)
 {
 	if (t->partition_count == 0 || t->segments == NULL || t->next_seq == 0 ||
 	    rr_apply_find_topic(a, t->topic_id) != SIZE_MAX) {
@@ -172,17 +173,6 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		return st != RR_OK ? st : RR_ERR_NOMEM;
 	}
 
-	a->topics = topics;
-	st = rr_apply_store_add_topic(&a->store, t, marks, files);
-
-	if (st != RR_OK) {
-		rr_apply_topic_free_ids(&window);
-		rr_apply_topic_free_sealed(&window);
-		rr_free(parts);
-		rr_topic_marks_release(marks);
-		return st;
-	}
-
 	size_t at = a->topic_count;
 
 	while (at > 0 && topics[at - 1].id > t->topic_id) {
@@ -213,7 +203,44 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 		a->topic_id_hwm = t->topic_id;
 	}
 
-	return rr_apply_writer_table_add(&a->store, &a->store.topics[at]);
+	*marks_out = marks;
+	return RR_OK;
+}
+
+/* Take back the row that rr_apply_topic_add_row has just added. */
+static void remove_row(rr_apply_t *a, uint32_t topic_id, uint32_t hwm)
+{
+	size_t ti = rr_apply_find_topic(a, topic_id);
+	apply_topic_t gone = a->topics[ti];
+
+	memmove(&a->topics[ti], &a->topics[ti + 1], (a->topic_count - ti - 1) * sizeof(*a->topics));
+	a->topic_count--;
+	a->topic_id_hwm = hwm;
+	rr_apply_topic_free_ids(&gone);
+	rr_apply_topic_free_sealed(&gone);
+	rr_free(gone.parts);
+	rr_topic_marks_release(gone.marks);
+}
+
+rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
+{
+	apply_store_t *s = &a->store;
+	rr_topic_marks_t *marks = NULL;
+	uint32_t hwm = a->topic_id_hwm;
+	rr_status_t st = rr_apply_topic_add_row(a, t, &marks);
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_apply_store_add_topic(s, t, marks, !a->topic_ops.definitions_only);
+
+	if (st != RR_OK) {
+		remove_row(a, t->topic_id, hwm);
+		return st;
+	}
+
+	return rr_apply_writer_table_add(s, &s->topics[rr_apply_store_find(s, t->topic_id)]);
 }
 
 uint64_t rr_apply_applied_index(const rr_apply_t *a)

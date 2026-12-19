@@ -55,8 +55,8 @@ uint64_t rr_apply_topics_epoch(const rr_apply_t *a)
 	return a->topics_epoch;
 }
 
-/* Add a topic whose id and name are free. */
-static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
+/* Add a topic whose id and name are free. v takes its handles and a reference of its marks. */
+static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def, apply_verdict_t *v)
 {
 	bool files = !a->topic_ops.definitions_only;
 
@@ -71,6 +71,7 @@ static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
 	}
 
 	rr_status_t st = files ? a->topic_ops.open_topic(a->topic_ops.ctx, def, NULL, segs) : RR_OK;
+	rr_topic_marks_t *marks = NULL;
 
 	if (st == RR_OK) {
 		rr_apply_topic_t t = {.topic_id = def->topic_id,
@@ -80,7 +81,7 @@ static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
 		                      .next_offsets = NULL,
 		                      .def = def};
 
-		st = rr_apply_add_topic(a, &t);
+		st = rr_apply_topic_add_row(a, &t, &marks);
 	}
 
 	if (st == RR_OK && files) {
@@ -96,12 +97,16 @@ static rr_status_t add_new(rr_apply_t *a, const rr_topic_def_t *def)
 		rr_apply_ext_failed_store(a, def->topic_id, failed);
 	}
 
-	if (st == RR_OK) {
-		a->topics_epoch++;
+	if (st != RR_OK) {
+		rr_free(segs);
+		return st;
 	}
 
-	rr_free(segs);
-	return st;
+	a->topics_epoch++;
+	rr_topic_marks_retain(marks);
+	v->segments = segs;
+	v->marks = marks;
+	return RR_OK;
 }
 
 static bool id_or_name_used(const rr_apply_t *a, const rr_topic_def_t *def)
@@ -112,7 +117,7 @@ static bool id_or_name_used(const rr_apply_t *a, const rr_topic_def_t *def)
 	       rr_apply_find_topic_name(a, def->name, &other) == RR_OK;
 }
 
-rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
+rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_topic_def_t def;
 	char new_group[RR_TOPIC_NAME_MAX];
@@ -129,6 +134,7 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) def.topic_id);
 		a->entry_refused = RR_ERR_EXISTS;
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -138,6 +144,7 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		            (unsigned long long) e->index, (unsigned) def.topic_id,
 		            (unsigned) def.group_id);
 		a->entry_refused = new_group[0] != '\0' ? RR_ERR_CONFLICT : RR_ERR_NOT_FOUND;
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -151,10 +158,10 @@ rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e)
 		st = rr_apply_group_add(a, &row);
 	}
 
-	return st == RR_OK ? add_new(a, &def) : st;
+	return st == RR_OK ? add_new(a, &def, v) : st;
 }
 
-rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_topic_def_t def;
 
@@ -165,7 +172,7 @@ rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	size_t ti = rr_apply_find_topic(a, def.topic_id);
 
 	if (ti == SIZE_MAX && !id_or_name_used(a, &def)) {
-		return add_new(a, &def);
+		return add_new(a, &def, v);
 	}
 
 	rr_topic_def_t *old = ti == SIZE_MAX ? NULL : &a->topics[ti].def;
@@ -175,6 +182,7 @@ rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	    old->settings_version >= def.settings_version) {
 		RR_LOG_INFO("topic attach at log index %llu changes nothing (topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) def.topic_id);
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -184,5 +192,6 @@ rr_status_t rr_apply_attach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	next.max_message_bytes = def.max_message_bytes;
 	next.segment_bytes = def.segment_bytes;
 	next.settings_version = def.settings_version;
+	v->flags |= APPLY_VERDICT_SETTINGS_ONLY;
 	return rr_apply_settings(a, old, &next, e->index);
 }

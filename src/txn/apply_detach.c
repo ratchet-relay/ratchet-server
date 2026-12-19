@@ -6,7 +6,7 @@
 #include "ratchet/format/detach_payload.h"
 #include "txn_writer_internal.h"
 
-rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_detach_t d;
 
@@ -21,6 +21,7 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("detach at log index %llu ignored: unknown topic, partition count or sequence "
 		            "(topic_id = %u)",
 		            (unsigned long long) e->index, (unsigned) d.topic_id);
+		v->flags |= APPLY_VERDICT_IGNORED;
 		return RR_OK;
 	}
 
@@ -34,11 +35,5 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	a->visible_epoch++;
-
-	if (!t->has_def || a->topic_ops.detach == NULL) {
-		return RR_OK;
-	}
-
-	/* The files go once the writers wrote past the entry: a writer behind makes the floor file. */
-	return rr_apply_writer_detach(&a->store, &d, e->index);
+	return RR_OK;
 }

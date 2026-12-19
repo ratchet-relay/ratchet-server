@@ -12,6 +12,7 @@
 void rr_apply_set_log_ops(rr_apply_t *a, const rr_apply_log_ops_t *ops)
 {
 	a->log_ops = *ops;
+	a->store.log_ops = *ops;
 }
 
 void rr_apply_set_decided_retention(rr_apply_t *a, uint64_t retention_us)
@@ -476,7 +477,7 @@ rr_status_t rr_apply_prepared_abort_topic(rr_apply_t *a, uint32_t topic_id, uint
 	return RR_OK;
 }
 
-rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
+rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_txn_reader_t d;
 	bool commit = e->kind == RR_TXLOG_COMMIT;
@@ -493,6 +494,7 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		RR_LOG_WARN("decision at log index %llu names transaction %llu that is not prepared",
 		            (unsigned long long) e->index, (unsigned long long) d.prepare_index);
 		a->decision_result = RR_ERR_NOT_FOUND;
+		v->flags |= APPLY_VERDICT_IGNORED;
 
 		if (d.commit_ts_us > a->last_commit_ts_us) {
 			a->last_commit_ts_us = d.commit_ts_us;
@@ -517,8 +519,8 @@ rr_status_t rr_apply_decision_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 
 		uint32_t dropped = 0;
 
-		st = rr_apply_messages(a, a->prepare_buf, p->payload_len, &r, d.commit_ts_us, p->index,
-		                       true, &dropped);
+		v->prepare_len = p->payload_len;
+		st = rr_apply_messages(a, &r, d.commit_ts_us, p->index, v, &dropped);
 
 		if (st != RR_OK) {
 			return st;
