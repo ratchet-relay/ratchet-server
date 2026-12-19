@@ -336,6 +336,11 @@ rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready)
 		return st;
 	}
 
+	/* A report's detach may have abandoned it. */
+	if (!a->ckpt.pending) {
+		return RR_OK;
+	}
+
 	if (a->ckpt.status != RR_OK) {
 		return a->ckpt.status;
 	}
