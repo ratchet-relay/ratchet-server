@@ -205,21 +205,6 @@ Fix planned: yes. A backup and restore tool that takes a consistent copy from a 
 founds a new cluster from it.
 
 
-## Each client connection has its own thread
-
-What happens: the server starts a thread for each client connection, up to `max_connections` plus
-the reserved monitor and admin slots. `[resources] network_threads` is read but not used yet. The
-connections to the other nodes do run on a few event loops (`node_connection_threads`).
-
-Who is affected: a node with many client connections, which pays a thread stack and a context
-switch per connection.
-
-What to do: keep `max_connections` to what the machine runs well as threads.
-
-Fix planned: yes. Client connections move onto `network_threads` event loops, as the node
-connections did.
-
-
 ## The resolve-txn dry run does not show the state of the transaction
 
 What happens: `rr_cluster resolve-txn --id=GROUP:INDEX --abort` without `--force` prints the id

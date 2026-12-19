@@ -383,10 +383,7 @@ static const struct {
     {"topic_defaults", "partitions", apply_topic_defaults},
     {"topic_defaults", "segment_bytes", apply_topic_defaults},
     {"topic_defaults", "retention", apply_topic_defaults},
-    {"topic_defaults", "retention_bytes", apply_topic_defaults},
     {"topic_defaults", "max_message_bytes", apply_topic_defaults},
-    {"topic_defaults", "index_interval_bytes", apply_topic_defaults},
-    {"topic_defaults", "time_index_interval_ms", apply_topic_defaults},
     {"topic_defaults", "encryption", apply_topic_defaults},
 };
 

@@ -122,7 +122,6 @@ static int test_example_file(void)
 	CHECK(strcmp(cfg.global.kek_path, RR_EXAMPLE_ETC "/keys/kek.bin") == 0);
 	CHECK(cfg.global.listen_port == 7443 && cfg.global.network_threads == 4);
 	CHECK(cfg.global.node_connection_threads == 1);
-	CHECK(cfg.global.fsync_policy == RR_FSYNC_GROUP && cfg.global.group_commit_max_delay_us == 200);
 	CHECK(cfg.global.flusher_idle_poll_ms == 100 && cfg.global.log_level == RR_LOG_TRACE);
 	CHECK(cfg.global.log_format == RR_LOG_FORMAT_TEXT);
 	CHECK(cfg.global.flusher_queue_entries == 4096);
@@ -159,7 +158,6 @@ static int test_example_file(void)
 
 	CHECK(t->partitions == 4 && t->segment_bytes == (1ull << 30));
 	CHECK(t->retention_ms == 7ull * 86400 * 1000 && t->max_message_bytes == (1u << 20));
-	CHECK(t->index_interval_bytes == 4096 && t->time_index_interval_ms == 1000);
 	return 0;
 }
 
@@ -177,9 +175,7 @@ static int test_values(void)
 	                           "[resources]\n"
 	                           "network_threads = 3\n"
 	                           "writer_threads = 5\n"
-	                           "pin_threads = true\n"
 	                           "[storage]\n"
-	                           "fsync_policy = every_commit\n"
 	                           "flusher_idle_poll_ms = 25\n"
 	                           "flusher_queue_entries = 128\n"
 	                           "[logging]\n"
@@ -194,18 +190,15 @@ static int test_values(void)
 	                           "[topic_defaults]\n"
 	                           "retention = 36h\n"
 	                           "segment_bytes = 64MB\n"
-	                           "retention_bytes = 2TB\n"
 	                           "max_message_bytes = 8MB\n"
-	                           "index_interval_bytes = 8KB\n"
-	                           "time_index_interval_ms = 250\n";
+	                           "encryption = true\n";
 
 	CHECK(load(text, "/data") == RR_OK);
 	CHECK(strcmp(cfg.global.listen_addr, "127.0.0.1") == 0 && cfg.global.listen_port == 9000);
 	CHECK(strcmp(cfg.global.tls_cert_path, "/abs/c.pem") == 0);
 	CHECK(strcmp(cfg.global.tls_key_path, "/data/rel/k.pem") == 0);
 	CHECK(cfg.global.network_threads == 3 && cfg.global.writer_threads == 5);
-	CHECK(cfg.global.pin_threads && !cfg.global.encryption_enabled);
-	CHECK(cfg.global.fsync_policy == RR_FSYNC_EVERY_COMMIT && cfg.global.txn_timeout_ms == 1500);
+	CHECK(!cfg.global.encryption_enabled && cfg.global.txn_timeout_ms == 1500);
 	CHECK(cfg.global.flusher_idle_poll_ms == 25 && cfg.global.log_level == RR_LOG_TRACE);
 	CHECK(cfg.global.flusher_queue_entries == 128 && cfg.global.log_format == RR_LOG_FORMAT_JSON);
 	CHECK(strcmp(cfg.global.kek_path, "/data/keys/kek.bin") == 0);
@@ -214,9 +207,8 @@ static int test_values(void)
 	const rr_topic_defaults_t *t = &cfg.topic_defaults;
 
 	CHECK(t->retention_ms == 36ull * 3600 * 1000 && t->segment_bytes == (64ull << 20));
-	CHECK(t->retention_bytes == (2ull << 40) && t->max_message_bytes == (8u << 20));
-	CHECK(t->index_interval_bytes == 8192 && t->time_index_interval_ms == 250);
-	CHECK(t->partitions == 2 && !t->encryption_enabled);
+	CHECK(t->max_message_bytes == (8u << 20));
+	CHECK(t->partitions == 2 && t->encryption_enabled);
 	return 0;
 }
 
@@ -275,7 +267,7 @@ static int test_error_values(void)
 	const char *base =
 	    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[security]\nkek_path = kek\n";
 
-	CHECK(expect_error("[resources]\npin_threads = yes\n", "pin_threads = yes") == 0);
+	CHECK(expect_error("[server]\naccept_clients = yes\n", "accept_clients = yes") == 0);
 	CHECK(expect_error("[server]\nlisten_port = 70000\n", "listen_port = 70000") == 0);
 
 	snprintf(text, sizeof(text), "%s[storage]\nflusher_idle_poll_ms = 60001\n", base);
@@ -418,8 +410,7 @@ static int test_errors(void)
 	CHECK(expect_error("[server]\nlisten_port\n", "line 2: expected name = value") == 0);
 	CHECK(expect_error("[server]\n= 5\n", "line 2: setting has no name") == 0);
 	CHECK(expect_error("[server\n", "line 1: section header has no closing bracket") == 0);
-	CHECK(expect_error("[resources]\npin_threads = yes\n", "invalid value for: pin_threads") == 0);
-	CHECK(expect_error("[storage]\nfsync_policy = never\n", "invalid value for: fsync_policy") ==
+	CHECK(expect_error("[server]\naccept_clients = yes\n", "invalid value for: accept_clients") ==
 	      0);
 	CHECK(expect_error("[logging]\nlevel = verbose\n", "invalid value for: level") == 0);
 	CHECK(expect_error("[logging]\nlevel = INFO\n", "invalid value for: level") == 0);
@@ -432,12 +423,24 @@ static int test_errors(void)
 	CHECK(expect_error("[topic_defaults]\nsegment_bytes = 1GiB\n", "invalid value") == 0);
 	CHECK(expect_error("[topic_defaults]\nsegment_bytes = 1 GB\n", "invalid value") == 0);
 	CHECK(expect_error("[topic_defaults]\nsegment_bytes = GB\n", "invalid value") == 0);
-	CHECK(expect_error("[topic_defaults]\nindex_interval_bytes = 8GB\n", "invalid value") == 0);
+	CHECK(expect_error("[consume]\nbatch_bytes = 8GB\n", "invalid value") == 0);
 	CHECK(expect_error("[topic_defaults]\nlisten_port = 1\n", "unknown setting: listen_port") == 0);
 	CHECK(expect_error("[server]\npartitions = 1\n", "unknown setting: partitions") == 0);
 	CHECK(expect_error("[topic orders]\npartitions = 8\n",
 	                   "line 1: unknown section: topic orders") == 0);
 	CHECK(expect_error("[resources]\nmax_memory = 4GB\n", "unknown setting: max_memory") == 0);
+	CHECK(expect_error("[resources]\nindexer_threads = 1\n", "unknown setting: indexer_threads") ==
+	      0);
+	CHECK(expect_error("[resources]\npin_threads = true\n", "unknown setting: pin_threads") == 0);
+	CHECK(expect_error("[storage]\nfsync_policy = group\n", "unknown setting: fsync_policy") == 0);
+	CHECK(expect_error("[storage]\ngroup_commit_max_delay_us = 200\n",
+	                   "unknown setting: group_commit_max_delay_us") == 0);
+	CHECK(expect_error("[topic_defaults]\nretention_bytes = 1GB\n",
+	                   "unknown setting: retention_bytes") == 0);
+	CHECK(expect_error("[topic_defaults]\nindex_interval_bytes = 4096\n",
+	                   "unknown setting: index_interval_bytes") == 0);
+	CHECK(expect_error("[topic_defaults]\ntime_index_interval_ms = 1000\n",
+	                   "unknown setting: time_index_interval_ms") == 0);
 
 	static char long_line[5000];
 
@@ -485,8 +488,6 @@ static int test_validate_topic_defaults(void)
 	    "[resources]\nwriter_threads = 65\n",
 	    "[topic_defaults]\nsegment_bytes = 0\n",
 	    "[topic_defaults]\nsegment_bytes = 15MB\n",
-	    "[topic_defaults]\nindex_interval_bytes = 0\n",
-	    "[topic_defaults]\ntime_index_interval_ms = 0\n",
 	    "[topic_defaults]\nmax_message_bytes = 9MB\n",
 	    "[topic_defaults]\nmax_message_bytes = 0\n",
 	    "[security]\nfile_encryption_enabled = false\n[topic_defaults]\nencryption = true\n",
@@ -541,6 +542,12 @@ static int test_validate_topic_defaults(void)
 		CHECK(load(text, "/d") == RR_OK);
 		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
 	}
+
+	snprintf(text, sizeof(text), "%s[topic_defaults]\nsegment_bytes = 0\n", base);
+	CHECK(load(text, "/d") == RR_OK);
+	cfg.global.segment_bytes_min = 0;
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+	CHECK(strstr(err, "segment_bytes must not be 0") != NULL);
 
 	snprintf(text, sizeof(text), "%s[topic_defaults]\nmax_message_bytes = 8MB\n", base);
 	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
@@ -882,6 +889,7 @@ static int test_client_settings(void)
 	                     "[server]\nclient_send_stall_ms = 999\n",
 	                     "[server]\nclient_send_stall_ms = 600001\n",
 	                     "[resources]\nnetwork_threads = 65\n",
+	                     "[resources]\nnetwork_threads = 0\n",
 	                     "[server]\nhandshake_timeout = 99ms\n",
 	                     "[server]\nhandshake_timeout = 60001ms\n",
 	                     "[server]\nhandshake_timeout = 0\n",
@@ -905,6 +913,7 @@ static int test_client_settings(void)
 	                       "client_send_stall_ms = 999",
 	                       "client_send_stall_ms = 600001",
 	                       "network_threads = 65",
+	                       "network_threads = 0",
 	                       "handshake_timeout = 99 ms",
 	                       "handshake_timeout = 60001 ms",
 	                       "handshake_timeout = 0 ms",
@@ -1312,10 +1321,7 @@ static int test_reload_classes(void)
 	    {"topic_defaults", "partitions"},
 	    {"topic_defaults", "segment_bytes"},
 	    {"topic_defaults", "retention"},
-	    {"topic_defaults", "retention_bytes"},
 	    {"topic_defaults", "max_message_bytes"},
-	    {"topic_defaults", "index_interval_bytes"},
-	    {"topic_defaults", "time_index_interval_ms"},
 	    {"topic_defaults", "encryption"},
 	    {"server", "max_connections"},
 	    {"server", "reserved_monitor_connections"},

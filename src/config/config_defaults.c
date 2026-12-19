@@ -37,7 +37,6 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->node_connection_threads = 1;
 	g->client_worker_threads = 2;
 	g->writer_threads = 0;
-	g->indexer_threads = 1;
 	g->encryption_enabled = true;
 	g->txn_timeout_ms = 30000;
 	g->segment_bytes_min = RR_SEGMENT_BYTES_MIN;
@@ -55,7 +54,6 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->batch_max_bytes = 8u << 20;
 	g->prepared_txn_max_count = 10000;
 	g->prepared_txn_max_bytes = 1ull << 30;
-	g->group_commit_max_delay_us = 200;
 	g->flusher_idle_poll_ms = 100;
 	g->flusher_queue_entries = 4096;
 	g->txlog_file_bytes = 256ull << 20;
@@ -66,7 +64,6 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->txlog_retain_bytes = 1ull << 30;
 	g->segment_writeback_bytes = 8ull << 20;
 	g->segment_writeback_ms = 1000;
-	g->fsync_policy = RR_FSYNC_GROUP;
 	g->log_level = RR_LOG_INFO;
 	g->log_format = RR_LOG_FORMAT_TEXT;
 	snprintf(g->log_file, sizeof(g->log_file), "%s", RR_DEFAULT_LOG_FILE);
@@ -76,7 +73,5 @@ void rr_config_defaults(rr_config_t *cfg)
 	t->partitions = 2;
 	t->segment_bytes = 1ull << 30;
 	t->max_message_bytes = 1ull << 20;
-	t->index_interval_bytes = 4096;
-	t->time_index_interval_ms = 1000;
 	t->encryption_enabled = g->encryption_enabled;
 }

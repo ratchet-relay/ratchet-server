@@ -93,6 +93,7 @@ your build links without it.
 | `-DRR_TEST_HOOKS=ON` | OFF | Compile the test-only switches of the server, which most server tests need. For test builds only: see [Test builds](#test-builds). |
 | `-DRR_BENCH=ON` | OFF | Build `rr_bench` and the counters it reads. For developers. |
 | `-DRR_SANITIZE=ON` | OFF | Build with ASan and UBSan. |
+| `-DRR_PACKAGE=ON` | OFF | Build for a `.deb` or `.rpm`: no rpath in the tools. Set by `cmake -C cmake/package_deb.cmake` or `package_rpm.cmake`; refused with keys, test hooks or a prefix other than `/usr`. |
 | `-DRR_INSTALL_KEYS=ON\|OFF` | ON | Make a KEK, two CAs and a node certificate on install. |
 | `-DRR_KEYS_NODE_HOST=<host>` | `localhost` | Host that peers dial, in the node certificate made on install. |
 | `-DRR_KEYS_NODE_PORT=<n>` | 7443 | Node port in that certificate. Match `listen_port`. |
@@ -188,17 +189,21 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 | `[security]` | `admin_principal` | SPIFFE ID that may create topics and set ACLs while no ACL rule exists. |
 | `[security]` | `file_encryption_enabled` | `true` (default) needs `kek_path`. It cannot be turned off later. |
 | `[logging]` | `level`, `format` | The sample sets `trace`. Use `info`, and `json` for a log collector. |
+| `[resources]` | `network_threads` | Event-loop threads for client connections (built-in default 2; the sample sets 4). |
 | `[resources]` | `node_connection_threads` | Clusters: 1 (default) saves cores; more commit large messages sooner. |
 | `[resources]` | `client_worker_threads` | Run extension commands, `SAMPLE` and `SEEK` by time (default 2). |
+| `[resources]` | `writer_threads` | Per data group: 0 (default) writes segment files on the Raft thread; 1 or more off it. |
 
 A relative path in `rr.conf` resolves against the data directory, not the config folder. A setting
 marked "Reloads with SIGHUP" changes at run time: edit the file, then run `rr_ctl reload`.
 
-Threads of a node: the connections to the other nodes run on `node_connection_threads` event-loop
-threads, with one listener thread that accepts connections and runs their handshakes on an event
-loop, and one thread that resolves node addresses, whatever the size of the cluster. Extension commands, `SAMPLE` reads and `SEEK` by time run on `client_worker_threads`
-threads. Each client connection still has its own thread (see
-[KNOWN-LIMITATIONS.md](KNOWN-LIMITATIONS.md)).
+Threads of a node: client connections run on `network_threads` event-loop threads, and the
+connections to the other nodes on `node_connection_threads` event-loop threads. One listener thread
+accepts connections and runs their handshakes on an event loop, and one thread resolves node
+addresses, whatever the size of the cluster. Extension commands, `SAMPLE` reads and `SEEK` by time
+run on `client_worker_threads` threads. Each group, the cluster group included, has its own log
+flusher thread, and each data group has `writer_threads` segment writer threads. One thread per
+node builds the indexes of each full segment file.
 
 `admin_principal` is a bootstrap identity: it may create topics and set ACLs, but it may not publish
 or consume, and it counts only while no ACL rule exists. Give the admin a rule first:
@@ -359,7 +364,7 @@ docker run -d -p 7443:7443 \
 Arguments after the image name replace `--config=/etc/ratchet/rr.conf -D /var/lib/ratchet`:
 `--config` names the config file and `-D` the data directory. Everything else is in the config:
 `data_dir` and `txlog_dir` (relative to the data directory), `tls_cert`, `tls_key`, `tls_ca`,
-`peer_tls_ca`, `kek_path`, `extension_path` and the log `file`.
+`peer_tls_ca`, `kek_path`, `extension_path`, the log `file` and the `pid_file`.
 
 ```sh
 docker run -d -p 7443:7443 \

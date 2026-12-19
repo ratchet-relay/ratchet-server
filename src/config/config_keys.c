@@ -57,12 +57,8 @@ static const rr_config_key_t keys[] = {
     G("resources", "node_connection_threads", RR_CFG_U32, node_connection_threads),
     G("resources", "client_worker_threads", RR_CFG_U32, client_worker_threads),
     G("resources", "writer_threads", RR_CFG_U32, writer_threads),
-    G("resources", "indexer_threads", RR_CFG_U32, indexer_threads),
-    G("resources", "pin_threads", RR_CFG_BOOL, pin_threads),
     G("storage", "data_dir", RR_CFG_STR, data_dir),
     G("storage", "txlog_dir", RR_CFG_STR, txlog_dir),
-    G("storage", "fsync_policy", RR_CFG_FSYNC, fsync_policy),
-    G("storage", "group_commit_max_delay_us", RR_CFG_U32, group_commit_max_delay_us),
     G("storage", "flusher_idle_poll_ms", RR_CFG_U32, flusher_idle_poll_ms),
     G("storage", "flusher_queue_entries", RR_CFG_U32, flusher_queue_entries),
     G("storage", "txlog_file_bytes", RR_CFG_SIZE, txlog_file_bytes),
@@ -96,10 +92,7 @@ static const rr_config_key_t keys[] = {
     T("partitions", RR_CFG_U32, partitions),
     T("segment_bytes", RR_CFG_SIZE, segment_bytes),
     T("retention", RR_CFG_DURATION_MS, retention_ms),
-    T("retention_bytes", RR_CFG_SIZE, retention_bytes),
     T("max_message_bytes", RR_CFG_SIZE, max_message_bytes),
-    T("index_interval_bytes", RR_CFG_SIZE_U32, index_interval_bytes),
-    T("time_index_interval_ms", RR_CFG_U32, time_index_interval_ms),
     T("encryption", RR_CFG_BOOL, encryption_enabled),
 };
 
@@ -141,21 +134,6 @@ const rr_config_key_t *rr_config_find_key(const char *section, const char *name)
 	}
 
 	return NULL;
-}
-
-static rr_status_t parse_fsync(const char *value, rr_fsync_policy_t *out)
-{
-	if (strcmp(value, "every_commit") == 0) {
-		*out = RR_FSYNC_EVERY_COMMIT;
-	} else if (strcmp(value, "group") == 0) {
-		*out = RR_FSYNC_GROUP;
-	} else if (strcmp(value, "interval") == 0) {
-		*out = RR_FSYNC_INTERVAL;
-	} else {
-		return RR_ERR_INVALID;
-	}
-
-	return RR_OK;
 }
 
 const char *rr_server_role_name(rr_server_role_t role)
@@ -273,18 +251,6 @@ rr_status_t rr_config_set_value(const rr_config_key_t *key, rr_config_t *cfg, co
 		rr_global_config_t *g = &cfg->global;
 
 		return rr_config_add_extension(value, g->extensions, &g->extension_count);
-	}
-
-	if (key->kind == RR_CFG_FSYNC) {
-		rr_fsync_policy_t p;
-
-		st = parse_fsync(value, &p);
-
-		if (st == RR_OK) {
-			memcpy(dst, &p, sizeof(p));
-		}
-
-		return st;
 	}
 
 	if (key->kind == RR_CFG_LOGLEVEL) {
