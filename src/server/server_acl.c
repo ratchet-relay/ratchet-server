@@ -3,11 +3,18 @@
 #include <string.h>
 
 #include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 #include "ratchet/format/acl.h"
 #include "ratchet/format/txlog_entry.h"
 #include "ratchet/server/server.h"
 #include "server_client_internal.h"
 #include "server_state_internal.h"
+
+/* Two ACL batches at the limit, about 300 KB: too large for a thread stack. */
+typedef struct acl_scratch {
+	rr_acl_change_t copy;
+	uint8_t probe[RR_ACL_PAYLOAD_MAX_BYTES];
+} acl_scratch_t;
 
 static const rr_acl_table_t *table(const struct rr_server *srv)
 {
@@ -194,20 +201,26 @@ rr_status_t rr_server_acl_change(rr_server_t *srv, const rr_acl_change_t *c, uin
 		return RR_ERR_NOMEM;
 	}
 
-	uint8_t probe[RR_ACL_PAYLOAD_MAX_BYTES];
-	size_t size = 0;
-	rr_acl_change_t copy = *c;
+	acl_scratch_t *w = RR_NEW(RR_MEM_TXN, acl_scratch_t);
 
-	st = rr_acl_payload_encode(&copy, probe, &size);
+	if (w == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	size_t size = 0;
+
+	w->copy = *c;
+	st = rr_acl_payload_encode(&w->copy, w->probe, &size);
 
 	if (st == RR_OK) {
-		st = rr_srvfull_propose(&srv->cluster, RR_TXLOG_ACL, size, fill_payload, &copy, index);
+		st = rr_srvfull_propose(&srv->cluster, RR_TXLOG_ACL, size, fill_payload, &w->copy, index);
 	}
 
 	if (st == RR_OK) {
 		srv->acl_change_index = *index;
 	}
 
+	rr_free(w);
 	return st;
 }
 

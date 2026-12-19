@@ -7,6 +7,8 @@ add_test(NAME file COMMAND test_file)
 add_executable(test_thread test_thread.c)
 target_link_libraries(test_thread PRIVATE rr_platform)
 add_test(NAME thread COMMAND test_thread)
+# glibc sizes a default thread stack by RLIMIT_STACK: 128 KB here is musl's default.
+add_test(NAME thread_small_stack COMMAND sh -c "ulimit -s 128 && exec \"$0\"" $<TARGET_FILE:test_thread>)
 
 add_executable(test_socket test_socket.c)
 target_link_libraries(test_socket PRIVATE rr_platform rr_core)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include "ratchet/core/log.h"
+#include "ratchet/core/mem.h"
 #include "ratchet/format/acl.h"
 #include "txn_apply_internal.h"
 
@@ -17,13 +18,20 @@ rr_status_t rr_apply_acl_load(rr_apply_t *a, uint64_t version, const rr_acl_rule
 
 rr_status_t rr_apply_acl_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
-	rr_acl_change_t c;
+	rr_acl_change_t *c = RR_NEW(RR_MEM_TXN, rr_acl_change_t);
 
-	if (rr_acl_payload_decode(e->payload, e->payload_len, &c) != RR_OK) {
+	if (c == NULL) {
+		return RR_ERR_NOMEM;
+	}
+
+	if (rr_acl_payload_decode(e->payload, e->payload_len, c) != RR_OK) {
+		rr_free(c);
 		return RR_ERR_CORRUPT;
 	}
 
-	rr_status_t st = rr_acl_table_change(a->acl, &c);
+	rr_status_t st = rr_acl_table_change(a->acl, c);
+
+	rr_free(c);
 
 	if (st == RR_ERR_NOMEM) {
 		return st;
