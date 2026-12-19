@@ -4680,6 +4680,91 @@ static int test_join_snapshot_writers_held(void)
 	writer_threads = 0;
 	return 0;
 }
+
+static bool tomb_there(int i, uint32_t topic_id)
+{
+	char dir[96];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/.dropped-%u", i + 1, (unsigned) topic_id);
+	return rr_path_kind(dir, &kind) == RR_OK;
+}
+
+/*
+ * A node joins by a snapshot below a drop whose folder the leader moved aside: the leader takes no
+ * checkpoint while the drop is held, so only a send from the tombstone folder can succeed.
+ */
+static int test_join_snapshot_after_drop(void)
+{
+	int leader = -1;
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint64_t drop = 0;
+	uint32_t orders = 0;
+	uint32_t keep = 0;
+	uint32_t id4 = 0;
+	size_t count = 0;
+
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_small_topic("orders", &index) == 0 && wait_applied(index, 15000) == 0);
+	CHECK(create_small_topic("keep", &index) == 0 && wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &orders) == RR_OK);
+	CHECK(rr_server_topic_find(srv[leader], "keep", &keep) == RR_OK);
+	CHECK(commit_range(leader, orders, 1, 41, &last) == 0);
+	CHECK(commit_range(leader, keep, 1, 41, &last) == 0);
+	CHECK(wait_for(log_cut, leader, 0, 15000) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_drop_halt(srv[i], 2);
+	}
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_topic_drop(srv[cl], "orders", &drop) == RR_OK);
+	CHECK(wait_topic(orders, &drop) == 0 && tick_ms(200) == 0);
+	CHECK(wait_leader(&leader) == 0 && tomb_there(leader, orders));
+
+	uint64_t below = rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID);
+
+	CHECK(below > 0 && below < drop);
+	CHECK(join_cut_default(true) == 0);
+	rr_server_test_cut_group(srv[3], RR_GROUP_DEFAULT_ID, false);
+
+	for (uint64_t end = now_ms() + rrt_ms(60000);
+	     voting_of(leader, node_id_of(3), &count) != 1 ||
+	     rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) < drop;
+	     sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(rr_server_snapshot_index(srv[leader], RR_GROUP_DEFAULT_ID) == below);
+	CHECK(first_log_index(3) > 1);
+	CHECK(rr_server_topic_find(srv[3], "orders", &id4) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_topic_find(srv[3], "keep", &id4) == RR_OK && id4 == keep);
+	CHECK(same_topic_files(leader, 3, "keep") == 0);
+
+	/* Once the drops go on, each node's checkpoint deletes its tombstone. */
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_drop_halt(srv[i], 0);
+	}
+
+	uint64_t end = now_ms() + rrt_ms(15000);
+	bool any = true;
+
+	while (any) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		any = false;
+
+		for (int i = 0; i < SLOTS; i++) {
+			any = any || (srv[i] != NULL && tomb_there(i, orders));
+		}
+
+		sleep_ms(1);
+	}
+
+	return 0;
+}
 #endif
 
 /* A snapshot joiner restarts on its port and catches up from the leader, which it must reach. */
@@ -12735,6 +12820,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(join_snapshot),
     RRT_HOOK_CASE(checkpoint_writers_held),
     RRT_HOOK_CASE(join_snapshot_writers_held),
+    RRT_HOOK_CASE(join_snapshot_after_drop),
     RRT_HOOK_CASE(checkpoint_keeps_new_term),
     RRT_CASE(cursors),
     RRT_CASE(local_cursor_restart),

@@ -256,7 +256,7 @@ static rr_status_t add_topic(const rr_server_group_t *g, rr_snapshot_t *s, const
 		return RR_ERR_CORRUPT;
 	}
 
-	if (rr_server_topic_dir(g, t->name, dir, sizeof(dir)) != RR_OK) {
+	if (rr_srvtomb_topic_dir(g, t->name, strlen(t->name), dir, sizeof(dir)) != RR_OK) {
 		return RR_ERR_INVALID;
 	}
 

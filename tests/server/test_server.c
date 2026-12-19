@@ -3087,6 +3087,73 @@ static void print_segments(void)
 	}
 }
 
+#ifdef RR_TEST_HOOKS
+#define DROP_TOPIC SNAP_TOPIC "-old"
+
+static uint8_t g_before[sizeof(g_stream)];
+
+/*
+ * A snapshot below a drop that stopped at halt (1 before the rename, 2 after it) still reads the
+ * dropped topic, and the topic whose name it extends from its own folder.
+ */
+static int snap_after_drop(uint32_t halt)
+{
+	static rr_config_t cfg;
+	static rr_snapshot_t built;
+	rr_server_t *srv = NULL;
+	const rr_snapshot_t *s = NULL;
+	rr_server_topic_spec_t spec = {0};
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	uint32_t id = 0;
+	uint32_t old = 0;
+	uint64_t index = 0;
+
+	CHECK(snap_server(&cfg, false, &srv, &id, 0) == 0);
+	spec.name = DROP_TOPIC;
+	spec.partition_count = 2;
+	spec.segment_bytes = 1024;
+	CHECK(rr_server_topic_create(srv, &spec, &old, &index) == RR_OK);
+	CHECK(run_topic(srv, index, old) == 0);
+
+	for (uint8_t k = 1; k <= 40; k++) {
+		CHECK(commit_to_topic(srv, old, k, k) == 0);
+	}
+
+	CHECK(tick_checkpoint(srv, 300) == 0);
+	CHECK(rr_snapshot_acquire(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK);
+	CHECK(read_stream(srv, s, 1000) == 0 && stream_verify(s) == 0);
+
+	uint64_t len = s->stream_len;
+	uint64_t below = s->index;
+
+	memcpy(g_before, g_stream, (size_t) len);
+	rr_server_test_drop_halt(srv, halt);
+	CHECK(rr_server_topic_drop(srv, DROP_TOPIC, &index) == RR_OK);
+	CHECK(run_topic(srv, index, old) == 0 && tick_for(srv, 200) == 0);
+	CHECK(rr_server_snapshot_index(srv, RR_GROUP_DEFAULT_ID) == below);
+	CHECK((rr_path_kind(TOPICS "/1/" DROP_TOPIC, &kind) == RR_OK) == (halt == 1));
+
+	/* The manifest held across the drop, then one built after it. */
+	CHECK(read_stream(srv, s, 1000) == 0 && memcmp(g_stream, g_before, (size_t) len) == 0);
+	rr_snapshot_release(srv, RR_GROUP_DEFAULT_ID);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &built) == RR_OK);
+	CHECK(built.index == below && built.stream_len == len);
+	CHECK(read_stream(srv, &built, 1000) == 0 && memcmp(g_stream, g_before, (size_t) len) == 0);
+	rr_snapshot_free(&built);
+	rr_server_destroy(srv);
+	return 0;
+}
+#endif
+
+static int test_snapshot_after_drop(void)
+{
+#ifdef RR_TEST_HOOKS
+	CHECK(snap_after_drop(2) == 0);
+	CHECK(snap_after_drop(1) == 0);
+#endif
+	return 0;
+}
+
 /* Retention does not delete a listed file while the manifest is held, and deletes it after. */
 static int test_snapshot_pin(void)
 {
@@ -4739,7 +4806,8 @@ int main(void)
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
 	    test_snapshot_swap(false) != 0 || test_snapshot_swap(true) != 0 ||
 	    test_snapshot_stage_sealed() != 0 || test_snapshot_stream(false) != 0 ||
-	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 || test_snapshot_stage() != 0 ||
+	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 ||
+	    test_snapshot_after_drop() != 0 || test_snapshot_stage() != 0 ||
 	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
 	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
 	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 ||
