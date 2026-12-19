@@ -39,12 +39,5 @@
     "build_type": "Release",
     "jobs": 4,
     "ci_jobs": 8
-  },
-  {
-    "name": "macos",
-    "os": "macos-latest",
-    "cc": "clang",
-    "build_type": "Release",
-    "jobs": 3
   }
 ]
