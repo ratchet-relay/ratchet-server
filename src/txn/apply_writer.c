@@ -1541,11 +1541,11 @@ static void drop_queued(apply_store_t *s, apply_writer_t *w)
 
 void rr_apply_writers_stop(rr_apply_t *a)
 {
-	apply_store_t *s = &a->store;
-
-	if (a == NULL || s->writers == NULL) {
+	if (a == NULL || a->store.writers == NULL) {
 		return;
 	}
+
+	apply_store_t *s = &a->store;
 
 	if (rr_apply_writers_drain(a) != RR_OK) {
 		RR_LOG_WARN("the writers of a group stop after a failed run (group = %u)",
