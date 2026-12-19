@@ -73,6 +73,8 @@ typedef struct rr_net_redirect {
 	uint64_t term;
 	uint16_t port;
 	char host[RR_NET_HOST_MAX + 1];
+	uint32_t group_id;
+	uint8_t role; /* RR_NET_REDIRECT_LEADER or RR_NET_REDIRECT_MEMBER */
 } rr_net_redirect_t;
 
 /*

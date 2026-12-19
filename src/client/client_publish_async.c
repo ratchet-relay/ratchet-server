@@ -148,8 +148,7 @@ static rrc_status_t answer(rrc_conn_t *c, uint8_t type, size_t len, uint32_t req
 			return RRC_ERR_PROTOCOL;
 		}
 
-		snprintf(c->redirect_host, sizeof(c->redirect_host), "%s", r.host);
-		c->redirect_port = r.port;
+		rrci_redirect_keep(c, &r);
 		done->status = RRC_ERR_REDIRECT;
 		return RRC_OK;
 	}

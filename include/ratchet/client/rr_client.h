@@ -88,7 +88,7 @@ typedef enum rrc_status {
 	RRC_ERR_ENDED = -11,    /* the subscription ended for good: see rrc_consumer_server_error */
 	RRC_ERR_FULL = -12,     /* max_in_flight publishes are unanswered: nothing was sent */
 	RRC_ERR_PENDING = -13,  /* sent publishes are unanswered: poll them; nothing was sent */
-	RRC_ERR_REDIRECT = -14, /* a sent publish reached a node that does not lead its topic */
+	RRC_ERR_REDIRECT = -14, /* a node named another and it was not followed: rrc_redirect_target */
 	RRC_ERR_VERSION = -15   /* the node and this library share no client protocol version */
 } rrc_status_t;
 
@@ -182,7 +182,10 @@ rrc_status_t rrc_options_set_server_id(rrc_options_t *opts, const char *server_i
  */
 rrc_status_t rrc_options_set_timeout_ms(rrc_options_t *opts, uint32_t timeout_ms);
 
-/* The redirects one request follows, 0 means 5. */
+/*
+ * The redirects one request follows; a new object holds 5. 0 does not follow: a REDIRECT gives
+ * RRC_ERR_REDIRECT, the link stays open, and rrc_redirect_target names the node.
+ */
 rrc_status_t rrc_options_set_max_redirects(rrc_options_t *opts, uint32_t max_redirects);
 
 typedef struct rrc_server_info {
@@ -1118,10 +1121,29 @@ typedef struct rrc_rejection {
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *conn);
 
 /*
- * The node named by the last RRC_ERR_REDIRECT answer that rrc_publish_poll gave. *host stays valid
- * until the next poll or rrc_close. RRC_ERR_ARG for a NULL argument or when there is none.
+ * The node named by the last REDIRECT this connection got, whether a request followed it or not
+ * (with max_redirects 0 or from rrc_publish_poll). *host stays valid until the next request, poll
+ * or rrc_close. RRC_ERR_ARG for a NULL argument or when there is none.
  */
 rrc_status_t rrc_redirect_target(const rrc_conn_t *conn, const char **host, uint16_t *port);
+
+/* rrc_redirect_group with no REDIRECT yet, or a NULL connection. */
+#define RRC_GROUP_NONE UINT32_MAX
+
+/*
+ * The group of the last REDIRECT: 0 the cluster group, else a data group. A request for a topic
+ * that does not exist, or without a right on it, names the default group.
+ */
+uint32_t rrc_redirect_group(const rrc_conn_t *conn);
+
+/* The term of the group leader that the last REDIRECT knew, 0 with none. A higher one is newer. */
+uint64_t rrc_redirect_term(const rrc_conn_t *conn);
+
+/*
+ * 1 when the target of the last REDIRECT leads its group: requests of that group go there. 0 when
+ * it is another member that serves the request (a consumer or a sample), or with none.
+ */
+int rrc_redirect_leads(const rrc_conn_t *conn);
 
 /*
  * Read the ACL rules. A caller without admin on "*" reads the rules whose principal pattern
@@ -1283,7 +1305,8 @@ const rrc_message_t *rrc_batch_message(const rrc_batch_t *batch, size_t i);
  * RRC_START_EARLIEST or RRC_START_LATEST to skip the deleted messages), RRC_SRV_BUSY (try again
  * later), RRC_SRV_NO_LEADER (try again later), RRC_SRV_STOPPING (the node refused the hello or
  * the subscribe: open again later or elsewhere). A refusal closes the connection: open again to
- * retry. Release with rrc_consumer_close.
+ * retry. Release with rrc_consumer_close. RRC_ERR_ARG also for max_redirects 0 in opts: the server
+ * picks the node that serves a consumer.
  */
 rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, const char *name,
                                const rrc_consumer_options_t *copts, rrc_consumer_t **out,

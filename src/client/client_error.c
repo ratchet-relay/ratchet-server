@@ -34,7 +34,7 @@ const char *rrc_strerror(rrc_status_t status)
 		case RRC_ERR_PENDING:
 			return "sent publishes are unanswered: poll them first";
 		case RRC_ERR_REDIRECT:
-			return "the node does not lead the topic";
+			return "the node does not serve the request and named another";
 		case RRC_ERR_VERSION:
 			return "the node and this library share no client protocol version";
 	}

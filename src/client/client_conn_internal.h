@@ -24,7 +24,7 @@ struct rrc_options {
 	char *ca_file;
 	char *server_id;
 	uint32_t timeout_ms;    /* 0 means RRC_TIMEOUT_MS_DEFAULT */
-	uint32_t max_redirects; /* 0 means RRC_REDIRECTS_DEFAULT */
+	uint32_t max_redirects; /* 0: do not follow; a new object holds RRC_REDIRECTS_DEFAULT */
 	uint16_t port;
 };
 
@@ -159,12 +159,18 @@ struct rrc_conn {
 	rrci_buf_t pub_buf;
 	rrc_publish_done_t pub_done; /* the answer the last rrc_publish_poll gave */
 	uint16_t redirect_port;
-	char redirect_host[RR_NET_HOST_MAX + 1]; /* of the last RRC_ERR_REDIRECT given, else empty */
+	bool redirect_leads;
+	uint32_t redirect_group; /* RRC_GROUP_NONE until a REDIRECT came */
+	uint64_t redirect_term;
+	char redirect_host[RR_NET_HOST_MAX + 1]; /* of the last REDIRECT got, else empty */
 	rrci_result_t result;
 };
 
 /* Copy a string with rr_alloc. NULL in, NULL out. */
 char *rrci_str_copy(const char *s);
+
+/* Keep a REDIRECT as the last one this connection got. */
+void rrci_redirect_keep(rrc_conn_t *c, const rr_net_redirect_t *r);
 
 /* Connect to c->host and c->port, run TLS and the hello. Closes the link on failure. */
 rrc_status_t rrci_link_open(rrc_conn_t *c);
@@ -203,9 +209,10 @@ rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *bu
                                  size_t *len);
 
 /*
- * Send a request and read its reply. A REDIRECT moves the connection to the leader and sends the
- * request again. An ERROR gives RRC_ERR_SERVER at once. A reply that is not of reply_type is
- * RRC_ERR_PROTOCOL. The body starts with the request id.
+ * Send a request and read its reply. A REDIRECT moves the connection to its target and sends the
+ * request again; with max_redirects 0 it gives RRC_ERR_REDIRECT and keeps the link. An ERROR gives
+ * RRC_ERR_SERVER at once. A reply that is not of reply_type is RRC_ERR_PROTOCOL. The body starts
+ * with the request id.
  */
 rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,
                           uint8_t reply_type, uint8_t *reply, size_t cap, size_t *reply_len);

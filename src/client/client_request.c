@@ -9,15 +9,9 @@
 #include "ratchet/net/client_frame.h"
 
 /* Close the link and open it again on the node that a REDIRECT names. */
-static rrc_status_t follow(rrc_conn_t *c, const uint8_t *body, size_t len)
+static rrc_status_t follow(rrc_conn_t *c, const rr_net_redirect_t *r)
 {
-	rr_net_redirect_t r;
-
-	if (rr_net_redirect_decode(body, len, &r) != RR_OK) {
-		return RRC_ERR_PROTOCOL;
-	}
-
-	char *host = rrci_str_copy(r.host);
+	char *host = rrci_str_copy(r->host);
 
 	if (host == NULL) {
 		return RRC_ERR_NOMEM;
@@ -26,7 +20,7 @@ static rrc_status_t follow(rrc_conn_t *c, const uint8_t *body, size_t len)
 	rrci_link_close(c);
 	rr_free(c->host);
 	c->host = host;
-	c->port = r.port;
+	c->port = r->port;
 	return rrci_link_open(c);
 }
 
@@ -74,7 +68,19 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 		}
 
 		if (rtype == RR_NET_FRAME_REDIRECT) {
-			rc = follow(c, reply, rlen);
+			rr_net_redirect_t r;
+
+			if (rr_net_redirect_decode(reply, rlen, &r) != RR_OK || r.request_id != id) {
+				return RRC_ERR_PROTOCOL;
+			}
+
+			rrci_redirect_keep(c, &r);
+
+			if (c->max_redirects == 0) {
+				return RRC_ERR_REDIRECT;
+			}
+
+			rc = follow(c, &r);
 
 			if (rc != RRC_OK) {
 				return rc;
