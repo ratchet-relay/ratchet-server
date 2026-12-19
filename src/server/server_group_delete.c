@@ -83,6 +83,8 @@ static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
 	rr_server_group_t *g = rr_server_group_find_data(srv, id);
 
 	if (g != NULL) {
+		g->deleting = true;
+
 		/* The extensions hear of each topic: its TOPIC_DETACH entry may never come. */
 		while (rr_apply_topic_count(g->replay.apply) > 0) {
 			size_t left = rr_apply_topic_count(g->replay.apply);
@@ -93,6 +95,9 @@ static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
 				break;
 			}
 		}
+
+		/* A drop whose folder went aside before the delete: its checkpoint never comes now. */
+		rr_srvtomb_saved(g, UINT64_MAX);
 
 		st = rr_server_group_close(g);
 	}

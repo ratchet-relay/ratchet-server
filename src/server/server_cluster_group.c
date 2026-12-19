@@ -9,11 +9,11 @@
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
-static rr_status_t drop_blobs(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments)
+static rr_status_t drop_blobs(void *ctx, const rr_topic_def_t *def, uint64_t index)
 {
 	const struct rr_server *srv = ctx;
 
-	RR_UNUSED(segments);
+	RR_UNUSED(index);
 
 	return rr_extblob_remove_topic(srv->cluster.files_dir, def->topic_id);
 }

@@ -16,6 +16,7 @@
 #include "ratchet/platform/file.h"
 #include "ratchet/server/server.h"
 #include "ratchet/storage/segment.h"
+#include "ratchet/storage/segment_files.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -31,6 +32,8 @@
 #define TOPICS ROOT "/topics"
 #define TOPIC_NAME "victim"
 #define TOPIC_DIR TOPICS "/1/" TOPIC_NAME
+#define KEEP_DIR TOPICS "/1/keep"
+#define TOMB_DIR TOPICS "/1/.dropped-1"
 
 #define ROUNDS 16u
 #define MESSAGES 20u
@@ -66,6 +69,8 @@ static void rm_dir(const char *path)
 static void clean(void)
 {
 	rm_dir(TOPIC_DIR);
+	rm_dir(KEEP_DIR);
+	rm_dir(TOMB_DIR);
 	rm_dir(TOPICS "/1");
 	rm_dir(TOPICS);
 	rm_dir(GROUP_DIR);
@@ -206,12 +211,13 @@ typedef struct count_ctx {
 } count_ctx_t;
 
 static char cur_part_dir[256];
+static const char *count_dir = TOPIC_DIR;
 
 static rr_status_t count_segment(const char *name, void *ctx);
 
 static rr_status_t count_parts(const char *name, void *ctx)
 {
-	snprintf(cur_part_dir, sizeof(cur_part_dir), "%s/%s", TOPIC_DIR, name);
+	snprintf(cur_part_dir, sizeof(cur_part_dir), "%s/%s", count_dir, name);
 	return rr_dir_list(cur_part_dir, count_segment, ctx);
 }
 
@@ -342,8 +348,248 @@ static int test_kill_during_drop(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+static bool there(const char *path)
+{
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	return rr_path_kind(path, &kind) == RR_OK;
+}
+
+/* The records of every segment file under dir. */
+static uint64_t records_in(const char *dir)
+{
+	count_ctx_t c = {0};
+
+	count_dir = dir;
+
+	rr_status_t st = rr_dir_list(dir, count_parts, &c);
+
+	count_dir = TOPIC_DIR;
+	return st == RR_OK && c.bad == 0 ? c.records : UINT64_MAX;
+}
+
+/* Commit count messages to the topic, keys from base, and run until they are applied. */
+static int fill(rr_server_t *srv, uint32_t topic_id, uint64_t base, uint32_t count)
+{
+	uint64_t last = 0;
+
+	for (uint32_t i = 0; i < count; i++) {
+		rr_status_t st = commit_one(srv, topic_id, base + i, &last);
+
+		if (st == RR_ERR_NOMEM) {
+			CHECK(rr_server_tick(srv) == RR_OK);
+			i--;
+		} else {
+			CHECK(st == RR_OK);
+		}
+	}
+
+	return run_to(srv, last);
+}
+
+/* A node with the victim (id 1, two partitions) and keep (id 2), both filled; checkpoint saved. */
+static int start_two(rr_config_t *cfg, rr_server_t **srv)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = TOPIC_NAME, .partition_count = PARTITIONS, .segment_bytes = SEGMENT_BYTES};
+	rr_server_topic_spec_t keep = {.name = "keep", .partition_count = 1};
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(cfg);
+	cfg->global.checkpoint_interval_ms = 3600000u;
+	cfg->global.writer_threads = 2;
+	CHECK(rr_server_create(cfg, srv) == RR_OK);
+	CHECK(rr_server_topic_create(*srv, &spec, &id, &index) == RR_OK && id == 1);
+	CHECK(run_topic(*srv, index, id) == 0);
+	CHECK(rr_server_topic_create(*srv, &keep, &id, &index) == RR_OK && id == 2);
+	CHECK(run_topic(*srv, index, id) == 0);
+	CHECK(fill(*srv, 1, 1000, MESSAGES) == 0 && fill(*srv, 2, 2000, MESSAGES) == 0);
+	rr_server_destroy(*srv);
+	*srv = NULL;
+	CHECK(rr_server_create(cfg, srv) == RR_OK);
+	return 0;
+}
+
+/* Tick until neither the folder nor the tombstone of the victim is left: one checkpoint at most. */
+static int ticks_to_gone(rr_server_t *srv)
+{
+	for (int t = 0; t < 20 && (there(TOPIC_DIR) || there(TOMB_DIR)); t++) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+	}
+
+	CHECK(!there(TOPIC_DIR) && !there(TOMB_DIR));
+	return 0;
+}
+
+/*
+ * The node stops at each step of a drop, as a crash would. The next start opens the group without
+ * the topic, keeps every message of the other topic and leaves no tombstone after its first
+ * checkpoint. Step 5 is a crash after step 2 whose rename did not reach the disk.
+ */
+static int test_drop_steps(void)
+{
+	static rr_config_t cfg;
+
+	for (uint32_t step = 0; step <= 5; step++) {
+		rr_server_t *srv = NULL;
+		uint32_t id = 0;
+		uint64_t index = 0;
+
+		CHECK(start_two(&cfg, &srv) == 0);
+		rr_server_test_drop_halt(srv, step == 5 ? 2u : step);
+		CHECK(rr_server_topic_drop(srv, TOPIC_NAME, &index) == RR_OK);
+		CHECK(run_topic(srv, index, 1) == 0);
+
+		uint64_t dropped = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+
+		if (step == 0) {
+			CHECK(ticks_to_gone(srv) == 0);
+			rr_server_destroy(srv);
+			srv = NULL;
+			CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+			CHECK(!there(TOPIC_DIR) && !there(TOMB_DIR));
+			rr_server_destroy(srv);
+			continue;
+		}
+
+		for (int t = 0; t < 20; t++) {
+			CHECK(rr_server_tick(srv) == RR_OK);
+		}
+
+		bool saved = rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) >= dropped;
+
+		CHECK(saved == (step == 3 || step == 4));
+		CHECK(there(TOPIC_DIR) == (step == 1));
+		CHECK(there(TOMB_DIR) == (step != 1));
+		rr_server_test_crash_close(srv);
+
+		if (step == 5) {
+			CHECK(rr_file_rename(TOMB_DIR, TOPIC_DIR) == RR_OK);
+		}
+
+		srv = NULL;
+		CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+		CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+		CHECK(rr_server_topic_find(srv, TOPIC_NAME, &id) == RR_ERR_NOT_FOUND);
+		CHECK(rr_server_topic_find(srv, "keep", &id) == RR_OK && id == 2);
+		CHECK(records_in(KEEP_DIR) == MESSAGES);
+
+		/* Below the drop the folder is back under its name, and the log drops it again. */
+		CHECK(!there(TOMB_DIR) && there(TOPIC_DIR) == (step != 3 && step != 4));
+		CHECK(ticks_to_gone(srv) == 0);
+		rr_server_destroy(srv);
+	}
+
+	return 0;
+}
+
+/*
+ * A checkpoint begun before the drop and saved after the folder went aside is below the drop: the
+ * tombstone stays until the checkpoint past it.
+ */
+static int test_drop_after_pending_checkpoint(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint64_t index = 0;
+	uint64_t last = 0;
+
+	CHECK(start_two(&cfg, &srv) == 0);
+	rr_server_destroy(srv);
+	srv = NULL;
+	cfg.global.checkpoint_interval_ms = 1;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_test_writer_hold(srv, true);
+	CHECK(commit_one(srv, 1, 5000, &last) == RR_OK && run_to(srv, last) == 0);
+
+	uint64_t before = rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID);
+
+	for (int t = 0; t < 5; t++) {
+		rr_clock_sleep_ms(2);
+		CHECK(rr_server_tick(srv) == RR_OK);
+	}
+
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == before);
+	CHECK(rr_server_topic_drop(srv, TOPIC_NAME, &index) == RR_OK);
+	CHECK(run_topic(srv, index, 1) == 0);
+
+	uint64_t dropped = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+
+	CHECK(there(TOPIC_DIR));
+	rr_server_test_writer_hold(srv, false);
+	CHECK(rr_server_tick(srv) == RR_OK);
+
+	uint64_t saved = rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID);
+
+	CHECK(saved > before && saved < dropped);
+	CHECK(there(TOMB_DIR) && !there(TOPIC_DIR));
+	CHECK(ticks_to_gone(srv) == 0);
+	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) >= dropped);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/*
+ * A topic made again under the name of a drop that held writers have not passed finishes that
+ * drop first: the new topic starts empty in a new folder, before and after a restart.
+ */
+static int test_recreate_held(void)
+{
+	static rr_config_t cfg;
+	rr_server_topic_spec_t spec = {.name = TOPIC_NAME, .partition_count = 1};
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	uint64_t index = 0;
+	uint64_t last = 0;
+
+	for (int crash = 0; crash <= 1; crash++) {
+		CHECK(start_two(&cfg, &srv) == 0);
+		rr_server_test_writer_hold(srv, true);
+		CHECK(commit_one(srv, 1, 6000, &last) == RR_OK && run_to(srv, last) == 0);
+		CHECK(rr_server_topic_drop(srv, TOPIC_NAME, &index) == RR_OK);
+		CHECK(run_topic(srv, index, 1) == 0);
+		CHECK(there(TOPIC_DIR) && !there(TOMB_DIR));
+
+		CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK && id == 3);
+		CHECK(run_topic(srv, index, id) == 0);
+		CHECK(!there(TOMB_DIR) && records_in(TOPIC_DIR) == 0);
+		CHECK(rr_segment_peek_topic_id(TOPIC_DIR "/00000/00000000000000000000.prt", &id) == RR_OK &&
+		      id == 3);
+		CHECK(commit_one(srv, 3, 7000, &last) == RR_OK && run_to(srv, last) == 0);
+		rr_server_test_writer_hold(srv, false);
+		CHECK(rr_server_tick(srv) == RR_OK);
+
+		if (crash) {
+			rr_server_test_crash_close(srv);
+		} else {
+			rr_server_destroy(srv);
+		}
+
+		srv = NULL;
+		CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+		CHECK(rr_server_topic_find(srv, TOPIC_NAME, &id) == RR_OK && id == 3);
+		CHECK(records_in(TOPIC_DIR) == 1 && records_in(KEEP_DIR) == MESSAGES);
+		CHECK(!there(TOMB_DIR));
+		rr_server_destroy(srv);
+		srv = NULL;
+	}
+
+	return 0;
+}
+
+#endif
+
 int main(void)
 {
+#ifdef RR_TEST_HOOKS
+	CHECK(test_drop_steps() == 0);
+	CHECK(test_drop_after_pending_checkpoint() == 0);
+	CHECK(test_recreate_held() == 0);
+#endif
 	CHECK(test_kill_during_drop() == 0);
 	clean();
 	printf("server_crash_drop ok\n");

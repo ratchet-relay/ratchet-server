@@ -40,6 +40,9 @@ typedef struct purge {
 	uint32_t files;
 	uint64_t bytes;
 	bool count_bytes;
+#ifdef RR_TEST_HOOKS
+	uint32_t limit; /* rr_server_test_drop_halt 4: files deleted before it stops, 0 for all */
+#endif
 } purge_t;
 
 /* Visit every file under a topic folder: the files of the partition folders and any stray file. */
@@ -94,6 +97,12 @@ static rr_status_t walk_tree(purge_t *p, const char *dir, tree_fn fn, bool remov
 
 static rr_status_t purge_file(purge_t *p, const char *path)
 {
+#ifdef RR_TEST_HOOKS
+	if (p->limit != 0 && p->files >= p->limit) {
+		return RR_ERR_TIMEOUT;
+	}
+#endif
+
 	uint64_t bytes = p->count_bytes ? rr_server_file_bytes(path) : 0;
 	rr_status_t st = rr_file_unlink(path);
 
@@ -105,36 +114,42 @@ static rr_status_t purge_file(purge_t *p, const char *path)
 	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
 }
 
-/* Close the writers and take them out of the list that the server closes at the end. */
-static void close_writers(rr_server_group_t *g, rr_segment_t *const *segments, uint32_t count)
+static rr_status_t size_file(purge_t *p, const char *path)
 {
-	for (uint32_t p = 0; p < count; p++) {
-		for (size_t i = 0; i < g->seg_count; i++) {
-			if (g->segs[i] == segments[p]) {
-				memmove(&g->segs[i], &g->segs[i + 1], (g->seg_count - i - 1) * sizeof(*g->segs));
-				g->seg_count--;
-				break;
-			}
-		}
-
-		rr_segment_close(segments[p]);
-	}
+	p->files++;
+	p->bytes += rr_server_file_bytes(path);
+	return RR_OK;
 }
 
-static rr_status_t remove_folder(const rr_server_group_t *g, const rr_topic_def_t *def, purge_t *p)
+/* Close the segments of the topic and take them out of the list that the server closes. */
+static void close_writers(rr_server_group_t *g, uint32_t topic_id)
 {
-	char dir[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
+	size_t keep = 0;
 
-	if (st != RR_OK) {
-		return st;
+	for (size_t i = 0; i < g->seg_count; i++) {
+		if (rr_segment_topic_id(g->segs[i]) == topic_id) {
+			rr_segment_close(g->segs[i]);
+		} else {
+			g->segs[keep++] = g->segs[i];
+		}
 	}
 
+	g->seg_count = keep;
+}
+
+/* Delete the folder dir and all it holds; a folder that is not there is not an error. */
+static rr_status_t remove_folder(const rr_server_group_t *g, const char *dir, purge_t *p)
+{
 	p->dir = dir;
-	st = walk_tree(p, dir, purge_file, true);
+
+	rr_status_t st = walk_tree(p, dir, purge_file, true);
 
 	if (st == RR_OK) {
 		st = rr_dir_remove(dir);
+	}
+
+	if (st == RR_ERR_NOT_FOUND) {
+		return RR_OK;
 	}
 
 	if (st == RR_OK) {
@@ -144,26 +159,19 @@ static rr_status_t remove_folder(const rr_server_group_t *g, const rr_topic_def_
 	return st;
 }
 
-rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
-                                 rr_segment_t *const *segments)
+rr_status_t rr_srvtomb_path(const rr_server_group_t *g, uint32_t topic_id, char *out, size_t cap)
+{
+	int n = snprintf(out, cap, "%s/" RR_SRVTOMB_PREFIX "%u", g->topics_dir, (unsigned) topic_id);
+
+	return n < 0 || (size_t) n >= cap ? RR_ERR_INVALID : RR_OK;
+}
+
+rr_status_t rr_server_drop_topic(void *ctx, const rr_topic_def_t *def, uint64_t index)
 {
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
-	rr_ext_drop_event_t ev = {0};
-	purge_t purge = {0};
-
-	ev.size = (uint32_t) sizeof(ev);
-	ev.topic_id = def->topic_id;
-	ev.partitions = def->partition_count;
-	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
-	ev.group_id = g->id;
-	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
-	purge.count_bytes = ev.start_us != 0;
-
 	size_t ended = rr_srvsub_drop_topic(srv, def->topic_id);
 	size_t rolled = rr_srvtxn_abort_topic(srv, def->topic_id);
-
-	close_writers(g, segments, def->partition_count);
 
 	/* The local tables must forget the topic too: the checkpoint saves the local cursors. */
 	rr_cursor_table_t *local[] = {g->cur_local, g->cur_pending, g->sub_hw};
@@ -174,45 +182,285 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
 		}
 	}
 
-	/* The checkpoint must not name the topic before its files go: a restart would find them lost.
-	 */
-	rr_status_t st = rr_server_save_checkpoint(g);
+	RR_LOG_DEBUG("a dropped topic ended %zu subscriptions and rolled back %zu transactions "
+	             "(topic_id = %u)",
+	             ended, rolled, (unsigned) def->topic_id);
+
+	if (g->tomb_count == g->tomb_cap) {
+		size_t cap = g->tomb_cap == 0 ? 2u : g->tomb_cap * 2;
+		rr_srvtomb_t *grown = rr_realloc(RR_MEM_MISC, g->tombs, cap * sizeof(*grown));
+
+		if (grown == NULL) {
+			RR_LOG_ERROR("no memory for the tombstone of a dropped topic: its folder stays until "
+			             "the next start (topic_id = %u)",
+			             (unsigned) def->topic_id);
+			return RR_ERR_NOMEM;
+		}
+
+		g->tombs = grown;
+		g->tomb_cap = cap;
+	}
+
+	rr_srvtomb_t *t = &g->tombs[g->tomb_count++];
+
+	memset(t, 0, sizeof(*t));
+	t->index = index;
+	t->topic_id = def->topic_id;
+	t->partitions = def->partition_count;
+	t->ext_mask = rr_apply_ext_mask(def);
+	memcpy(t->name, def->name, sizeof(t->name));
+	return RR_OK;
+}
+
+rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t index)
+{
+	rr_server_group_t *g = ctx;
+	uint32_t halt = 0;
+	size_t ti = 0;
+
+#ifdef RR_TEST_HOOKS
+	halt = atomic_load(&g->srv->test_drop_halt);
+#endif
+	close_writers(g, def->topic_id);
+
+	while (ti < g->tomb_count && g->tombs[ti].topic_id != def->topic_id) {
+		ti++;
+	}
+
+	if (halt == 1) {
+		return RR_OK;
+	}
+
+	char dir[TOPIC_PATH_MAX];
+	char tomb[TOPIC_PATH_MAX];
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_srvtomb_path(g, def->topic_id, tomb, sizeof(tomb));
+	}
 
 	if (st != RR_OK) {
-		RR_LOG_ERROR("the files of a dropped topic stay: the checkpoint was not saved, status %d "
-		             "(topic_id = %u)",
-		             (int) st, (unsigned) def->topic_id);
+		return st;
+	}
+
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	st = rr_path_kind(dir, &kind);
+
+	if (st == RR_OK) {
+		st = rr_file_rename(dir, tomb);
+
+		if (st == RR_OK) {
+			st = rr_dir_sync(g->topics_dir);
+		}
+	} else if (st == RR_ERR_NOT_FOUND) {
+		st = RR_OK;
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot move the folder of a dropped topic aside, status %d: it stays until "
+		             "the next start (topic_id = %u, dropped at log index %llu, data_dir = %s)",
+		             (int) st, (unsigned) def->topic_id, (unsigned long long) index,
+		             g->srv->cfg.global.data_dir);
+		return st;
+	}
+
+	if (ti < g->tomb_count) {
+		g->tombs[ti].moved = true;
+	}
+
+	/* A deleted group: no checkpoint names the topic any more, so its files go now. */
+	if (g->deleting) {
+		rr_srvtomb_saved(g, UINT64_MAX);
 	} else {
-		st = remove_folder(g, def, &purge);
+		g->ckpt_now = halt != 2;
 	}
 
-	rr_status_t est = rr_extblob_remove_topic(g->files_dir, def->topic_id);
+	return RR_OK;
+}
 
-	if (est != RR_OK) {
-		RR_LOG_WARN(
-		    "cannot delete the extension blobs of a dropped topic, status %d (topic_id = %u)",
-		    (int) est, (unsigned) def->topic_id);
+void rr_srvtomb_saved(rr_server_group_t *g, uint64_t saved_index)
+{
+	uint32_t halt = 0;
+	size_t i = 0;
+
+#ifdef RR_TEST_HOOKS
+	halt = atomic_load(&g->srv->test_drop_halt);
+#endif
+
+	if (halt != 0 && halt != 4) {
+		return;
 	}
 
-	RR_LOG_INFO(
-	    "topic files removed (topic_id = %u, subscriptions ended = %zu, transactions rolled "
-	    "back = %zu, files = %u)",
-	    (unsigned) def->topic_id, ended, rolled, (unsigned) purge.files);
+	while (i < g->tomb_count) {
+		const rr_srvtomb_t *t = &g->tombs[i];
+		char tomb[TOPIC_PATH_MAX];
 
-	if (ev.start_us != 0) {
-		ev.files = purge.files;
-		ev.bytes = purge.bytes;
-		rr_hooks_after_drop(&ev, st == RR_OK ? 0 : 1, rr_apply_ext_mask(def));
+		if (!t->moved || t->index > saved_index ||
+		    rr_srvtomb_path(g, t->topic_id, tomb, sizeof(tomb)) != RR_OK) {
+			i++;
+			continue;
+		}
+
+		rr_ext_drop_event_t ev = {0};
+		purge_t purge = {0};
+
+		ev.size = (uint32_t) sizeof(ev);
+		ev.topic_id = t->topic_id;
+		ev.partitions = t->partitions;
+		ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
+		ev.group_id = g->id;
+		ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
+		purge.count_bytes = ev.start_us != 0;
+
+#ifdef RR_TEST_HOOKS
+		if (halt == 4) {
+			purge_t all = {0};
+
+			if (walk_tree(&all, tomb, size_file, false) == RR_OK) {
+				purge.limit = all.files / 2u + 1u;
+			}
+		}
+#endif
+
+		rr_status_t st = remove_folder(g, tomb, &purge);
+
+		if (halt == 4) {
+			return;
+		}
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("cannot delete the files of a dropped topic, status %d: the next "
+			             "checkpoint tries again (topic_id = %u, data_dir = %s)",
+			             (int) st, (unsigned) t->topic_id, g->srv->cfg.global.data_dir);
+			i++;
+			continue;
+		}
+
+		st = rr_extblob_remove_topic(g->files_dir, t->topic_id);
+
+		if (st != RR_OK) {
+			RR_LOG_WARN("cannot delete the extension blobs of a dropped topic, status %d "
+			            "(topic_id = %u)",
+			            (int) st, (unsigned) t->topic_id);
+		}
+
+		RR_LOG_INFO("topic files removed (topic_id = %u, dropped at log index %llu, files = %u)",
+		            (unsigned) t->topic_id, (unsigned long long) t->index, (unsigned) purge.files);
+
+		if (ev.start_us != 0) {
+			ev.files = purge.files;
+			ev.bytes = purge.bytes;
+			rr_hooks_after_drop(&ev, 0, t->ext_mask);
+		}
+
+		memmove(&g->tombs[i], &g->tombs[i + 1], (g->tomb_count - i - 1) * sizeof(*g->tombs));
+		g->tomb_count--;
+	}
+}
+
+rr_status_t rr_srvtomb_settle(rr_server_group_t *g, const char *name)
+{
+	size_t i = 0;
+
+	while (i < g->tomb_count && strcmp(g->tombs[i].name, name) != 0) {
+		i++;
+	}
+
+	if (i == g->tomb_count) {
+		return RR_OK;
+	}
+
+	uint32_t topic_id = g->tombs[i].topic_id;
+	rr_status_t st = rr_apply_writers_drain(g->replay.apply);
+
+	if (st == RR_OK) {
+		st = rr_server_save_checkpoint(g);
+	}
+
+	for (i = 0; st == RR_OK && i < g->tomb_count; i++) {
+		if (strcmp(g->tombs[i].name, name) == 0) {
+			st = RR_ERR_EXISTS;
+		}
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("a topic cannot be made again before the files of its dropped namesake are "
+		             "deleted, status %d (dropped topic_id = %u, data_dir = %s)",
+		             (int) st, (unsigned) topic_id, g->srv->cfg.global.data_dir);
 	}
 
 	return st;
 }
 
-static rr_status_t size_file(purge_t *p, const char *path)
+rr_status_t rr_srvtomb_restore(rr_server_group_t *g, const rr_topic_def_t *def)
 {
-	p->bytes += rr_server_file_bytes(path);
+	char dir[TOPIC_PATH_MAX];
+	char tomb[TOPIC_PATH_MAX];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
+
+	if (st == RR_OK) {
+		st = rr_srvtomb_path(g, def->topic_id, tomb, sizeof(tomb));
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
+	st = rr_path_kind(tomb, &kind);
+
+	if (st == RR_ERR_NOT_FOUND) {
+		return RR_OK;
+	}
+
+	if (st == RR_OK) {
+		st = rr_path_kind(dir, &kind);
+
+		if (st == RR_OK) {
+			RR_LOG_ERROR("a topic has both its folder and the folder of its drop, remove the one "
+			             "that is wrong (topic_id = %u, folders %s and %s)",
+			             (unsigned) def->topic_id, dir, tomb);
+			return RR_ERR_EXISTS;
+		}
+	}
+
+	if (st == RR_ERR_NOT_FOUND) {
+		st = rr_file_rename(tomb, dir);
+	}
+
+	if (st == RR_OK) {
+		st = rr_dir_sync(g->topics_dir);
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot move the folder of a topic dropped after the checkpoint back, status "
+		             "%d (topic_id = %u, data_dir = %s)",
+		             (int) st, (unsigned) def->topic_id, g->srv->cfg.global.data_dir);
+		return st;
+	}
+
+	RR_LOG_INFO("the folder of a topic dropped after the checkpoint is back for the replay "
+	            "(topic_id = %u)",
+	            (unsigned) def->topic_id);
 	return RR_OK;
 }
+
+void rr_srvtomb_clear(rr_server_group_t *g)
+{
+	rr_free(g->tombs);
+	g->tombs = NULL;
+	g->tomb_count = 0;
+	g->tomb_cap = 0;
+	g->ckpt_now = false;
+}
+
+#ifdef RR_TEST_HOOKS
+void rr_server_test_drop_halt(rr_server_t *srv, uint32_t step)
+{
+	atomic_store(&srv->test_drop_halt, step);
+}
+#endif
 
 static rr_status_t group_impact(const rr_server_group_t *g, uint32_t topic_id,
                                 rr_server_drop_impact_t *out)

@@ -83,6 +83,7 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 	g->flusher = NULL;
 	rr_server_checkpoint_abandon(g);
 	rr_apply_writers_stop(g->replay.apply);
+	rr_srvtomb_clear(g);
 	rr_replay_result_free(&g->replay);
 	rr_server_close_segments(g);
 	rr_txlog_close(g->log);

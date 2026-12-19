@@ -120,6 +120,14 @@ typedef struct apply_detach {
 	uint64_t floors[]; /* part_count values, 0 deletes nothing */
 } apply_detach_t;
 
+/* A drop whose files wait until each writer of the topic passed the entry. */
+typedef struct apply_drop {
+	uint64_t index; /* the entry */
+	uint32_t topic_id;
+	uint32_t acks_left;
+	rr_topic_def_t def;
+} apply_drop_t;
+
 typedef struct apply_prepared {
 	uint64_t index;
 	uint64_t producer_id;
@@ -203,6 +211,9 @@ struct rr_apply {
 	apply_detach_t **detaches; /* oldest first */
 	size_t detach_count;
 	size_t detach_cap;
+	apply_drop_t *drops; /* oldest first */
+	size_t drop_count;
+	size_t drop_cap;
 #ifdef RR_TEST_HOOKS
 	rr_status_t (*test_fail)(void *ctx); /* rr_apply_writers_config_t.test_fail, also inline */
 	void *test_ctx;

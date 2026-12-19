@@ -174,6 +174,13 @@ rr_status_t rr_apply_writer_table_def(rr_apply_t *a, const apply_topic_t *t);
 rr_status_t rr_apply_writer_table_remove(rr_apply_t *a, uint32_t topic_id);
 
 /*
+ * Queue the removal of t, still in the apply's table and dropped by the entry at index, from its
+ * writers' tables; drop_files runs once each of them passed it. Apply thread only. A failure breaks
+ * the apply.
+ */
+rr_status_t rr_apply_writer_drop(rr_apply_t *a, const apply_topic_t *t, uint64_t index);
+
+/*
  * Delete the files below the floors of d once every writer of a partition with a floor passed the
  * entry at index; at once with no writers. Apply thread only.
  */

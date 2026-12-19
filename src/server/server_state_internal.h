@@ -117,6 +117,18 @@ typedef struct rr_srvread_peer {
 } rr_srvread_peer_t;
 
 /* The state of one consensus group. The Raft thread owns the replay result. */
+#define RR_SRVTOMB_PREFIX ".dropped-"
+
+/* A dropped topic whose files are not deleted yet, 280 bytes. Raft thread. */
+typedef struct rr_srvtomb {
+	uint64_t index; /* the drop entry */
+	uint32_t topic_id;
+	uint32_t partitions;
+	uint32_t ext_mask; /* rr_apply_ext_mask of the topic, for after_drop */
+	bool moved;        /* its folder is the tombstone folder */
+	char name[RR_TOPIC_NAME_MAX];
+} rr_srvtomb_t;
+
 typedef struct rr_server_group {
 	struct rr_server *srv;        /* the server that owns this group */
 	struct rr_server_group *next; /* the next data group of srv->groups */
@@ -131,6 +143,11 @@ typedef struct rr_server_group {
 	uint64_t ckpt_term;     /* the term of that entry when the snapshot follows it, else 0 */
 	uint64_t ckpt_start_us; /* for the after_checkpoint hook, 0 when no hook runs */
 	bool ckpt_pending;
+	bool ckpt_now;       /* a tombstone waits: begin a checkpoint at the next tick. Raft thread */
+	bool deleting;       /* the group is deleted: a dropped topic's files go at once. Raft thread */
+	rr_srvtomb_t *tombs; /* drops whose files are not deleted yet, oldest first. Raft thread */
+	size_t tomb_count;
+	size_t tomb_cap;
 	rr_txlog_t *log;
 	rr_replay_result_t replay; /* the apply step and the saved state */
 	rr_flusher_t *flusher;
@@ -298,6 +315,7 @@ struct rr_server {
 	_Atomic uint32_t test_writer_fail;       /* runs that fail with test_writer_st before a write */
 	_Atomic int test_writer_st;
 	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */
+	_Atomic uint32_t test_drop_halt;        /* the drop step that stops, 0 for none */
 	rr_server_test_topic_gap_fn test_topic_gap; /* the ticking thread only */
 	void *test_topic_gap_ctx;
 	_Atomic uint32_t test_probe_req; /* group id + 1 that a test thread asks about, 0 for none */
@@ -986,8 +1004,34 @@ rr_status_t rr_server_cluster_blob_remove(void *ctx, uint32_t topic_id, const ch
 rr_status_t rr_server_ext_blob_read(void *ctx, uint32_t topic_id, bool encrypted,
                                     const char *ext_name, uint8_t **blob, size_t *len);
 
-rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def,
-                                 rr_segment_t *const *segments);
+/*
+ * The drop ops of a data group (rr_apply_topic_ops_t). drop forgets the topic and records its
+ * tombstone. drop_files closes its segments and renames topics/<name> to the tombstone folder,
+ * deleted once a checkpoint at or above index is saved (rr_srvtomb_saved). Raft thread.
+ */
+rr_status_t rr_server_drop_topic(void *ctx, const rr_topic_def_t *def, uint64_t index);
+rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t index);
+
+/* The tombstone folder of a topic: <topics_dir>/RR_SRVTOMB_PREFIX<topic_id>. */
+rr_status_t rr_srvtomb_path(const rr_server_group_t *g, uint32_t topic_id, char *out, size_t cap);
+
+/* Delete the tombstones moved by drops at or below saved_index, after that checkpoint is saved. */
+void rr_srvtomb_saved(rr_server_group_t *g, uint64_t saved_index);
+
+/*
+ * Before a topic named name opens: finish a drop of that name whose tombstone is still there, by a
+ * drain and a synchronous checkpoint. RR_ERR_EXISTS when the tombstone still stays after that.
+ */
+rr_status_t rr_srvtomb_settle(rr_server_group_t *g, const char *name);
+
+/*
+ * Before def opens from a checkpoint below its drop: rename its tombstone back to its folder.
+ * RR_ERR_EXISTS, with an ERROR, when both are there.
+ */
+rr_status_t rr_srvtomb_restore(rr_server_group_t *g, const rr_topic_def_t *def);
+
+/* Forget the tombstone entries: the sweep at the next open owns their folders. */
+void rr_srvtomb_clear(rr_server_group_t *g);
 
 /* True on the data leader while a TOPIC_DETACH of this topic is proposed and not yet applied. */
 bool rr_server_topic_dropping(const rr_server_group_t *g, uint32_t topic_id);

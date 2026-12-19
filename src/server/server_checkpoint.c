@@ -82,6 +82,7 @@ static rr_status_t checkpoint_finish(rr_server_group_t *g, rr_status_t st, bool 
 	if (st == RR_OK) {
 		g->cur_dirty = false;
 		rr_srvheld_note(g);
+		rr_srvtomb_saved(g, g->replay.meta.applied_index);
 	}
 
 	if (st == RR_OK && g->ckpt_term != 0) {
@@ -324,6 +325,14 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 		return false;
 	}
 
+#ifdef RR_TEST_HOOKS
+	uint32_t halt = atomic_load(&srv->test_drop_halt);
+
+	if (!cluster && (halt == 1 || halt == 2) && g->tomb_count > 0) {
+		return false;
+	}
+#endif
+
 	if (!dirty) {
 		submit_compaction(g);
 		return false;
@@ -425,6 +434,14 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 
 		if (done && st == RR_OK) {
 			submit_compaction(g);
+		}
+	}
+
+	/* A dropped topic's folder is aside: the checkpoint past the drop lets it be deleted. */
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		if (g->ckpt_now && !g->ckpt_pending) {
+			g->ckpt_now = false;
+			visit(srv, g);
 		}
 	}
 

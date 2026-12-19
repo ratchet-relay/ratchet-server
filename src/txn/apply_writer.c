@@ -52,12 +52,38 @@ static void free_own(const apply_wrun_t *r)
 	}
 }
 
+/* A run of a topic dropped after it was queued: the roll still swaps handles, nothing is visible.
+ */
+static rr_status_t take_gone(rr_apply_t *a, const apply_wreport_t *rep)
+{
+	rr_status_t st = rep->status;
+
+	if (rep->sealed != NULL) {
+		rr_status_t rs = a->topic_ops.rolled != NULL
+		                     ? a->topic_ops.rolled(a->topic_ops.ctx, rep->sealed, rep->fresh)
+		                     : RR_OK;
+
+		st = st == RR_OK ? rs : st;
+		rr_segment_close(rep->sealed);
+	}
+
+	rr_free(rep->copy);
+
+	if (st != RR_OK) {
+		a->broken = true;
+	}
+
+	return st;
+}
+
 /* The apply thread's part of a written run: the roll, the sealed file, then visible. */
 static rr_status_t take_report(rr_apply_t *a, const apply_wreport_t *rep)
 {
 	size_t ti = rr_apply_find_topic(a, rep->topic_id);
 
-	RR_ASSERT(ti != SIZE_MAX);
+	if (ti == SIZE_MAX) {
+		return take_gone(a, rep);
+	}
 
 	apply_topic_t *t = &a->topics[ti];
 	apply_part_t *part = &t->parts[rep->part];
@@ -173,6 +199,36 @@ static void take_detach(rr_apply_t *a, uint64_t index)
 	}
 }
 
+/* A writer passed the drop of topic_id: the last one hands the files to drop_files. */
+static void take_drop(rr_apply_t *a, uint32_t topic_id)
+{
+	for (size_t i = 0; i < a->drop_count; i++) {
+		if (a->drops[i].topic_id != topic_id) {
+			continue;
+		}
+
+		if (--a->drops[i].acks_left > 0) {
+			return;
+		}
+
+		apply_drop_t d = a->drops[i];
+
+		memmove(&a->drops[i], &a->drops[i + 1], (a->drop_count - i - 1) * sizeof(*a->drops));
+		a->drop_count--;
+
+		rr_status_t st = a->topic_ops.drop_files != NULL
+		                     ? a->topic_ops.drop_files(a->topic_ops.ctx, &d.def, d.index)
+		                     : RR_OK;
+
+		if (st != RR_OK) {
+			RR_LOG_WARN("cannot take away the files of a dropped topic, status %d (topic_id = %u)",
+			            (int) st, (unsigned) topic_id);
+		}
+
+		return;
+	}
+}
+
 /* Take every report that w has published. The first failure is returned. */
 static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 {
@@ -194,6 +250,10 @@ static rr_status_t take_reports(rr_apply_t *a, apply_writer_t *w)
 		} else if (r->kind != APPLY_WRUN_WRITEBACK) {
 			st = w->reports[i].status;
 			free_own(r);
+
+			if (r->kind == APPLY_WRUN_TABLE_REMOVE) {
+				take_drop(a, r->topic_id);
+			}
 		}
 
 		if (st != RR_OK && first == RR_OK) {
@@ -1041,6 +1101,57 @@ rr_status_t rr_apply_writer_table_remove(rr_apply_t *a, uint32_t topic_id)
 	return st;
 }
 
+/* The detaches of a dropped topic: their acks find nothing, and the leader may cut again. */
+static void discard_detaches(rr_apply_t *a, uint32_t topic_id)
+{
+	size_t keep = 0;
+
+	for (size_t i = 0; i < a->detach_count; i++) {
+		if (a->detaches[i]->topic_id == topic_id) {
+			rr_free(a->detaches[i]);
+		} else {
+			a->detaches[keep++] = a->detaches[i];
+		}
+	}
+
+	a->detach_count = keep;
+}
+
+rr_status_t rr_apply_writer_drop(rr_apply_t *a, const apply_topic_t *t, uint64_t index)
+{
+	if (a->writer_count == 0) {
+		return RR_OK;
+	}
+
+	discard_detaches(a, t->id);
+
+	if (a->drop_count == a->drop_cap) {
+		size_t cap = a->drop_cap == 0 ? 2u : a->drop_cap * 2;
+		apply_drop_t *grown = rr_realloc(RR_MEM_TXN, a->drops, cap * sizeof(*grown));
+
+		if (grown == NULL) {
+			a->broken = true;
+			return RR_ERR_NOMEM;
+		}
+
+		a->drops = grown;
+		a->drop_cap = cap;
+	}
+
+	apply_drop_t *d = &a->drops[a->drop_count++];
+
+	d->index = index;
+	d->topic_id = t->id;
+	d->acks_left = 0;
+	def_of(t, &d->def);
+
+	for (uint32_t wi = 0; wi < a->writer_count; wi++) {
+		d->acks_left += mine_of(a, t, wi) > 0 ? 1u : 0u;
+	}
+
+	return rr_apply_writer_table_remove(a, t->id);
+}
+
 rr_status_t rr_apply_writer_detach(rr_apply_t *a, const rr_detach_t *d, uint64_t index)
 {
 	apply_detach_t *dt = rr_alloc(RR_MEM_TXN, sizeof(*dt) + d->part_count * sizeof(dt->floors[0]));
@@ -1364,6 +1475,12 @@ void rr_apply_writers_stop(rr_apply_t *a)
 	a->detaches = NULL;
 	a->detach_count = 0;
 	a->detach_cap = 0;
+
+	/* A drop that a stalled writer held keeps its folder: the dead-topic sweep deletes it. */
+	rr_free(a->drops);
+	a->drops = NULL;
+	a->drop_count = 0;
+	a->drop_cap = 0;
 }
 
 uint64_t rr_apply_written_index(const rr_apply_t *a)

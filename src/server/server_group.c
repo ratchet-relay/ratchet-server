@@ -170,6 +170,7 @@ static void discard(rr_server_group_t *g)
 
 	/* Queued runs read their payload in the consensus window. */
 	rr_apply_writers_stop(g->replay.apply);
+	rr_srvtomb_clear(g);
 	rr_consensus_destroy(g->consensus);
 	rr_srvidx_drop_group(g);
 	rr_replay_result_free(&g->replay);
@@ -487,6 +488,7 @@ void rr_server_group_free_all(struct rr_server *srv)
 	while (g != NULL) {
 		rr_server_group_t *next = g->next;
 
+		rr_srvtomb_clear(g);
 		rr_free(g);
 		g = next;
 	}

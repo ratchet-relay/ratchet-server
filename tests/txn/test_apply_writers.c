@@ -1262,8 +1262,8 @@ static int test_stop_stalled(void)
 }
 
 /*
- * A drop that finds a stalled writer changes nothing and gives the status: the entry is applied
- * again after a restart.
+ * A drop that finds a stalled writer is applied: the writer holds the topic's table until it passes
+ * the entry, and the destroy forgets the drop with nothing left behind.
  */
 static int test_drop_after_stall(void)
 {
@@ -1274,8 +1274,11 @@ static int test_drop_after_stall(void)
 		rr_drop_t drop = {.topic_id = TOPIC};
 		uint8_t pay[RR_DROP_PAYLOAD_MAX_BYTES];
 		size_t len = 0;
+		rr_mem_stats_t before;
+		rr_mem_stats_t after;
 
 		CHECK(setup(0, 0) == 0);
+		rr_mem_get_stats(RR_MEM_TXN, &before);
 		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
 		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
 		atomic_store(&fail_runs, 1000000u);
@@ -1285,10 +1288,15 @@ static int test_drop_after_stall(void)
 		snprintf(drop.name, sizeof(drop.name), "%s", d.name);
 		CHECK(rr_drop_encode(&drop, pay, &len) == RR_OK);
 		e = entry_of(3, RR_TXLOG_TOPIC_DROP, pay, len);
-		CHECK(rr_apply_entry(w, &e) == RR_ERR_NOSPACE);
-		CHECK(rr_apply_topic_count(w) == 1);
-		atomic_store(&fail_runs, 0u);
+		CHECK(rr_apply_entry(w, &e) == RR_OK);
+		CHECK(rr_apply_topic_count(w) == 0);
+		CHECK(rr_apply_writers_drain(w) == RR_ERR_NOSPACE);
 		rr_apply_destroy(w);
+		atomic_store(&fail_runs, 0u);
+		free_kept();
+		close_side(&app);
+		rr_mem_get_stats(RR_MEM_TXN, &after);
+		CHECK(after.used_bytes == before.used_bytes);
 		clean();
 	}
 

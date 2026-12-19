@@ -256,3 +256,22 @@ that a repeat is refused as a conflict. `BUSY` and `STOPPING` are always safe to
 
 Fix planned: yes. An idempotency key on each request (issue 75) lets a client send the same
 request again and get the answer of the first one.
+
+
+## A snapshot sent just after a topic drop fails until the next checkpoint
+
+What happens: a node sends a lagging peer the snapshot of its last checkpoint. When that
+checkpoint is older than a topic drop that this node has applied, the snapshot names the dropped
+topic, whose folder this node has already moved aside under `.dropped-<topic id>`. Reading the
+topic's files by name fails, the transfer fails, and the peer asks again. The checkpoint that
+follows the drop (begun as soon as the drop's writers are done) moves the snapshot past the drop,
+and the next try works.
+
+Who is affected: a peer that needs a snapshot in the short window after a topic drop, usually one
+checkpoint long.
+
+What to do: nothing; the peer retries. A drop on a node whose disk is full keeps its tombstone
+folder until a checkpoint can be saved, the same as the files of the dropped topic stayed before.
+
+Fix planned: no. A snapshot could read a dropped topic's files from its tombstone folder, at the
+cost of a source path per file; the window is too short to pay for it today.

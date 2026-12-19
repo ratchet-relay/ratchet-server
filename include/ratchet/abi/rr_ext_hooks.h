@@ -247,7 +247,11 @@ typedef struct rr_ext_detach_event {
 	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_detach_event_t;
 
-/* A topic was dropped: its writers are closed and its files are deleted. Runs on every node. */
+/*
+ * A topic was dropped and its files are deleted. Runs on every node, after the first checkpoint
+ * past the drop, so later entries may be applied first. A crash between that checkpoint and the
+ * delete leaves the rest to the next start, which deletes it without this event.
+ */
 typedef struct rr_ext_drop_event {
 	uint32_t size;
 	uint32_t topic_id;

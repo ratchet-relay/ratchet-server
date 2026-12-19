@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ratchet/core/log.h"
@@ -210,12 +211,44 @@ static void remove_if_empty(rr_server_group_t *g, const char *topic, const char 
 	}
 }
 
+/* The folder of a drop: kept while its drop waits for a checkpoint, else a dead topic's folder. */
+static rr_status_t visit_tomb(sweep_all_t *a, const char *name)
+{
+	const char *digits = name + strlen(RR_SRVTOMB_PREFIX);
+	char path[SWEEP_PATH_MAX];
+	char *end = NULL;
+	uint32_t n = 0;
+	unsigned long id = strtoul(digits, &end, 10);
+
+	if (*digits < '0' || *digits > '9' || *end != '\0' || id == 0 || id > UINT32_MAX ||
+	    rr_srvtomb_path(a->g, (uint32_t) id, path, sizeof(path)) != RR_OK) {
+		return RR_OK;
+	}
+
+	for (size_t i = 0; i < a->g->tomb_count; i++) {
+		if (a->g->tombs[i].topic_id == (uint32_t) id) {
+			return RR_OK;
+		}
+	}
+
+	rr_status_t st = rr_server_sweep_folder(a->g, path, 0, &n);
+
+	RR_UNUSED(st);
+	a->removed += n;
+	remove_if_empty(a->g, name, path);
+	return RR_OK;
+}
+
 static rr_status_t visit_folder(const char *name, void *ctx)
 {
 	sweep_all_t *a = ctx;
 	char path[SWEEP_PATH_MAX];
 	uint32_t n = 0;
 	int len;
+
+	if (strncmp(name, RR_SRVTOMB_PREFIX, strlen(RR_SRVTOMB_PREFIX)) == 0) {
+		return visit_tomb(a, name);
+	}
 
 	if (!rr_topic_name_valid(name)) {
 		return RR_OK;

@@ -7,10 +7,10 @@
 #include "ratchet/format/drop_payload.h"
 #include "txn_writer_internal.h"
 
-/* The caller drains the writers first. A failure breaks the apply. */
+/* The writers keep the topic's segments until they pass index. A failure breaks the apply. */
 static rr_status_t remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 {
-	rr_status_t st = rr_apply_writer_table_remove(a, a->topics[ti].id);
+	rr_status_t st = rr_apply_writer_drop(a, &a->topics[ti], index);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot take a dropped topic from its writers, status %d, apply stopped "
@@ -28,17 +28,20 @@ static rr_status_t remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t
 	a->topic_count--;
 	a->topics_epoch++;
 
-	if (a->topic_ops.drop != NULL && gone.part_count <= RR_TOPIC_PARTITIONS_MAX) {
-		rr_segment_t *segs[RR_TOPIC_PARTITIONS_MAX];
-
-		for (uint32_t p = 0; p < gone.part_count; p++) {
-			segs[p] = gone.parts[p].seg;
-		}
-
-		st = a->topic_ops.drop(a->topic_ops.ctx, &gone.def, segs);
+	if (a->topic_ops.drop != NULL) {
+		st = a->topic_ops.drop(a->topic_ops.ctx, &gone.def, index);
 
 		if (st != RR_OK) {
-			RR_LOG_WARN("cannot delete the files of a dropped topic, status %d (topic_id = %u)",
+			RR_LOG_WARN("cannot forget a dropped topic, status %d (topic_id = %u)", (int) st,
+			            (unsigned) gone.id);
+		}
+	}
+
+	if (a->writer_count == 0 && a->topic_ops.drop_files != NULL) {
+		st = a->topic_ops.drop_files(a->topic_ops.ctx, &gone.def, index);
+
+		if (st != RR_OK) {
+			RR_LOG_WARN("cannot take away the files of a dropped topic, status %d (topic_id = %u)",
 			            (int) st, (unsigned) gone.id);
 		}
 	}
@@ -65,13 +68,13 @@ void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 		return;
 	}
 
+	if (remove_topic(a, ti, a->applied_index, 0) != RR_OK) {
+		RR_LOG_WARN("a removed group keeps a topic (topic_id = %u)", (unsigned) topic_id);
+	}
+
 	/* The group is deleted with its files, so a failed run does not stop it. */
 	if (rr_apply_writers_drain(a) != RR_OK) {
 		RR_LOG_WARN("a topic is removed after a failed run (topic_id = %u)", (unsigned) topic_id);
-	}
-
-	if (remove_topic(a, ti, a->applied_index, 0) != RR_OK) {
-		RR_LOG_WARN("a removed group keeps a topic (topic_id = %u)", (unsigned) topic_id);
 	}
 }
 
@@ -93,20 +96,8 @@ rr_status_t rr_apply_drop_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		return RR_OK;
 	}
 
-	/* Nothing changes before the writers are drained: the entry is applied again after a restart.
-	 */
-	rr_status_t st = rr_apply_writers_drain(a);
-
-	if (st != RR_OK) {
-		RR_LOG_ERROR("a topic drop at log index %llu cannot go on after a failed run, status %d, "
-		             "apply stopped (topic_id = %u)",
-		             (unsigned long long) e->index, (int) st, (unsigned) d.topic_id);
-		return st;
-	}
-
 	size_t aborted = 0;
-
-	st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
+	rr_status_t st = rr_apply_prepared_abort_topic(a, d.topic_id, a->last_commit_ts_us, &aborted);
 
 	if (st != RR_OK) {
 		return st;
