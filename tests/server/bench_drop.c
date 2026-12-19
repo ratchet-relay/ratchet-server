@@ -48,6 +48,8 @@
 #define TICKS_MAX (1u << 20)
 #define LATENCY_MAX (1u << 21)
 #define POLL_MS 2u
+#define SETTLE_STEP_MS 500u
+#define SETTLE_MAX_MS 120000u
 
 enum { PHASE_IDLE = 0, PHASE_ON = 1 };
 
@@ -635,7 +637,41 @@ static uint32_t base_window(uint32_t *w)
 
 static void print_head(const char *op, uint64_t size, uint32_t round, const char *what)
 {
-	printf("%s size_mb=%llu round=%u %s", op, (unsigned long long) (size >> 20), round, what);
+	uint64_t us = 0;
+	struct tm tm;
+	char ts[32] = "unknown";
+
+	rr_clock_realtime_us(&us);
+
+	time_t sec = (time_t) (us / 1000000u);
+
+	if (gmtime_r(&sec, &tm) != NULL) {
+		strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", &tm);
+	}
+
+	printf("%sZ %s size_mb=%llu round=%u %s", ts, op, (unsigned long long) (size >> 20), round,
+	       what);
+}
+
+/*
+ * Wait until a whole step of ticks has none of 1 ms or more, so the base window does not hold the
+ * writeback and checkpoints that the fill left. Returns the wait; *quiet is false at the limit.
+ */
+static uint64_t settle(bool *quiet)
+{
+	uint64_t start = now_ms();
+
+	*quiet = false;
+
+	while (!*quiet && now_ms() - start < SETTLE_MAX_MS) {
+		reset_ticks();
+		set_phase(PHASE_ON);
+		sleep_us(SETTLE_STEP_MS * 1000u);
+		set_phase(PHASE_IDLE);
+		*quiet = tick_ge_1ms == 0;
+	}
+
+	return now_ms() - start;
 }
 
 static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_next)
@@ -659,8 +695,8 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 
 	uint64_t files_before = segments(tdir);
 
-	sleep_us(3000000u);
-
+	bool quiet = false;
+	uint64_t settled_ms = settle(&quiet);
 	held_t base = {0};
 	uint32_t w = 0;
 
@@ -670,8 +706,9 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 	print_ticks();
 	print_latency(&loads[0], w);
 	print_latency(&loads[1], w);
-	printf(" files=%llu mem_mb=%llu\n", (unsigned long long) base.files_max,
-	       (unsigned long long) (base.mem_max >> 20));
+	printf(" files=%llu mem_mb=%llu settled_ms=%llu quiet=%d\n",
+	       (unsigned long long) base.files_max, (unsigned long long) (base.mem_max >> 20),
+	       (unsigned long long) settled_ms, (int) quiet);
 
 	held_t held = {0};
 	const rrc_topic_drop_info_t *info = NULL;
@@ -746,8 +783,8 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 
 	uint64_t files_before = segments(tdir);
 
-	sleep_us(3000000u);
-
+	bool quiet = false;
+	uint64_t settled_ms = settle(&quiet);
 	held_t base = {0};
 	uint32_t w = 0;
 
@@ -757,8 +794,9 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 	print_ticks();
 	print_latency(&loads[0], w);
 	print_latency(&loads[1], w);
-	printf(" files=%llu mem_mb=%llu\n", (unsigned long long) base.files_max,
-	       (unsigned long long) (base.mem_max >> 20));
+	printf(" files=%llu mem_mb=%llu settled_ms=%llu quiet=%d\n",
+	       (unsigned long long) base.files_max, (unsigned long long) (base.mem_max >> 20),
+	       (unsigned long long) settled_ms, (int) quiet);
 
 	rrc_topic_change_t *change = NULL;
 	const rrc_topic_alter_info_t *info = NULL;
