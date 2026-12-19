@@ -3,7 +3,7 @@ name: Nightly tests
 # Every night on main, and by hand on any branch: the tests labeled "slow" or "quarantine" run
 # repeat times on every Linux build, serial and in parallel, with a failure count per test in the
 # summary. It never gates a merge. Parallel runs use the ctest -j of ci.yml (ci_jobs, suite.yml).
-# macOS runs the same tests in macos.yml.
+# macOS gets only the short check of macos.yml.
 on:
   schedule:
     - cron: "0 6 * * *"
@@ -29,6 +29,5 @@ jobs:
     with:
       mode: flake-hunt
       ref: ${{ github.sha }}
-      platforms: linux
       # A manual start passes the input as text, and the called workflow takes a number.
       repeat: ${{ fromJSON(inputs.repeat || '10') }}

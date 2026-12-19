@@ -1,9 +1,9 @@
 name: Suite
 
-# The builds of ci.yml plus macos, called by flake-hunt.yml, real-clock.yml, macos.yml and
-# release.yml. The builds are listed in .github/suite-builds.json; keep them and the setup steps in
-# step with ci.yml. ci.yml keeps its own jobs so that the required check names stay. macOS is for
-# local development: it runs here, never in the checks that gate a merge.
+# The Linux builds of ci.yml, called by flake-hunt.yml, real-clock.yml and release.yml. The builds
+# are listed in .github/suite-builds.json; keep them and the setup steps in step with ci.yml. ci.yml
+# keeps its own jobs so that the required check names stay. macOS is for local development: it gets
+# only the short check of macos.yml, never this suite.
 #   flake-hunt: the tests labeled "slow" or "quarantine", repeat times, serial or in parallel,
 #               and in the serial job one run of each large test binary with every case in one
 #               process. A failure turns the run red and never blocks a merge.
@@ -11,10 +11,7 @@ name: Suite
 #               serial or in parallel, with RR_TEST_REAL_CLOCK=1 so they run on the real clock.
 #               A failure turns the run red and never blocks a merge.
 #   release:    the full suite without "quarantine", serial, and the same one-process runs.
-# platforms picks the builds: linux, macos or all. The nightly runs keep macOS in its own run
-# (macos.yml): GitHub cancels a job that no runner takes and then marks the whole run failed, and
-# hosted macOS runners are often short. The summary job gives the verdict: it fails on a test job
-# of its call that did not pass, and names a macOS job that never had a runner.
+# The summary job gives the verdict: it fails on a test job of its call that did not pass.
 on:
   workflow_call:
     inputs:
@@ -27,9 +24,6 @@ on:
       repeat:
         type: number
         default: 10
-      platforms:
-        type: string
-        default: all
 
 permissions:
   contents: read
@@ -48,22 +42,13 @@ jobs:
           sparse-checkout: .github/suite-builds.json
           sparse-checkout-cone-mode: false
 
-      - name: Pick the builds of the platforms
+      - name: Pick the runs of each build
         id: pick
         env:
-          PLATFORMS: ${{ inputs.platforms }}
           RUNS: ${{ inputs.mode != 'release' && '["serial", "parallel"]' || '["serial"]' }}
         run: |
-          case "$PLATFORMS" in
-            linux | macos | all) ;;
-            *)
-              echo "::error::platforms must be linux, macos or all, not '$PLATFORMS'"
-              exit 1
-              ;;
-          esac
-          include=$(jq -c --arg p "$PLATFORMS" --argjson runs "$RUNS" \
-            '[.[] | select($p == "all" or (($p == "macos") == (.os | startswith("macos"))))
-              | . as $b | $runs[] | $b + {run: .}]' .github/suite-builds.json)
+          include=$(jq -c --argjson runs "$RUNS" \
+            '[.[] | . as $b | $runs[] | $b + {run: .}]' .github/suite-builds.json)
           echo "include=$include" >> "$GITHUB_OUTPUT"
 
   test:
@@ -81,19 +66,12 @@ jobs:
         if: matrix.name == 'linux-gcc-tsan'
         run: echo 28 > /proc/sys/vm/mmap_rnd_bits
 
-      - name: Install packages (Linux)
-        if: runner.os == 'Linux'
+      - name: Install packages
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential clang cmake ninja-build libssl-dev openssl ca-certificates git perl \
             pkgconf
-
-      - name: Install packages (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install ninja openssl@3 pkgconf
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
 
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -112,8 +90,7 @@ jobs:
       - name: Build
         run: cmake --build build -- -k 0
 
-      - name: Make a test user (Linux)
-        if: runner.os == 'Linux'
+      - name: Make a test user
         run: |
           useradd --create-home rrtest
           chown -R rrtest "$GITHUB_WORKSPACE"
@@ -232,13 +209,11 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A job with no steps never had a runner: GitHub cancels a job it cannot place. A run that
-      # calls this workflow twice names each test job "<caller> / <build> <run>".
+      # A run that calls this workflow twice names each test job "<caller> / <build> <run>".
       - name: Fail on a test job that did not pass
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          MODE: ${{ inputs.mode }}
         run: |
           gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
@@ -259,15 +234,8 @@ jobs:
           fi
           bad=0
           echo "## Test jobs that did not pass" >> "$GITHUB_STEP_SUMMARY"
-          while IFS="$(printf '\t')" read -r name conclusion steps _ _; do
+          while IFS="$(printf '\t')" read -r name conclusion _ _ _; do
             if [ "$conclusion" = success ]; then
-              continue
-            fi
-            if [ "$MODE" != release ] && [ "${name#*macos }" != "$name" ] \
-              && [ "$conclusion" = cancelled ] && [ "$steps" = 0 ]; then
-              echo "::warning::$name did not run: no macOS runner was free"
-              echo "- $name: did not run, no macOS runner was free (no test failed)" \
-                >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             echo "::error::$name: $conclusion"
