@@ -246,6 +246,7 @@ static int make_config(const rrt_ca_t *ca)
 /* One tick, kept in the window while the phase is on. */
 static int tick(void)
 {
+	bool on_before = atomic_load_explicit(&phase, memory_order_relaxed) == PHASE_ON;
 	uint64_t start = now_us();
 	rr_status_t st = rr_server_tick(srv);
 	uint64_t took = now_us() - start;
@@ -257,7 +258,8 @@ static int tick(void)
 
 	uint64_t req = atomic_load_explicit(&phase_req, memory_order_acquire);
 
-	if (atomic_load_explicit(&phase, memory_order_relaxed) == PHASE_ON) {
+	/* A tick that the window close waited on belongs to the window. */
+	if (on_before || atomic_load_explicit(&phase, memory_order_relaxed) == PHASE_ON) {
 		tick_count++;
 		tick_ge_1ms += took >= 1000u;
 		tick_ge_10ms += took >= 10000u;
@@ -634,15 +636,47 @@ static int busy_begin(rrc_conn_t *c, const char *op, uint64_t size, uint32_t rou
 	return 0;
 }
 
+/*
+ * Drop name on c, or on a connection of its own when c is NULL: the server cuts one silent for
+ * 3 x client_keepalive_ms, and a stall can keep the bench's connection silent that long. A failure
+ * prints both statuses.
+ */
+static int drop_topic(rrc_conn_t *c, const char *name)
+{
+	rrc_conn_t *own = NULL;
+	const rrc_topic_drop_info_t *info = NULL;
+
+	if (c == NULL) {
+		CHECK(open_conn(&own) == 0);
+		c = own;
+	}
+
+	uint64_t start = now_ms();
+	rrc_status_t st = rrc_topic_drop(c, name, 0, &info);
+	int code = rrc_last_server_error(c);
+
+	if (own != NULL) {
+		rrc_close(own);
+	}
+
+	if (st != RRC_OK) {
+		fprintf(stderr, "drop %s failed after %llu ms: %s, server error %d (%s)\n", name,
+		        (unsigned long long) (now_ms() - start), rrc_strerror(st), code,
+		        rrc_server_strerror(code));
+		return 1;
+	}
+
+	return 0;
+}
+
 /* Stop the busy publisher, wait for its answers, and drop its topic. */
-static int busy_end(rrc_conn_t *c)
+static int busy_end(void)
 {
 	if (!opt.busy) {
 		return 0;
 	}
 
 	uint64_t end = now_ms() + WAIT_MS;
-	const rrc_topic_drop_info_t *info = NULL;
 
 	atomic_store_explicit(&busy_on, false, memory_order_relaxed);
 
@@ -652,7 +686,7 @@ static int busy_end(rrc_conn_t *c)
 	}
 
 	CHECK(atomic_load(&busy_failed) == 0);
-	CHECK(rrc_topic_drop(c, busy_topic, 0, &info) == RRC_OK);
+	CHECK(drop_topic(NULL, busy_topic) == 0);
 	return 0;
 }
 
@@ -902,7 +936,6 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 	       (unsigned long long) settled_ms, (int) quiet);
 
 	held_t held = {0};
-	const rrc_topic_drop_info_t *info = NULL;
 
 	w = ++window_next;
 	reset_ticks();
@@ -914,7 +947,7 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 	busy_mark_t o0 = busy_mark();
 	uint64_t start = now_us();
 
-	CHECK(rrc_topic_drop(c, name, 0, &info) == RRC_OK);
+	CHECK(drop_topic(c, name) == 0);
 
 	uint64_t returned = now_us() - start;
 	uint64_t end = now_ms() + GONE_WAIT_MS;
@@ -935,7 +968,7 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 
 	set_phase(PHASE_IDLE);
 	atomic_store(&window, 0);
-	CHECK(busy_end(c) == 0);
+	CHECK(busy_end() == 0);
 	print_head("drop", size, round, "window=op");
 	print_ticks();
 	print_latency(&loads[0], w);
@@ -1050,7 +1083,7 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 
 	set_phase(PHASE_IDLE);
 	atomic_store(&window, 0);
-	CHECK(busy_end(c) == 0);
+	CHECK(busy_end() == 0);
 	print_head("detach", size, round, "window=op");
 	print_ticks();
 	print_latency(&loads[0], w);
@@ -1061,9 +1094,7 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 	       (unsigned long long) files_before, (double) first / 1000.0, (double) cut / 1000.0);
 	fflush(stdout);
 
-	const rrc_topic_drop_info_t *dropped = NULL;
-
-	CHECK(rrc_topic_drop(c, name, 0, &dropped) == RRC_OK);
+	CHECK(drop_topic(NULL, name) == 0);
 	return 0;
 }
 
