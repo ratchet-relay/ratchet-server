@@ -12,6 +12,11 @@ add_dependencies(test_client ext_test_commands ext_test_validate)
 add_test(NAME client COMMAND test_client)
 set_tests_properties(client PROPERTIES TIMEOUT 120)
 
+# glibc sizes a default thread stack by RLIMIT_STACK: 128 KB here is musl's default.
+add_test(NAME client_small_stack COMMAND sh -c "ulimit -s 128 && exec \"$0\"" $<TARGET_FILE:test_client>)
+set_tests_properties(client_small_stack PROPERTIES TIMEOUT 120 RESOURCE_LOCK test_client)
+set_tests_properties(client PROPERTIES RESOURCE_LOCK test_client)
+
 add_executable(test_consumer test_consumer.c fakeserver.c)
 target_link_libraries(test_consumer PRIVATE rr_testcluster rr_client OpenSSL::SSL OpenSSL::Crypto)
 rr_add_case_tests(consumer test_consumer ${CMAKE_CURRENT_SOURCE_DIR}/test_consumer.c)

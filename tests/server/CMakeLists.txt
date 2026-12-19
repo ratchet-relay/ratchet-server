@@ -6,6 +6,9 @@ target_compile_definitions(test_server PRIVATE EXT_LEADER="$<TARGET_FILE:ext_tes
 	EXT_SETTINGS="$<TARGET_FILE:ext_test_settings>")
 add_dependencies(test_server ext_test_leader ext_test_settings)
 add_test(NAME server COMMAND test_server)
+# The server runs on this main thread here, as in rrd: 128 KB is musl's default thread stack.
+add_test(NAME server_small_stack COMMAND sh -c "ulimit -s 128 && exec \"$0\"" $<TARGET_FILE:test_server>)
+set_tests_properties(server server_small_stack PROPERTIES RESOURCE_LOCK test_server)
 
 # These three test files call the test-only switches of the server in most of their cases.
 if(RR_TEST_HOOKS)

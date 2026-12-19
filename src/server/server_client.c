@@ -661,51 +661,61 @@ static bool acl_change_scoped(struct rr_server *srv, client_req_t *req,
 /* Raft thread. An ACL batch, full or scoped. Waits in cl_pending like a create. */
 static void handle_acl_change(struct rr_server *srv, client_req_t *req)
 {
-	rr_net_acl_change_t m;
-
 	if (change_busy(srv, req)) {
 		return;
 	}
 
-	if (rr_net_acl_change_decode(req->body, req->len, &m) != RR_OK) {
+	rr_net_acl_change_t *m = RR_NEW(RR_MEM_TXN, rr_net_acl_change_t);
+
+	if (m == NULL) {
+		rr_srvcl_reply_status(srv, RR_ERR_NOMEM, rr_srvcl_request_id(req->body, req->len),
+		                      req->reply);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (rr_net_acl_change_decode(req->body, req->len, m) != RR_OK) {
 		rr_srvcl_set_error(req->reply, rr_srvcl_request_id(req->body, req->len),
 		                   RR_NET_ERR_BAD_REQUEST);
 		rr_srvcl_complete(srv, req);
-		return;
+		goto cleanup;
 	}
 
 	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN) &&
-	    !acl_change_scoped(srv, req, &m)) {
+	    !acl_change_scoped(srv, req, m)) {
 		rr_srvcl_complete(srv, req);
-		return;
+		goto cleanup;
 	}
 
-	rr_status_t st = rr_server_acl_change(srv, &m.change, &req->index);
+	rr_status_t st = rr_server_acl_change(srv, &m->change, &req->index);
 
 	if (st == RR_ERR_DENIED) {
-		rr_srvcl_redirect_group(&srv->cluster, m.request_id, req->reply);
+		rr_srvcl_redirect_group(&srv->cluster, m->request_id, req->reply);
 		rr_srvcl_complete(srv, req);
-		return;
+		goto cleanup;
 	}
 
 	if (st == RR_OK && req->index == 0) {
-		rr_net_acl_ok_t ok = {m.request_id, rr_server_acl_version(srv), 0};
+		rr_net_acl_ok_t ok = {m->request_id, rr_server_acl_version(srv), 0};
 
 		rr_net_acl_ok_encode(&ok, req->reply->body);
 		req->reply->type = RR_NET_FRAME_ACL_OK;
 		req->reply->len = RR_NET_ACL_OK_BYTES;
 		rr_srvcl_complete(srv, req);
-		return;
+		goto cleanup;
 	}
 
 	if (st != RR_OK) {
-		rr_srvcl_reply_status(srv, st, m.request_id, req->reply);
+		rr_srvcl_reply_status(srv, st, m->request_id, req->reply);
 		rr_srvcl_complete(srv, req);
-		return;
+		goto cleanup;
 	}
 
-	req->request_id = m.request_id;
+	req->request_id = m->request_id;
 	rr_srvcl_pending_wait(srv, req);
+
+cleanup:
+	rr_free(m);
 }
 
 static void drop_reply(rr_net_client_reply_t *reply, uint32_t request_id, uint16_t flags,

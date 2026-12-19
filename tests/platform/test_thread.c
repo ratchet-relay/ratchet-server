@@ -108,6 +108,36 @@ static int test_timeout(shared_t *s)
 	return 0;
 }
 
+#define STACK_USE_BYTES (1u << 20)
+
+static void *stack_worker(void *arg)
+{
+	volatile unsigned char buf[STACK_USE_BYTES];
+	size_t pages = 0;
+
+	for (size_t i = 0; i < sizeof(buf); i += 4096u) {
+		buf[i] = 1;
+	}
+
+	for (size_t i = 0; i < sizeof(buf); i += 4096u) {
+		pages += buf[i];
+	}
+
+	return pages == STACK_USE_BYTES / 4096u ? arg : NULL;
+}
+
+/* Above the default thread stack of musl (128 KB) and macOS (512 KB). */
+static int test_stack_size(void)
+{
+	rr_thread_t t;
+	void *res = NULL;
+	int x = 0;
+
+	CHECK(rr_thread_create(&t, stack_worker, &x) == RR_OK);
+	CHECK(rr_thread_join(&t, &res) == RR_OK && res == &x);
+	return 0;
+}
+
 /* A sleep below a millisecond and one of seconds and microseconds both last at least as asked. */
 static int test_sleep_us(void)
 {
@@ -133,7 +163,8 @@ int main(void)
 	CHECK(rr_mutex_init(&s.mu) == RR_OK);
 	CHECK(rr_cond_init(&s.cv) == RR_OK);
 
-	int rc = test_mutex(&s) | test_cond(&s) | test_timeout(&s) | test_sleep_us();
+	int rc =
+	    test_mutex(&s) | test_cond(&s) | test_timeout(&s) | test_sleep_us() | test_stack_size();
 
 	rr_cond_destroy(&s.cv);
 	rr_mutex_destroy(&s.mu);
