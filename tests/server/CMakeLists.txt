@@ -138,7 +138,9 @@ target_link_libraries(bench_drop PRIVATE rr_server rr_client rr_testcommon)
 if(NOT RR_TEST_HOOKS)
 	add_test(NAME bench_drop_smoke COMMAND bench_drop --sizes=2M --partitions=4 --files=4
 		--rate=100 --base-ms=500 --tail-ms=200)
-	set_tests_properties(bench_drop_smoke PROPERTIES TIMEOUT 180)
+	add_test(NAME bench_drop_busy_smoke COMMAND bench_drop --sizes=2M --partitions=4 --files=4
+		--rate=100 --base-ms=500 --tail-ms=200 --busy)
+	set_tests_properties(bench_drop_smoke bench_drop_busy_smoke PROPERTIES TIMEOUT 180)
 endif()
 
 rr_apply_quarantine()

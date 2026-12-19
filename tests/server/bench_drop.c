@@ -9,6 +9,7 @@
 
 #include "ratchet/client/rr_client.h"
 #include "ratchet/core/log.h"
+#include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
@@ -50,6 +51,9 @@
 #define POLL_MS 2u
 #define SETTLE_STEP_MS 500u
 #define SETTLE_MAX_MS 120000u
+#define BUSY_RAMP_MS 2000u
+#define BACKLOG_EVERY_US 20000u
+#define TXLOG_NAME "bench_drop.txlog"
 
 enum { PHASE_IDLE = 0, PHASE_ON = 1 };
 
@@ -65,6 +69,8 @@ typedef struct {
 	uint32_t rounds;
 	bool drop;
 	bool detach;
+	bool busy;
+	const char *txlog_root; /* NULL: the log goes in ROOT */
 } options_t;
 
 static options_t opt = {.sizes = {64ull << 20, 1ull << 30, 8ull << 30},
@@ -116,6 +122,20 @@ static _Atomic uint32_t window;
 static uint32_t window_next; /* the driver thread only */
 static _Atomic bool stop_load;
 static load_t loads[2] = {{.topic = "b", .tag = 1}, {.topic = "c", .tag = 2}};
+
+/*
+ * Busy mode: one more publisher keeps max_in_flight messages of FILL_BYTES in flight to a topic of
+ * the dropped topic's group, so the writers of that group have queued runs during the windows.
+ */
+static _Atomic bool busy_on;
+static _Atomic bool busy_idle = true;
+static _Atomic bool stop_busy;
+static _Atomic uint64_t busy_acked;
+static _Atomic uint64_t busy_failed;
+static _Atomic uint64_t busy_backlog_max; /* reset by the driver at each window start */
+static char busy_topic[32];               /* written by the driver while busy_on is false */
+static char txlog_dir[512];
+static int busy_rc;
 
 static uint64_t now_us(void)
 {
@@ -208,7 +228,7 @@ static int make_config(const rrt_ca_t *ca)
 	snprintf(g->tls_ca_path, sizeof(g->tls_ca_path), ROOT "/ca.crt");
 	snprintf(g->admin_principal, sizeof(g->admin_principal), "%s", ADMIN);
 	snprintf(g->datadir, sizeof(g->datadir), ROOT "/n1");
-	snprintf(g->txlog_dir, sizeof(g->txlog_dir), ROOT "/n1/txlog");
+	snprintf(g->txlog_dir, sizeof(g->txlog_dir), "%s", txlog_dir);
 	snprintf(g->data_dir, sizeof(g->data_dir), ROOT "/n1/topics");
 	snprintf(g->listen_addr, sizeof(g->listen_addr), "127.0.0.1");
 	g->listen_port = port;
@@ -431,6 +451,106 @@ static void *load_main(void *arg)
 	return NULL;
 }
 
+static void busy_answer(const rrc_publish_done_t *d)
+{
+	if (d != NULL && d->status == RRC_OK) {
+		atomic_fetch_add_explicit(&busy_acked, 1, memory_order_relaxed);
+	} else if (d != NULL) {
+		atomic_fetch_add_explicit(&busy_failed, 1, memory_order_relaxed);
+	}
+}
+
+/*
+ * Messages of the busy topic that are acknowledged, so in the log, but not yet visible: the writers
+ * have not written them, or the apply has not reached them. acked counts the publish_ready message.
+ */
+static void sample_backlog(rrc_conn_t *list_conn, uint64_t acked)
+{
+	rrc_topic_list_t *list = NULL;
+
+	if (rrc_topic_list(list_conn, busy_topic, &list) != RRC_OK) {
+		atomic_fetch_add_explicit(&busy_failed, 1, memory_order_relaxed);
+		return;
+	}
+
+	uint64_t visible = rrc_topic_list_count(list) == 1 ? rrc_topic_list_at(list, 0)->messages : 0;
+	uint64_t backlog = acked > visible ? acked - visible : 0;
+	uint64_t cur = atomic_load_explicit(&busy_backlog_max, memory_order_relaxed);
+
+	rrc_topic_list_free(list);
+
+	while (backlog > cur &&
+	       !atomic_compare_exchange_weak_explicit(&busy_backlog_max, &cur, backlog,
+	                                              memory_order_relaxed, memory_order_relaxed)) {
+	}
+}
+
+static void *busy_main(void *arg)
+{
+	static const uint8_t value[FILL_BYTES];
+	rrc_conn_t *c = NULL;
+	rrc_conn_t *list_conn = NULL;
+	uint64_t n = 0;
+	uint64_t acked = 0;
+	uint64_t next_sample = 0;
+
+	RR_UNUSED(arg);
+	busy_rc = open_conn(&c);
+	busy_rc = busy_rc == 0 ? open_conn(&list_conn) : busy_rc;
+
+	while (busy_rc == 0 && !atomic_load(&stop_busy)) {
+		const rrc_publish_done_t *d = NULL;
+
+		if (!atomic_load_explicit(&busy_on, memory_order_acquire)) {
+			while (rrc_publish_pending(c) > 0 && rrc_publish_poll(c, 1000, &d) == RRC_OK) {
+				busy_answer(d);
+			}
+
+			acked = 1;
+			atomic_store_explicit(&busy_idle, true, memory_order_release);
+			sleep_us(1000);
+			continue;
+		}
+
+		uint64_t now = now_us();
+
+		if (now >= next_sample) {
+			sample_backlog(list_conn, acked);
+			next_sample = now + BACKLOG_EVERY_US;
+		}
+
+		rrc_status_t st = RRC_OK;
+
+		while (st == RRC_OK) {
+			uint8_t id[RRC_ID_BYTES];
+
+			make_id(id, 5, n);
+			st = rrc_publish_send(c, busy_topic, id, &n, sizeof(n), value, sizeof(value), NULL, 0,
+			                      n);
+
+			if (st == RRC_OK) {
+				n++;
+			}
+		}
+
+		if (st != RRC_ERR_FULL) {
+			atomic_fetch_add_explicit(&busy_failed, 1, memory_order_relaxed);
+		}
+
+		if (rrc_publish_poll(c, 1, &d) == RRC_OK) {
+			busy_answer(d);
+
+			if (d != NULL && d->status == RRC_OK) {
+				acked++;
+			}
+		}
+	}
+
+	rrc_close(list_conn);
+	rrc_close(c);
+	return NULL;
+}
+
 static int cmp_lat(const void *a, const void *b)
 {
 	return cmp_u32(a, b);
@@ -494,6 +614,67 @@ static int create_topic(rrc_conn_t *c, const char *name, const char *group, int 
 	}
 
 	return 0;
+}
+
+/* Make the busy topic of one case and start the busy publisher on it. */
+static int busy_begin(rrc_conn_t *c, const char *op, uint64_t size, uint32_t round,
+                      uint64_t *id_next)
+{
+	if (!opt.busy) {
+		return 0;
+	}
+
+	snprintf(busy_topic, sizeof(busy_topic), "h%s%llu.%u", op, (unsigned long long) (size >> 20),
+	         round);
+	CHECK(create_topic(c, busy_topic, "g1", 0, opt.partitions, 0, NULL) == 0);
+	CHECK(publish_ready(c, busy_topic, 6, (*id_next)++) == 0);
+	atomic_store_explicit(&busy_idle, false, memory_order_relaxed);
+	atomic_store_explicit(&busy_on, true, memory_order_release);
+	sleep_us(BUSY_RAMP_MS * 1000u);
+	return 0;
+}
+
+/* Stop the busy publisher, wait for its answers, and drop its topic. */
+static int busy_end(rrc_conn_t *c)
+{
+	if (!opt.busy) {
+		return 0;
+	}
+
+	uint64_t end = now_ms() + WAIT_MS;
+	const rrc_topic_drop_info_t *info = NULL;
+
+	atomic_store_explicit(&busy_on, false, memory_order_relaxed);
+
+	while (!atomic_load_explicit(&busy_idle, memory_order_acquire)) {
+		CHECK(now_ms() < end);
+		sleep_us(1000);
+	}
+
+	CHECK(atomic_load(&busy_failed) == 0);
+	CHECK(rrc_topic_drop(c, busy_topic, 0, &info) == RRC_OK);
+	return 0;
+}
+
+typedef struct {
+	uint64_t acked;
+	uint64_t us;
+} busy_mark_t;
+
+static busy_mark_t busy_mark(void)
+{
+	return (busy_mark_t) {atomic_load_explicit(&busy_acked, memory_order_relaxed), now_us()};
+}
+
+static void print_busy(busy_mark_t from, busy_mark_t to)
+{
+	if (opt.busy && to.us > from.us) {
+		uint64_t backlog = atomic_load_explicit(&busy_backlog_max, memory_order_relaxed);
+
+		printf(" h_msgs_s=%.0f h_backlog_max=%llu h_backlog_mb=%.1f",
+		       (double) (to.acked - from.acked) * 1e6 / (double) (to.us - from.us),
+		       (unsigned long long) backlog, (double) (backlog * FILL_BYTES) / (1024.0 * 1024.0));
+	}
 }
 
 /* Publish bytes of FILL_BYTES messages to the topic, many in flight. */
@@ -700,12 +881,22 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 	held_t base = {0};
 	uint32_t w = 0;
 
+	CHECK(busy_begin(c, "d", size, round, id_next) == 0);
 	held_sample(&base);
+
+	atomic_store_explicit(&busy_backlog_max, 0, memory_order_relaxed);
+
+	busy_mark_t b0 = busy_mark();
+
 	base_window(&w);
+
+	busy_mark_t b1 = busy_mark();
+
 	print_head("drop", size, round, "window=base");
 	print_ticks();
 	print_latency(&loads[0], w);
 	print_latency(&loads[1], w);
+	print_busy(b0, b1);
 	printf(" files=%llu mem_mb=%llu settled_ms=%llu quiet=%d\n",
 	       (unsigned long long) base.files_max, (unsigned long long) (base.mem_max >> 20),
 	       (unsigned long long) settled_ms, (int) quiet);
@@ -718,6 +909,9 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 	atomic_store(&window, w);
 	set_phase(PHASE_ON);
 
+	atomic_store_explicit(&busy_backlog_max, 0, memory_order_relaxed);
+
+	busy_mark_t o0 = busy_mark();
 	uint64_t start = now_us();
 
 	CHECK(rrc_topic_drop(c, name, 0, &info) == RRC_OK);
@@ -736,12 +930,17 @@ static int run_drop(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_n
 	uint64_t gone = now_us() - start;
 
 	sleep_us(opt.tail_ms * 1000u);
+
+	busy_mark_t o1 = busy_mark();
+
 	set_phase(PHASE_IDLE);
 	atomic_store(&window, 0);
+	CHECK(busy_end(c) == 0);
 	print_head("drop", size, round, "window=op");
 	print_ticks();
 	print_latency(&loads[0], w);
 	print_latency(&loads[1], w);
+	print_busy(o0, o1);
 	printf(" files=%llu mem_mb=%llu segments=%llu return_ms=%.1f gone_ms=%.1f\n",
 	       (unsigned long long) held.files_max, (unsigned long long) (held.mem_max >> 20),
 	       (unsigned long long) files_before, (double) returned / 1000.0, (double) gone / 1000.0);
@@ -788,12 +987,22 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 	held_t base = {0};
 	uint32_t w = 0;
 
+	CHECK(busy_begin(c, "d", size, round, id_next) == 0);
 	held_sample(&base);
+
+	atomic_store_explicit(&busy_backlog_max, 0, memory_order_relaxed);
+
+	busy_mark_t b0 = busy_mark();
+
 	base_window(&w);
+
+	busy_mark_t b1 = busy_mark();
+
 	print_head("detach", size, round, "window=base");
 	print_ticks();
 	print_latency(&loads[0], w);
 	print_latency(&loads[1], w);
+	print_busy(b0, b1);
 	printf(" files=%llu mem_mb=%llu settled_ms=%llu quiet=%d\n",
 	       (unsigned long long) base.files_max, (unsigned long long) (base.mem_max >> 20),
 	       (unsigned long long) settled_ms, (int) quiet);
@@ -811,6 +1020,9 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 	atomic_store(&window, w);
 	set_phase(PHASE_ON);
 
+	atomic_store_explicit(&busy_backlog_max, 0, memory_order_relaxed);
+
+	busy_mark_t o0 = busy_mark();
 	uint64_t start = now_us();
 	rrc_status_t st = rrc_topic_alter(c, name, change, 0, 1, &info);
 
@@ -833,12 +1045,17 @@ static int run_detach(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id
 	uint64_t cut = now_us() - start;
 
 	sleep_us(opt.tail_ms * 1000u);
+
+	busy_mark_t o1 = busy_mark();
+
 	set_phase(PHASE_IDLE);
 	atomic_store(&window, 0);
+	CHECK(busy_end(c) == 0);
 	print_head("detach", size, round, "window=op");
 	print_ticks();
 	print_latency(&loads[0], w);
 	print_latency(&loads[1], w);
+	print_busy(o0, o1);
 	printf(" files=%llu mem_mb=%llu segments=%llu first_ms=%.1f cut_ms=%.1f\n",
 	       (unsigned long long) held.files_max, (unsigned long long) (held.mem_max >> 20),
 	       (unsigned long long) files_before, (double) first / 1000.0, (double) cut / 1000.0);
@@ -886,6 +1103,10 @@ static int drive(void)
 		CHECK(rr_thread_create(&loads[i].thread, load_main, &loads[i]) == RR_OK);
 	}
 
+	rr_thread_t busy = {0};
+
+	CHECK(!opt.busy || rr_thread_create(&busy, busy_main, NULL) == RR_OK);
+
 	for (size_t s = 0; s < opt.size_count && rc == 0; s++) {
 		for (uint32_t r = 1; r <= opt.rounds && rc == 0; r++) {
 			rc = opt.drop ? run_drop(c, opt.sizes[s], r, &id_next) : 0;
@@ -894,6 +1115,12 @@ static int drive(void)
 	}
 
 	atomic_store(&stop_load, true);
+	atomic_store(&stop_busy, true);
+
+	if (opt.busy) {
+		CHECK(rr_thread_join(&busy, NULL) == RR_OK);
+		rc = rc != 0 ? rc : busy_rc;
+	}
 
 	for (size_t i = 0; i < 2; i++) {
 		CHECK(rr_thread_join(&loads[i].thread, NULL) == RR_OK);
@@ -919,6 +1146,13 @@ static int run(void)
 {
 	rrt_ca_t ca;
 	int rc = 1;
+
+	if (opt.txlog_root != NULL) {
+		CHECK(join(txlog_dir, sizeof(txlog_dir), opt.txlog_root, TXLOG_NAME));
+		rm_tree(txlog_dir);
+	} else {
+		snprintf(txlog_dir, sizeof(txlog_dir), ROOT "/n1/txlog");
+	}
 
 	rm_tree(ROOT);
 	CHECK(rr_dir_create(ROOT) == RR_OK);
@@ -967,6 +1201,7 @@ static int run(void)
 
 	if (getenv("RR_TEST_KEEP") == NULL) {
 		rm_tree(ROOT);
+		rm_tree(txlog_dir);
 	}
 
 	CHECK(tick_rc == 0 && drive_rc == 0);
@@ -1025,19 +1260,25 @@ static int parse_sizes(const char *s)
 
 static void usage(void)
 {
-	fprintf(stderr,
-	        "usage: bench_drop [--sizes=LIST] [--writers=N] [--partitions=N] [--files=N]\n"
-	        "                  [--rate=N] [--base-ms=N] [--tail-ms=N] [--rounds=N] [--only=OP]\n"
-	        "  --sizes=LIST     bytes of the dropped topic, with M or G, separated by commas\n"
-	        "                   (default 64M,1G,8G)\n"
-	        "  --writers=N      writer_threads, 1 to 64 (default 2)\n"
-	        "  --partitions=N   partitions of the dropped topic, 1 to 1024 (default 64)\n"
-	        "  --files=N        segment files per partition the size is cut into (default 16)\n"
-	        "  --rate=N         publishes per second to each load topic, 1 to 10000 (default 500)\n"
-	        "  --base-ms=N      the window without an operation (default 5000)\n"
-	        "  --tail-ms=N      the window kept after the files are gone (default 2000)\n"
-	        "  --rounds=N       rounds per size (default 1)\n"
-	        "  --only=OP        drop or detach (default both)\n");
+	fprintf(
+	    stderr,
+	    "usage: bench_drop [--sizes=LIST] [--writers=N] [--partitions=N] [--files=N]\n"
+	    "                  [--rate=N] [--base-ms=N] [--tail-ms=N] [--rounds=N] [--only=OP]\n"
+	    "                  [--busy] [--txlog-dir=PATH]\n"
+	    "  --sizes=LIST     bytes of the dropped topic, with M or G, separated by commas\n"
+	    "                   (default 64M,1G,8G)\n"
+	    "  --writers=N      writer_threads, 1 to 64 (default 2)\n"
+	    "  --partitions=N   partitions of the dropped topic, 1 to 1024 (default 64)\n"
+	    "  --files=N        segment files per partition the size is cut into (default 16)\n"
+	    "  --rate=N         publishes per second to each load topic, 1 to 10000 (default 500)\n"
+	    "  --base-ms=N      the window without an operation (default 5000)\n"
+	    "  --tail-ms=N      the window kept after the files are gone (default 2000)\n"
+	    "  --rounds=N       rounds per size (default 1)\n"
+	    "  --only=OP        drop or detach (default both)\n"
+	    "  --busy           keep a topic of the dropped topic's group publishing at full speed\n"
+	    "                   during the windows, so its writers have queued runs\n"
+	    "  --txlog-dir=PATH put the log in PATH/" TXLOG_NAME " (made and removed here),\n"
+	    "                   for a log on another disk than the segment files\n");
 }
 
 int main(int argc, char **argv)
@@ -1066,6 +1307,11 @@ int main(int argc, char **argv)
 			opt.detach = false;
 		} else if (strcmp(arg, "--only=detach") == 0) {
 			opt.drop = false;
+		} else if (strcmp(arg, "--busy") == 0) {
+			opt.busy = true;
+		} else if (strncmp(arg, "--txlog-dir=", 12) == 0) {
+			opt.txlog_root = arg + 12;
+			bad = *opt.txlog_root == '\0';
 		} else {
 			bad = 1;
 		}
