@@ -130,4 +130,15 @@ if(RR_TEST_HOOKS)
 	set_tests_properties(bench_groups_smoke PROPERTIES TIMEOUT 120)
 endif()
 
+# Topic drop and retention detach cost. It runs only without test hooks: with them the ticking
+# thread writes the queued runs, so the writer threads are not measured.
+add_executable(bench_drop bench_drop.c ../net/testpki.c)
+target_include_directories(bench_drop PRIVATE ../net)
+target_link_libraries(bench_drop PRIVATE rr_server rr_client rr_testcommon)
+if(NOT RR_TEST_HOOKS)
+	add_test(NAME bench_drop_smoke COMMAND bench_drop --sizes=2M --partitions=4 --files=4
+		--rate=100 --base-ms=500 --tail-ms=200)
+	set_tests_properties(bench_drop_smoke PROPERTIES TIMEOUT 180)
+endif()
+
 rr_apply_quarantine()
