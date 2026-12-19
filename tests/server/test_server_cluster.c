@@ -4605,6 +4605,7 @@ static int test_checkpoint_keeps_new_term(void)
 	char dir[96];
 
 	writer_threads = 3;
+	hold_clock();
 	CHECK(start_all() == 0);
 	CHECK(wait_leader(&leader) == 0);
 	CHECK(create_topic("orders", &index) == 0);
