@@ -163,6 +163,15 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->writer_threads);
 	}
 
+	/* The upper end is a guess. */
+	if (g->max_writer_backlog_memory != 0 && (g->max_writer_backlog_memory < (1ull << 20) ||
+	                                          g->max_writer_backlog_memory > (64ull << 30))) {
+		return fail(err, err_len,
+		            "max_writer_backlog_memory must be 0 (off) or between 1 MB and 64 GB "
+		            "(max_writer_backlog_memory = %llu)",
+		            (unsigned long long) g->max_writer_backlog_memory);
+	}
+
 	if (g->network_threads == 0 || g->network_threads > RR_NETWORK_THREADS_MAX) {
 		return fail(err, err_len, "network_threads must be 1 to %u (network_threads = %u)",
 		            (unsigned) RR_NETWORK_THREADS_MAX, (unsigned) g->network_threads);

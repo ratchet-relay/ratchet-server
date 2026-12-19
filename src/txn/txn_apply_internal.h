@@ -206,7 +206,9 @@ struct rr_apply {
 	uint64_t writeback_bytes; /* 0 is off */
 	uint8_t *prepare_buf;     /* reused to read a PREPARE payload */
 	size_t prepare_buf_cap;
-	apply_writer_t *writers; /* NULL: runs are written inline */
+	apply_writer_t *writers;        /* NULL: runs are written inline */
+	_Atomic uint64_t *backlog_used; /* NULL: a full writer is waited on */
+	uint64_t backlog_limit;
 	uint32_t writer_count;
 	apply_detach_t **detaches; /* oldest first */
 	size_t detach_count;
