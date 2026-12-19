@@ -144,6 +144,13 @@ size_t rr_server_group_members(const rr_server_t *srv, uint32_t group_id,
  * of each group from its last saved checkpoint, as after a crash.
  */
 void rr_server_test_crash_close(rr_server_t *srv);
+/*
+ * Tests only: the next topic drop stops at step, and the group takes no checkpoint while a drop
+ * waits at step 1 or 2: 1 before its folder is renamed, 2 after the rename and its fsync, 3 after
+ * the checkpoint past the drop and before the delete, 4 after about half of the files are deleted.
+ * 0 for none. Call it on the thread that ticks.
+ */
+void rr_server_test_drop_halt(rr_server_t *srv, uint32_t step);
 /* Tests only: drop the consensus frames of one group, sent and received, on this node. */
 void rr_server_test_cut_group(rr_server_t *srv, uint32_t group_id, bool cut);
 /* Tests only: the next tick closes a data group of this node, then opens it again from its files.

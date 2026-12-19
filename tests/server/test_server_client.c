@@ -5176,6 +5176,70 @@ static int test_retention_while_checkpoint_waits(void)
 }
 #endif
 
+#ifdef RR_TEST_HOOKS
+#define TOMB1_DIR ROOT "/n1/topics/1/.dropped-1"
+
+static bool dir_there(const char *path)
+{
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	return rr_path_kind(path, &kind) == RR_OK;
+}
+
+/*
+ * A drop does not wait for held writers: it is applied and another topic takes publishes, while
+ * the folder of the dropped topic stays under its name. Once the writers pass the drop, the folder
+ * goes aside and the checkpoint after it deletes it, with one after_drop for its files.
+ */
+static int test_topic_drop_held(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	writer_threads = 2;
+	CHECK(rr_dl_open(EXT_VETO, &dl) == RR_OK);
+	CHECK(load_veto(&m) == 0);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id) && id == 1);
+	CHECK(create(&admin, 2, "keep", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	CHECK(publish(&user, 4, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 4, 1, RR_NET_MSG_OK, 0));
+	CHECK(hook_count(&dl, 30) == 0);
+
+	rr_server_test_writer_hold(srv[0], true);
+	CHECK(publish(&user, 5, RR_NET_PUBLISH_ALONE, "events", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 5, 1, RR_NET_MSG_OK, 0));
+	CHECK(drop_for(&admin, 6, "events", 0, &r) == 0);
+	CHECK(r.type == RR_NET_FRAME_TOPIC_DROP_OK);
+	CHECK(publish(&user, 7, RR_NET_PUBLISH_ALONE, "keep", 3, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 7, 1, RR_NET_MSG_OK, 0));
+	sleep_ms(300);
+	CHECK(dir_there(EVENTS_DIR) && !dir_there(TOMB1_DIR) && hook_count(&dl, 30) == 0);
+
+	rr_server_test_writer_hold(srv[0], false);
+	CHECK(wait_hook(&dl, 30, 1, 5000) == 0);
+	CHECK(!dir_there(EVENTS_DIR) && !dir_there(TOMB1_DIR) && hook_count(&dl, 31) >= 2);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(hook_count(&dl, 30) == 1);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	writer_threads = 0;
+	return 0;
+}
+#endif
+
 static int test_retention(void)
 {
 	rr_net_subscribe_ok_t ok;
@@ -10859,6 +10923,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(index_job_restart_writers_1),
     RRT_HOOK_CASE(checkpoint_waits_for_writers),
     RRT_HOOK_CASE(retention_while_checkpoint_waits),
+    RRT_HOOK_CASE(topic_drop_held),
     RRT_HOOK_CASE(index_job_held),
     RRT_HOOK_CASE(index_job_dropped_topic),
     RRT_HOOK_CASE(index_job_restart),

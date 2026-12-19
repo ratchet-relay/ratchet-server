@@ -107,11 +107,17 @@ typedef struct rr_apply_topic_ops {
 	rr_status_t (*detach)(void *ctx, const rr_topic_def_t *def, uint32_t part,
 	                      uint64_t floor_offset, uint64_t index);
 	/*
-	 * Close the writers of the topic and delete its files. The apply does not use the writers
-	 * again. A failure is logged and the apply goes on: the files stay on disk. NULL means nothing
-	 * is done.
+	 * Forget a topic that the entry at index drops: it is no longer in the apply. The writers may
+	 * still hold its segments, so the files stay. A failure is logged and the apply goes on. NULL
+	 * means nothing is done.
 	 */
-	rr_status_t (*drop)(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments);
+	rr_status_t (*drop)(void *ctx, const rr_topic_def_t *def, uint64_t index);
+	/*
+	 * Close the segments of a topic dropped at index and take its files away. It runs once every
+	 * writer of the topic passed that entry, later entries may be applied before it; with no
+	 * writers, right after drop. A failure is logged and the apply goes on. NULL means nothing.
+	 */
+	rr_status_t (*drop_files)(void *ctx, const rr_topic_def_t *def, uint64_t index);
 	/*
 	 * Fill the duplicate window of a topic that is restored from a checkpoint. The op goes through
 	 * the files of every partition and, for the messages with a sequence in [first_seq, end_seq):
@@ -172,8 +178,7 @@ typedef struct rr_apply_topic_ops {
 	rr_status_t (*file_remove)(void *ctx, const char *ext, const char *name);
 	/*
 	 * The topics are definitions only: no segments, no duplicate window and no extension hooks.
-	 * Such an apply takes no messages. Of the other ops it calls drop, with no segments, and the
-	 * blob and file ops.
+	 * Such an apply takes no messages. Of the other ops it calls drop, and the blob and file ops.
 	 */
 	bool definitions_only;
 	void *ctx;
@@ -337,8 +342,8 @@ void rr_apply_destroy(rr_apply_t *a);
  * order once the writers report. A COMMIT run reads its payload in the entry that the caller
  * keeps until rr_apply_written_index passes it; a decision run gets a copy. A topic add, an
  * extension change, a topic removal and a DETACH go to the writers in order with the runs, without
- * a wait: a DETACH deletes its files once the writers passed it. A drop, the sync and the
- * synchronous checkpoint drain the writers first.
+ * a wait: a DETACH deletes its files and a drop calls drop_files once the writers passed it. The
+ * sync and the synchronous checkpoint drain the writers first.
  *
  * A run that finds the disk full or no memory (RR_ERR_NOSPACE, RR_ERR_NOMEM) is not reported: it
  * stays at the head of its writer, which is stalled (rr_apply_writers_stalled) and tries it again
@@ -677,7 +682,8 @@ const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic
  * the name in the entry: any other entry is a no-op with a warning, the same on every node. In one
  * step the apply removes the topic, its cursor and lease rows and the ACL rules whose topic pattern
  * is exactly its name, aborts every prepared transaction that names it (a transaction with several
- * topics is aborted whole) and calls the drop op. The id stays below the high-water mark, so it is
+ * topics is aborted whole) and calls the drop op; drop_files follows once the writers of the topic
+ * passed the entry. The id stays below the high-water mark, so it is
  * never used again. A COMMIT or PREPARE after the drop that names the topic is a no-op with a
  * warning. The visible and first-sequence atomics of the topic stay allocated until the apply is
  * destroyed, so a reader on another thread never reads freed memory. A group with no topic left
@@ -685,8 +691,9 @@ const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic
  */
 
 /*
- * Remove a topic of a group that is being deleted, with no log entry: the drop op runs, prepared
- * transactions stay. An unknown topic is a no-op. Apply thread only.
+ * Remove a topic of a group that is being deleted, with no log entry: the drop op runs, then the
+ * writers are drained so drop_files runs too, prepared transactions stay. An unknown topic is a
+ * no-op. Apply thread only.
  */
 void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id);
 

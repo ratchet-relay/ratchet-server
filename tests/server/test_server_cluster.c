@@ -8091,6 +8091,14 @@ static int test_group_delete(void)
 	uint32_t bills = 0;
 	int leader = -1;
 	int g2 = -1;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t xs = {.path = EXT_LEADER};
+	rr_dl_t dl;
+
+	CHECK(rr_ext_load(&xs, 1, NULL, &ext) == RR_OK);
+	CHECK(rr_dl_open(EXT_LEADER, &dl) == RR_OK);
+
+	int drops = ext_counter(&dl, 30);
 
 	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
 	CHECK(new_topic(&spec, &bills, &index) == 0);
@@ -8112,6 +8120,8 @@ static int test_group_delete(void)
 		CHECK(group_files(i) == (i == down));
 	}
 
+	/* Each running node heard of the topic once, with its files, and kept no tombstone. */
+	CHECK(ext_counter(&dl, 30) == drops + NODES - 1 && ext_counter(&dl, 31) > 0);
 	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
 
 	for (uint64_t end = now_ms() + rrt_ms(20000); group_files(down); sleep_ms(1)) {
@@ -8127,6 +8137,13 @@ static int test_group_delete(void)
 		CHECK(rr_server_test_group(srv[i], 3, &t) == RR_OK && t.topics == 1 && !group_files(i));
 	}
 
+	for (int i = 0; i < SLOTS; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+	}
+
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
 	return 0;
 }
 
@@ -12510,6 +12527,71 @@ static int test_ext_role(void)
 	return 0;
 }
 
+/* The topic id of the newest file of partition 0 of a topic folder on node i, 0 for none. */
+static uint32_t folder_topic_id(int i, const char *name)
+{
+	char path[128];
+	uint32_t id = 0;
+
+	snprintf(path, sizeof(path), ROOT "/n%d/topics/1/%s/00000/00000000000000000000.prt", i + 1,
+	         name);
+	return rr_segment_peek_topic_id(path, &id) == RR_OK ? id : 0;
+}
+
+/*
+ * A follower whose writers are held applies a drop without them: its folder stays until they pass
+ * the drop. A topic made again under the name meanwhile finishes that drop first, so every node
+ * ends with the new topic's files only and no tombstone.
+ */
+static int topic_drop_follower_held(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 2, .segment_bytes = 256};
+	uint32_t id = 0;
+	uint64_t last = 0;
+	uint64_t drop = 0;
+	int leader = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &id, &last) == 0 && id == 1);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 8; k++) {
+		CHECK(commit_msg(leader, id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	rr_server_test_writer_hold(srv[f], true);
+	CHECK(commit_msg(leader, id, 50, 500, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_topic_drop(srv[cl], "orders", &drop) == RR_OK);
+	CHECK(wait_topic(id, &drop) == 0);
+	tick_for(500);
+	CHECK(!folder_gone(f, "orders") && folder_gone(f, ".dropped-1"));
+
+	CHECK(new_topic(&spec, &id, &last) == 0 && id == 2);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(all_have_topic("orders", 2) == 0);
+	rr_server_test_writer_hold(srv[f], false);
+	CHECK(commit_msg(leader, id, 60, 600, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(500);
+
+	for (int i = 0; i < NODES; i++) {
+		uint64_t records = 0;
+
+		CHECK(folder_topic_id(i, "orders") == 2 && folder_gone(i, ".dropped-1"));
+		CHECK(topic_records(i, "orders", &records) == 0 && records == 1);
+	}
+
+	return 0;
+}
+
 /* A case again with writer threads: each partition's runs go to its writer. */
 static int with_writers(uint32_t n, int (*fn)(void))
 {
@@ -12549,6 +12631,11 @@ static int test_retention_leader_held(void)
 static int test_topic_drop_writers_3(void)
 {
 	return with_writers(3, test_topic_drop);
+}
+
+static int test_topic_drop_follower_held(void)
+{
+	return with_writers(2, topic_drop_follower_held);
 }
 
 static int test_data_segment_stall_leader(void)
@@ -12597,6 +12684,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(retention_follower_held),
     RRT_HOOK_CASE(retention_leader_held),
     RRT_CASE(topic_drop_writers_3),
+    RRT_HOOK_CASE(topic_drop_follower_held),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(stale_copy),
     RRT_HOOK_CASE(stale_copy_learner),

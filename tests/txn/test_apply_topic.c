@@ -1206,15 +1206,27 @@ static rr_txlog_entry_t drop_entry(uint64_t index, uint32_t topic_id, const char
 static unsigned drop_count;
 static uint32_t dropped_id;
 static int fail_drop; /* 1: drop returns RR_ERR_IO */
-static int drop_segs_ok;
+static uint64_t drop_index;
 
-static rr_status_t fake_drop(void *ctx, const rr_topic_def_t *def, rr_segment_t *const *segments)
+static rr_status_t fake_drop(void *ctx, const rr_topic_def_t *def, uint64_t index)
 {
 	(void) ctx;
-	drop_segs_ok = segments[0] != NULL && segments[def->partition_count - 1] != NULL;
+	drop_index = index;
 	drop_count++;
 	dropped_id = def->topic_id;
 	return fail_drop ? RR_ERR_IO : RR_OK;
+}
+
+static unsigned drop_files_count;
+static uint64_t drop_files_index;
+
+static rr_status_t fake_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t index)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(def);
+	drop_files_count++;
+	drop_files_index = index;
+	return RR_OK;
 }
 
 /* One commit with a message for each of two topics. */
@@ -1273,7 +1285,8 @@ static int seed_tables(rr_apply_t *a)
 static int test_drop(void)
 {
 	rr_apply_t *a;
-	rr_apply_topic_ops_t ops = {.open_topic = fake_open, .drop = fake_drop, .ctx = NULL};
+	rr_apply_topic_ops_t ops = {
+	    .open_topic = fake_open, .drop = fake_drop, .drop_files = fake_drop_files, .ctx = NULL};
 	rr_topic_def_t d1 = make_def(1, 2, "orders");
 	rr_topic_def_t d2 = make_def(2, 1, "payments");
 	rr_txlog_entry_t e = topic_entry(1, &d1);
@@ -1282,6 +1295,7 @@ static int test_drop(void)
 	CHECK(new_apply(&a, 0) == 0);
 	rr_apply_set_topic_ops(a, &ops);
 	drop_count = 0;
+	drop_files_count = 0;
 	fail_drop = 0;
 	CHECK(rr_apply_entry(a, &e) == RR_OK);
 	e = topic_entry(++index, &d2);
@@ -1323,7 +1337,10 @@ static int test_drop(void)
 	rr_topic_marks_retain(marks);
 	e = drop_entry(++index, 1, "orders");
 	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_applied_index(a) == index);
-	CHECK(drop_count == 1 && dropped_id == 1 && drop_segs_ok);
+	CHECK(drop_count == 1 && dropped_id == 1 && drop_index == index);
+
+	/* No writers: the files go in the same entry. */
+	CHECK(drop_files_count == 1 && drop_files_index == index);
 
 	/* A reader that holds the marks can still load them. */
 	CHECK(atomic_load(&marks->visible) == visible && atomic_load(&marks->first) == 1);
@@ -3520,6 +3537,93 @@ static int test_writers_detach_waits(void)
 	return 0;
 }
 
+/*
+ * A drop does not wait for the writers: drop_files runs once the last writer of the topic passed
+ * the entry, after the rolls of its queued runs are taken without the topic. A DETACH of the topic
+ * that waits is dropped with it. A stop drops a drop that a stalled writer holds.
+ */
+static int test_writers_drop_waits(void)
+{
+	rr_apply_t *a;
+	rr_apply_topic_ops_t ops = {.open_topic = fake_open,
+	                            .roll = fake_roll,
+	                            .detach = fake_detach,
+	                            .drop = fake_drop,
+	                            .drop_files = fake_drop_files,
+	                            .ctx = NULL};
+	rr_topic_def_t d = make_def(1, 2, "orders");
+	rr_mem_stats_t before;
+	rr_mem_stats_t after;
+	rr_mem_stats_t seg_before;
+	rr_mem_stats_t seg_after;
+
+	rr_mem_get_stats(RR_MEM_TXN, &before);
+	rr_mem_get_stats(RR_MEM_SEGMENT, &seg_before);
+	d.segment_bytes = 1;
+	CHECK(new_apply(&a, 0) == 0);
+	rr_apply_set_topic_ops(a, &ops);
+	drop_count = 0;
+	drop_files_count = 0;
+	detach_count = 0;
+	roll_calls = 0;
+	fail_drop = 0;
+	fail_roll = 0;
+
+	rr_txlog_entry_t e = topic_entry(1, &d);
+
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	CHECK(start_manual(a) == RR_OK);
+
+	for (uint64_t i = 2; i <= 5; i++) {
+		e = kept_commit(i, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+	}
+
+	rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 2, .floors = {2, 2}};
+
+	e = detach_entry(6, &cut);
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_detach_pending(a));
+	e = drop_entry(7, 1, "orders");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && rr_apply_topic_count(a) == 0);
+	CHECK(drop_count == 1 && drop_index == 7 && drop_files_count == 0);
+	CHECK(rr_apply_written_index(a) == 1 && !rr_apply_detach_pending(a) && roll_calls == 0);
+
+#ifdef RR_TEST_HOOKS
+	/* One writer stalls on its first run; the other passes the drop. */
+	atomic_store(&writer_fails, 1u);
+	CHECK(rr_apply_writers_drain(a) == RR_ERR_NOSPACE && drop_files_count == 0);
+	atomic_fetch_add(&writer_clock_us, (uint64_t) RR_APPLY_WRITER_RETRY_MS * 1000u);
+#endif
+
+	CHECK(rr_apply_writers_drain(a) == RR_OK && rr_apply_written_index(a) == 7);
+	CHECK(drop_files_count == 1 && drop_files_index == 7 && detach_count == 0 && roll_calls > 0);
+
+	/* A writer that stalls before the drop holds it: the stop forgets it, the files stay. */
+	rr_topic_def_t d2 = make_def(2, 2, "refunds");
+
+	e = topic_entry(8, &d2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = kept_commit(9, 2);
+	CHECK(rr_apply_entry(a, &e) == RR_OK);
+	e = drop_entry(10, 2, "refunds");
+	CHECK(rr_apply_entry(a, &e) == RR_OK && drop_count == 2 && drop_files_count == 1);
+#ifdef RR_TEST_HOOKS
+	atomic_store(&writer_fails, 1000u);
+	rr_apply_writers_stop(a);
+	CHECK(drop_files_count == 1);
+	atomic_store(&writer_fails, 0u);
+#else
+	rr_apply_writers_stop(a);
+	CHECK(drop_files_count == 2);
+#endif
+	rr_apply_destroy(a);
+	clean();
+	rr_mem_get_stats(RR_MEM_TXN, &after);
+	rr_mem_get_stats(RR_MEM_SEGMENT, &seg_after);
+	CHECK(after.used_bytes == before.used_bytes && seg_after.used_bytes == seg_before.used_bytes);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_members_follow_config() != 0 || test_founding_list() != 0 || test_group_set() != 0 ||
@@ -3538,7 +3642,8 @@ int main(void)
 	    test_seal_job_window() != 0 || test_seal_start_fails() != 0 ||
 	    test_seal_job_straddler_below() != 0 || test_seal_waiting_files() != 0 ||
 	    test_seal_job_outlives_topic() != 0 || test_writers_add_queued() != 0 ||
-	    test_writers_ext_queued() != 0 || test_writers_detach_waits() != 0) {
+	    test_writers_ext_queued() != 0 || test_writers_detach_waits() != 0 ||
+	    test_writers_drop_waits() != 0) {
 		clean();
 		return 1;
 	}

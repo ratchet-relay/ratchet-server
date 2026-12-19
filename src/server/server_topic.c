@@ -174,8 +174,19 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 		return RR_ERR_INVALID;
 	}
 
+	rr_status_t st = rr_srvtomb_settle(g, def->name);
+
+	if (st == RR_OK) {
+		st = rr_srvtomb_restore(g, def);
+	}
+
+	if (st != RR_OK) {
+		return st;
+	}
+
 	uint32_t swept = 0;
-	rr_status_t st = rr_server_sweep_folder(g, dir, def->topic_id, &swept);
+
+	st = rr_server_sweep_folder(g, dir, def->topic_id, &swept);
 
 	if (st == RR_OK) {
 		st = rr_dir_create_all(dir);

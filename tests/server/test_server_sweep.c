@@ -71,6 +71,8 @@ static void clean(void)
 	rm_dir(MINE "/again");
 	rm_dir(MINE "/a");
 	rm_dir(MINE "/b");
+	rm_dir(MINE "/.dropped-1");
+	rm_dir(MINE "/.dropped-2");
 	rm_dir(MINE);
 	rm_dir(OTHER "/orphan");
 	rm_dir(OTHER);
@@ -216,6 +218,59 @@ static int test_sweep(void)
 	return 0;
 }
 
+/*
+ * A tombstone folder whose drop no entry names is a dead topic's folder: start deletes it. One next
+ * to the folder of its live topic is a state no drop makes: the group does not open, and nothing
+ * is deleted.
+ */
+static int test_sweep_tombstones(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t a = 0;
+	uint32_t b = 0;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(make_topic(srv, "a", &a) == 0 && a == 1 && make_topic(srv, "b", &b) == 0 && b == 2);
+	CHECK(rr_server_topic_drop(srv, "a", &index) == RR_OK && run_topic(srv, index, a) == 0);
+	rr_server_destroy(srv);
+	CHECK(!exists(MINE "/a") && !exists(MINE "/.dropped-1"));
+
+	CHECK(plant(MINE "/.dropped-1", a) == 0);
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(!exists(MINE "/.dropped-1") && exists(MINE "/b" SEG0));
+	rr_server_destroy(srv);
+
+	CHECK(plant(MINE "/.dropped-2", b) == 0);
+	srv = NULL;
+
+	rr_status_t st = rr_server_create(&cfg, &srv);
+
+	if (st == RR_OK) {
+		for (int t = 0; t < 200; t++) {
+			CHECK(rr_server_tick(srv) == RR_OK);
+		}
+
+		CHECK(!rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+		rr_server_destroy(srv);
+	}
+
+	CHECK(exists(MINE "/.dropped-2" SEG0) && exists(MINE "/b" SEG0));
+	rm_dir(MINE "/.dropped-2");
+	srv = NULL;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+	CHECK(rr_server_topic_find(srv, "b", &id) == RR_OK && id == b);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 /* An install that was cut short wipes its own group, not the other groups or the local files. */
 static int test_wipe_one_group(void)
 {
@@ -252,6 +307,7 @@ int main(void)
 {
 	CHECK(test_sweep() == 0);
 	CHECK(test_wipe_one_group() == 0);
+	CHECK(test_sweep_tombstones() == 0);
 	clean();
 	printf("server_sweep ok\n");
 	return 0;
