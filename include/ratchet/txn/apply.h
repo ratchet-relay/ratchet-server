@@ -357,6 +357,13 @@ typedef struct rr_apply_writers_config {
 	void (*wake)(void *ctx); /* a writer has reported, from the writer thread. NULL for none */
 	void *ctx;
 	rr_status_t (*now)(uint64_t *us); /* the clock of the retry, any thread. NULL: monotonic */
+	/*
+	 * A run for a busy writer whose rings are full waits on the apply thread, and the apply goes
+	 * on, while *backlog_used, the bytes of such runs of every apply that shares it, stays at or
+	 * below backlog_limit. NULL: the apply waits on the writer.
+	 */
+	_Atomic uint64_t *backlog_used;
+	uint64_t backlog_limit;
 #ifdef RR_TEST_HOOKS
 	/* The status that the next run fails with before it writes, RR_OK for none. Any thread. */
 	rr_status_t (*test_fail)(void *ctx);

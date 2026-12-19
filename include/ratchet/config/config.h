@@ -129,6 +129,7 @@ typedef struct rr_global_config {
 	uint32_t node_connection_threads; /* 1 to RR_NET_LINKS_MAX: loops of the node connections */
 	uint32_t client_worker_threads;   /* 1 to RR_CLIENT_WORKER_THREADS_MAX */
 	uint32_t writer_threads;
+	uint64_t max_writer_backlog_memory; /* 0 (off) or 1 MB to 64 GB */
 
 	char kek_path[RR_PATH_MAX];
 	bool encryption_enabled;

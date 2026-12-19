@@ -616,6 +616,27 @@ static int test_validate_topic_defaults(void)
 	snprintf(text, sizeof(text), "%s[resources]\nwriter_threads = 0\n", base);
 	CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
 	CHECK(cfg.global.writer_threads == 0);
+	CHECK(cfg.global.max_writer_backlog_memory == (64ull << 20));
+
+	static const char *const backlog_ok[] = {"0", "1MB", "64GB"};
+	static const char *const backlog_bad[] = {"1023KB", "65GB"};
+
+	for (size_t i = 0; i < sizeof(backlog_ok) / sizeof(backlog_ok[0]); i++) {
+		snprintf(text, sizeof(text), "%s[resources]\nmax_writer_backlog_memory = %s\n", base,
+		         backlog_ok[i]);
+		CHECK(load(text, "/d") == RR_OK && rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	}
+
+	CHECK(cfg.global.max_writer_backlog_memory == (64ull << 30));
+
+	for (size_t i = 0; i < sizeof(backlog_bad) / sizeof(backlog_bad[0]); i++) {
+		snprintf(text, sizeof(text), "%s[resources]\nmax_writer_backlog_memory = %s\n", base,
+		         backlog_bad[i]);
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_ERR_INVALID);
+		CHECK(strstr(err, "max_writer_backlog_memory = ") != NULL);
+	}
+
 	return 0;
 }
 
