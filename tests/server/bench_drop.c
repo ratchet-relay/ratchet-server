@@ -1117,6 +1117,21 @@ static int grant_publish(rrc_conn_t *c)
 	return 0;
 }
 
+typedef int (*round_fn)(rrc_conn_t *c, uint64_t size, uint32_t round, uint64_t *id_next);
+
+/* A round on its own connection: a stalled round leaves an older one silent until it is cut. */
+static int run_round(round_fn run, uint64_t size, uint32_t round, uint64_t *id_next)
+{
+	rrc_conn_t *c = NULL;
+
+	CHECK(open_conn(&c) == 0);
+
+	int rc = run(c, size, round, id_next);
+
+	rrc_close(c);
+	return rc;
+}
+
 static int drive(void)
 {
 	rrc_conn_t *c = NULL;
@@ -1140,8 +1155,8 @@ static int drive(void)
 
 	for (size_t s = 0; s < opt.size_count && rc == 0; s++) {
 		for (uint32_t r = 1; r <= opt.rounds && rc == 0; r++) {
-			rc = opt.drop ? run_drop(c, opt.sizes[s], r, &id_next) : 0;
-			rc = rc == 0 && opt.detach ? run_detach(c, opt.sizes[s], r, &id_next) : rc;
+			rc = opt.drop ? run_round(run_drop, opt.sizes[s], r, &id_next) : 0;
+			rc = rc == 0 && opt.detach ? run_round(run_detach, opt.sizes[s], r, &id_next) : rc;
 		}
 	}
 
