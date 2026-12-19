@@ -130,16 +130,18 @@ would send, so no client hears of it. The tool is `build/tools/release_rehearsal
 installed); it changes nothing but the rehearsal repository, its image package and its entries in
 org settings.
 
-Once: gh needs the scopes to delete what a rehearsal made,
-`gh auth refresh -h github.com -s delete_repo,read:packages,delete:packages`. The app key comes
-from the org secret `RELEASE_APP_PRIVATE_KEY` (selected repositories), or from a file each time:
-`--key-file=FILE`.
+Once: gh needs the scopes to push the workflows and to delete what a rehearsal made,
+`gh auth refresh -h github.com -s workflow,delete_repo,read:packages,delete:packages`; `up` checks
+them first. The app key comes from the org secret `RELEASE_APP_PRIVATE_KEY` (selected
+repositories), or from a file each time: `--key-file=FILE`.
 
 1. `release_rehearsal up --commit=<commit>` (default `origin/main`; fetch first). It pushes the
-   commit with a banner commit on top as main, copies the rulesets and `RELEASE_APP_ID`, gives the
-   repository the app key and disables the scheduled workflows.
-2. By hand, as `up` prints: add the repository to the ratchet-release app, create the first wiki
-   page, and link the repository on cla-assistant.io.
+   commit with a banner commit on top as main, copies `RELEASE_APP_ID`, gives the repository the
+   app key and disables the scheduled workflows. Then it asks you to add the repository to the
+   ratchet-release app and waits for it: the rulesets name the app, and GitHub refuses them before.
+   It copies the rulesets.
+2. By hand, as `up` prints: create the first wiki page, and link the repository on
+   cla-assistant.io.
 3. `gh workflow run release.yml --repo ratchet-relay/ratchet-server-rehearsal -f version=v0.1.0
    -f commit=main`, and read the run, the release, the image, the wiki pages and the main pull
    request.

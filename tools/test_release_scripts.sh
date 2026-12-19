@@ -218,13 +218,18 @@ if [ -n "$RH_TOOL" ]; then
 	cat > "$RH/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$RH_LOG"
-nf() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+nf() { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 [ "$1" = config ] && exit 0
 if [ "$1" = secret ]; then cat > /dev/null; exit 0; fi
 shift
 method=GET
 if [ "$1" = -X ]; then method=$2; shift 2; fi
 [ "$1" = --paginate ] && shift
+if [ "$1" = -i ] && [ "$2" = user ]; then
+	printf 'HTTP/2.0 200 OK\r\nX-Oauth-Scopes: %s\r\n\r\n{}\n' \
+		"$(cat "$RH_STATE/scopes" 2> /dev/null || echo 'repo, workflow, delete_repo, read:packages, delete:packages')"
+	exit 0
+fi
 path=$1
 prev=
 for a; do [ "$prev" = --input ] && cat "$a" >> "$RH_LOG"; prev=$a; done
@@ -239,6 +244,19 @@ case "$method $path" in
 "GET repos/ratchet-relay/ratchet-server/rulesets") echo 7 ;;
 "GET repos/ratchet-relay/ratchet-server/rulesets/7") echo '{"name":"main"}' ;;
 "POST orgs/ratchet-relay/repos") touch "$RH_STATE/repo" ;;
+"POST $R/rulesets")
+	if [ -e "$RH_STATE/badrule" ]; then
+		echo '{"message":"Validation Failed","errors":["Name must be unique"]}'
+		echo "gh: Validation Failed (HTTP 422)" >&2
+		exit 1
+	fi
+	if [ -e "$RH_STATE/noapp" ]; then
+		rm -f "$RH_STATE/noapp"
+		echo '{"errors":["Actor ratchet-release integration must be part of the ruleset source or owner organization"]}'
+		echo "gh: Validation Failed (HTTP 422)" >&2
+		exit 1
+	fi
+	echo '{"id":9}' ;;
 "DELETE $R") rm -f "$RH_STATE/repo" ;;
 "DELETE orgs/ratchet-relay/packages/container/ratchet-server-rehearsal") rm -f "$RH_STATE/package" ;;
 "POST orgs/ratchet-relay/attestations/delete-request") [ -e "$RH_STATE/sticky" ] || rm -f "$RH_STATE/attest" ;;
@@ -272,7 +290,7 @@ GIT
 	echo "app key" > "$RH/app.key"
 
 	rh() {
-		PATH="$RH/bin:$PATH" "$RH_TOOL" "$@" > "$RH/out" 2>&1
+		PATH="$RH/bin:$PATH" RR_TEST_REHEARSAL_POLL=1 "$RH_TOOL" "$@" > "$RH/out" 2>&1
 	}
 
 	# The changes in the log: "api -X METHOD PATH ...", "secret set ...", "git ... push ...".
@@ -296,6 +314,9 @@ GIT
 	has "up: disables the scheduled workflow" "api -X PUT repos/ratchet-relay/ratchet-server-rehearsal/actions/workflows/nightly.yml/disable --silent" "$log"
 	lacks "up: leaves the others" "api -X PUT repos/ratchet-relay/ratchet-server-rehearsal/actions/workflows/ci.yml/disable --silent" "$log"
 	expect "up: copies the ruleset" "$(grep -c 'rulesets --input' <<< "$log")" 1
+	expect "up: no app click when the app is on" "$(grep -cF 'Now, by hand' "$RH/out")" 0
+	expect "up: pushes with gh's credential" \
+		"$(grep -cF -- '-c credential.helper= -c credential.helper=!gh auth git-credential push' <<< "$log")" 1
 	no_source_writes "up"
 	push=$(grep '^git .*push' <<< "$log")
 	expect "up: pushes once" "$(grep -c . <<< "$push")" 1
@@ -308,6 +329,31 @@ GIT
 	rh up --commit=main --key-file="$RH/app.key"
 	expect "up when the repository exists: exit" $? 1
 	expect "up when the repository exists: changes" "$(writes)" ""
+
+	rm -f "$RH/state/repo"
+	echo "repo, delete_repo, read:packages, delete:packages" > "$RH/state/scopes"
+	: > "$RH_LOG"
+	rh up --commit=main --key-file="$RH/app.key"
+	expect "up without the workflow scope: exit" $? 1
+	has "up without the workflow scope: names it" "release_rehearsal: gh lacks the scopes workflow: gh auth refresh -h github.com -s workflow,delete_repo,read:packages,delete:packages" "$(cat "$RH/out")"
+	expect "up without the workflow scope: changes" "$(writes)" ""
+	rm -f "$RH/state/scopes"
+
+	touch "$RH/state/noapp"
+	: > "$RH_LOG"
+	rh up --commit=main --key-file="$RH/app.key"
+	expect "up before the app is on: exit" $? 0
+	has "up before the app is on: asks for it" "Now, by hand: Org settings > GitHub Apps > ratchet-release > Configure: add ratchet-relay/ratchet-server-rehearsal" "$(cat "$RH/out")"
+	expect "up before the app is on: copies after the wait" "$(writes | grep -c 'rulesets --input')" 2
+
+	rm -f "$RH/state/repo"
+	touch "$RH/state/badrule"
+	: > "$RH_LOG"
+	rh up --commit=main --key-file="$RH/app.key"
+	expect "up with a refused ruleset: exit" $? 1
+	expect "up with a refused ruleset: says so" "$(grep -c 'cannot copy the ruleset in .*: {"message":"Validation Failed"' "$RH/out")" 1
+	expect "up with a refused ruleset: no wait" "$(grep -cF 'Now, by hand' "$RH/out")" 0
+	rm -f "$RH/state/badrule"
 
 	: > "$RH_LOG"
 	rh up --commit=main --key-file="$RH/none.key"
@@ -327,6 +373,7 @@ GIT
 	expect "down with nothing: exit" $? 0
 	rh status
 	expect "status with nothing: exit" $? 3
+	expect "status with nothing: no 404 body" "$(grep -cF '"message"' "$RH/out")" 0
 
 	touch "$RH/state/repo" "$RH/state/package" "$RH/state/attest" "$RH/state/orgsecret"
 	: > "$RH_LOG"
