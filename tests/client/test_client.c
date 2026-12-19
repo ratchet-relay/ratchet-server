@@ -655,6 +655,29 @@ static rrc_topic_ext_change_t *enable_one(const char *name)
 	return ch;
 }
 
+/* A new cluster leader answers BUSY until it applied an entry of its term: wait that out. */
+static rrc_status_t ext_settled(rrc_conn_t *c, const char *name, const rrc_topic_ext_change_t *ch,
+                                int dry_run, const rrc_topic_ext_info_t **out)
+{
+	rrc_status_t rc = RRC_ERR_SERVER;
+
+	for (int attempt = 0; attempt < 100; attempt++) {
+		rc = rrc_topic_ext(c, name, ch, dry_run, out);
+
+		if (!(rc == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_BUSY)) {
+			break;
+		}
+
+		rr_clock_sleep_ms(100);
+	}
+
+	if (rc == RRC_ERR_SERVER && rrc_last_server_error(c) != RRC_SRV_EXT_MISSING) {
+		fprintf(stderr, "extension change refused with server code %d\n", rrc_last_server_error(c));
+	}
+
+	return rc;
+}
+
 /* No node has the extension, so a change is refused and a create leaves no topic. */
 static int test_ext(void)
 {
@@ -672,7 +695,7 @@ static int test_ext(void)
 	CHECK(ch != NULL && bad != NULL);
 	CHECK(rrc_connect(o, &f) == RRC_OK);
 
-	CHECK(rrc_topic_ext(f, "orders", ch, 1, &info) == RRC_ERR_SERVER && info == NULL);
+	CHECK(ext_settled(f, "orders", ch, 1, &info) == RRC_ERR_SERVER && info == NULL);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
 	CHECK(rrc_topic_ext(f, "orders", ch, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_EXT_MISSING);
