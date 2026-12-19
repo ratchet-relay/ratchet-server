@@ -9,8 +9,8 @@
 #include "ratchet/config/config.h"
 
 typedef struct rr_memory_plan {
-	uint64_t total;      /* resolved total_allocated_memory */
-	uint64_t pool;       /* resolved total_extension_memory, below total */
+	uint64_t total;      /* resolved max_allocated_memory */
+	uint64_t pool;       /* resolved max_extension_memory, below total */
 	bool over_available; /* total is larger than the memory available now */
 } rr_memory_plan_t;
 

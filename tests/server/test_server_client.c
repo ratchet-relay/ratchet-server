@@ -10667,7 +10667,7 @@ static void memory_sink(void *ctx, rr_log_level_t level, const char *line, size_
 	buf[len] = '\0';
 
 	if (level == RR_LOG_ERROR && strstr(buf, "(client_max_in_flight = 16 - 1)") != NULL &&
-	    strstr(buf, "total_allocated_memory = 16777216") != NULL) {
+	    strstr(buf, "max_allocated_memory = 16777216") != NULL) {
 		atomic_fetch_add(&g_memory_errors, 1);
 	}
 

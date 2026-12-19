@@ -74,7 +74,7 @@ typedef struct rr_extension_config {
 	char path[RR_PATH_MAX]; /* a file name until rr_config_load makes it absolute */
 } rr_extension_config_t;
 
-/* Least total_allocated_memory, and the least extension pool that auto picks. */
+/* Least max_allocated_memory, and the least extension pool that auto picks. */
 #define RR_TOTAL_MEMORY_MIN (256ull << 20)
 #define RR_EXT_POOL_FLOOR (32ull << 20)
 
@@ -116,10 +116,10 @@ typedef struct rr_global_config {
 	uint64_t handshake_timeout_ms;           /* 100 ms to 60 s: TLS handshake and hello in all */
 	char admin_principal[RR_PRINCIPAL_MAX];  /* empty or a SPIFFE ID with admin rights */
 	char pid_file[RR_PATH_MAX];              /* empty means no pid file */
-	uint64_t total_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */
-	uint64_t total_extension_memory; /* 0 is auto (10% of the total, 32 MB or more), below total */
-	uint64_t extension_pool_bytes;   /* not a setting: rrd sets the resolved pool. 0 means 64 MB */
-	uint64_t memory_total_bytes;     /* not a setting: rrd sets the resolved total. 0: unknown */
+	uint64_t max_allocated_memory; /* 0 is auto (75% of the machine), else 256 MB or more */
+	uint64_t max_extension_memory; /* 0 is auto (10% of the max, 32 MB or more), below it */
+	uint64_t extension_pool_bytes; /* not a setting: rrd sets the resolved pool. 0 means 64 MB */
+	uint64_t memory_total_bytes;   /* not a setting: rrd sets the resolved total. 0: unknown */
 	bool listener; /* not a setting: rrd and tests that serve clients set it. Off: no listener */
 
 	char data_dir[RR_PATH_MAX];

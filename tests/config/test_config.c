@@ -1062,38 +1062,41 @@ static int test_memory_settings(void)
 	char text[512];
 
 	rr_config_defaults(&cfg);
-	CHECK(cfg.global.total_allocated_memory == 0 && cfg.global.total_extension_memory == 0);
+	CHECK(cfg.global.max_allocated_memory == 0 && cfg.global.max_extension_memory == 0);
 
 	snprintf(text, sizeof(text),
-	         "%s[server]\ntotal_allocated_memory = 2GB\n"
-	         "total_extension_memory = 100MB\n",
+	         "%s[server]\nmax_allocated_memory = 2GB\n"
+	         "max_extension_memory = 100MB\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.global.total_allocated_memory == (2ull << 30));
-	CHECK(cfg.global.total_extension_memory == (100ull << 20));
+	CHECK(cfg.global.max_allocated_memory == (2ull << 30));
+	CHECK(cfg.global.max_extension_memory == (100ull << 20));
+	CHECK(expect_error("[server]\ntotal_allocated_memory = 2GB\n",
+	                   "unknown setting: total_allocated_memory") == 0);
+	CHECK(expect_error("[server]\ntotal_extension_memory = 100MB\n",
+	                   "unknown setting: total_extension_memory") == 0);
 
 	snprintf(text, sizeof(text),
-	         "%s[server]\ntotal_allocated_memory = auto\n"
-	         "total_extension_memory = auto\n",
+	         "%s[server]\nmax_allocated_memory = auto\n"
+	         "max_extension_memory = auto\n",
 	         base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
-	CHECK(cfg.global.total_allocated_memory == 0 && cfg.global.total_extension_memory == 0);
+	CHECK(cfg.global.max_allocated_memory == 0 && cfg.global.max_extension_memory == 0);
 
 	/* An explicit 0 and a bad word are read errors. */
-	snprintf(text, sizeof(text), "%s[server]\ntotal_allocated_memory = 0\n", base);
-	CHECK(load(text, "/d") == RR_ERR_INVALID && strstr(err, "total_allocated_memory") != NULL);
-	snprintf(text, sizeof(text), "%s[server]\ntotal_extension_memory = 0\n", base);
-	CHECK(load(text, "/d") == RR_ERR_INVALID && strstr(err, "total_extension_memory") != NULL);
-	snprintf(text, sizeof(text), "%s[server]\ntotal_extension_memory = AUTO\n", base);
+	snprintf(text, sizeof(text), "%s[server]\nmax_allocated_memory = 0\n", base);
+	CHECK(load(text, "/d") == RR_ERR_INVALID && strstr(err, "max_allocated_memory") != NULL);
+	snprintf(text, sizeof(text), "%s[server]\nmax_extension_memory = 0\n", base);
+	CHECK(load(text, "/d") == RR_ERR_INVALID && strstr(err, "max_extension_memory") != NULL);
+	snprintf(text, sizeof(text), "%s[server]\nmax_extension_memory = AUTO\n", base);
 	CHECK(load(text, "/d") == RR_ERR_INVALID);
 
-	const char *bad[] = {"[server]\ntotal_allocated_memory = 255MB\n",
-	                     "[server]\ntotal_allocated_memory = 1GB\ntotal_extension_memory = 1GB\n",
-	                     "[server]\ntotal_allocated_memory = 1GB\ntotal_extension_memory = 2GB\n"};
-	const char *named[] = {"total_allocated_memory", "total_extension_memory",
-	                       "total_extension_memory"};
+	const char *bad[] = {"[server]\nmax_allocated_memory = 255MB\n",
+	                     "[server]\nmax_allocated_memory = 1GB\nmax_extension_memory = 1GB\n",
+	                     "[server]\nmax_allocated_memory = 1GB\nmax_extension_memory = 2GB\n"};
+	const char *named[] = {"max_allocated_memory", "max_extension_memory", "max_extension_memory"};
 
 	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
 		snprintf(text, sizeof(text), "%s%s", base, bad[i]);
@@ -1103,19 +1106,19 @@ static int test_memory_settings(void)
 	}
 
 	/* Both need a restart, and a change shows as old and new text. */
-	CHECK(rr_config_reload_class("server", "total_allocated_memory") == RR_RELOAD_RESTART);
-	CHECK(rr_config_reload_class("server", "total_extension_memory") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "max_allocated_memory") == RR_RELOAD_RESTART);
+	CHECK(rr_config_reload_class("server", "max_extension_memory") == RR_RELOAD_RESTART);
 
 	static rr_config_t other;
 	rr_config_change_t chg[8];
 
-	snprintf(text, sizeof(text), "%s[server]\ntotal_allocated_memory = 1GB\n", base);
+	snprintf(text, sizeof(text), "%s[server]\nmax_allocated_memory = 1GB\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	other = cfg;
-	snprintf(text, sizeof(text), "%s[server]\ntotal_allocated_memory = auto\n", base);
+	snprintf(text, sizeof(text), "%s[server]\nmax_allocated_memory = auto\n", base);
 	CHECK(load(text, "/d") == RR_OK);
 	CHECK(rr_config_diff(&other, &cfg, chg, 8) == 1);
-	CHECK(strcmp(chg[0].name, "total_allocated_memory") == 0 && chg[0].cls == RR_RELOAD_RESTART);
+	CHECK(strcmp(chg[0].name, "max_allocated_memory") == 0 && chg[0].cls == RR_RELOAD_RESTART);
 	CHECK(strcmp(chg[0].old_value, "1073741824 bytes") == 0 &&
 	      strcmp(chg[0].new_value, "auto") == 0);
 	return 0;
@@ -1143,12 +1146,12 @@ static int test_memory_plan(void)
 
 	/* Auto on a machine that is too small. */
 	CHECK(rr_config_memory_plan(&g, 300 * mb, 300 * mb, &p, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "total_allocated_memory") != NULL);
+	CHECK(strstr(err, "max_allocated_memory") != NULL);
 
 	/* An explicit total above the machine is refused, below it is kept. */
-	g.total_allocated_memory = 8 * gb;
+	g.max_allocated_memory = 8 * gb;
 	CHECK(rr_config_memory_plan(&g, 4 * gb, 4 * gb, &p, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "total_allocated_memory") != NULL && strstr(err, "larger") != NULL);
+	CHECK(strstr(err, "max_allocated_memory") != NULL && strstr(err, "larger") != NULL);
 	CHECK(rr_config_memory_plan(&g, 8 * gb, 8 * gb, &p, err, sizeof(err)) == RR_OK);
 	CHECK(p.total == 8 * gb);
 
@@ -1157,22 +1160,22 @@ static int test_memory_plan(void)
 	CHECK(p.over_available);
 
 	/* The pool must stay below the total, whether explicit or from auto. */
-	g.total_extension_memory = 8 * gb;
+	g.max_extension_memory = 8 * gb;
 	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_ERR_INVALID);
-	CHECK(strstr(err, "total_extension_memory") != NULL);
-	g.total_extension_memory = 0;
-	g.total_allocated_memory = 256 * mb;
+	CHECK(strstr(err, "max_extension_memory") != NULL);
+	g.max_extension_memory = 0;
+	g.max_allocated_memory = 256 * mb;
 	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_OK);
 	CHECK(p.pool == 32 * mb);
-	g.total_allocated_memory = 0;
-	g.total_extension_memory = 12 * gb;
+	g.max_allocated_memory = 0;
+	g.max_extension_memory = 12 * gb;
 	CHECK(rr_config_memory_plan(&g, 16 * gb, 16 * gb, &p, err, sizeof(err)) == RR_ERR_INVALID);
 
 	/* Unknown machine memory: auto fails, explicit values skip the machine checks. */
-	g.total_extension_memory = 0;
+	g.max_extension_memory = 0;
 	CHECK(rr_config_memory_plan(&g, 0, 0, &p, err, sizeof(err)) == RR_ERR_INVALID);
-	g.total_allocated_memory = 2 * gb;
-	g.total_extension_memory = 100 * mb;
+	g.max_allocated_memory = 2 * gb;
+	g.max_extension_memory = 100 * mb;
 	CHECK(rr_config_memory_plan(&g, 0, 0, &p, err, sizeof(err)) == RR_OK);
 	CHECK(p.total == 2 * gb && p.pool == 100 * mb && !p.over_available);
 	return 0;

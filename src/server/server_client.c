@@ -1774,8 +1774,8 @@ bool rr_srvcl_memory_fits(const rr_global_config_t *g, uint32_t in_flight)
 
 	RR_LOG_ERROR("client requests in flight may hold more than the memory: %llu connections x "
 	             "(client_max_in_flight = %u - 1) x (%llu + client_large_publish_threshold = %u) + "
-	             "client_large_publish_memory = %llu bytes is above total_allocated_memory = %llu "
-	             "minus total_extension_memory = %llu bytes",
+	             "client_large_publish_memory = %llu bytes is above max_allocated_memory = %llu "
+	             "minus max_extension_memory = %llu bytes",
 	             (unsigned long long) places, (unsigned) in_flight, (unsigned long long) slot,
 	             (unsigned) g->client_large_publish_threshold, (unsigned long long) large,
 	             (unsigned long long) g->memory_total_bytes,

@@ -134,20 +134,20 @@ static rr_status_t validate_global(const rr_global_config_t *g, char *err, size_
 		            (unsigned) g->reserved_admin_connections);
 	}
 
-	if (g->total_allocated_memory != 0 && g->total_allocated_memory < RR_TOTAL_MEMORY_MIN) {
+	if (g->max_allocated_memory != 0 && g->max_allocated_memory < RR_TOTAL_MEMORY_MIN) {
 		return fail(err, err_len,
-		            "total_allocated_memory must be auto or at least 256 MB "
-		            "(total_allocated_memory = %llu)",
-		            (unsigned long long) g->total_allocated_memory);
+		            "max_allocated_memory must be auto or at least 256 MB "
+		            "(max_allocated_memory = %llu)",
+		            (unsigned long long) g->max_allocated_memory);
 	}
 
-	if (g->total_allocated_memory != 0 && g->total_extension_memory >= g->total_allocated_memory &&
-	    g->total_extension_memory != 0) {
+	if (g->max_allocated_memory != 0 && g->max_extension_memory >= g->max_allocated_memory &&
+	    g->max_extension_memory != 0) {
 		return fail(err, err_len,
-		            "total_extension_memory must be smaller than total_allocated_memory "
-		            "(total_extension_memory = %llu, total_allocated_memory = %llu)",
-		            (unsigned long long) g->total_extension_memory,
-		            (unsigned long long) g->total_allocated_memory);
+		            "max_extension_memory must be smaller than max_allocated_memory "
+		            "(max_extension_memory = %llu, max_allocated_memory = %llu)",
+		            (unsigned long long) g->max_extension_memory,
+		            (unsigned long long) g->max_allocated_memory);
 	}
 
 	if (g->admin_principal[0] != '\0' && !principal_valid(g->admin_principal)) {

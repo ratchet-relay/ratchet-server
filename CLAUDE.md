@@ -69,8 +69,8 @@ this order.
 
 **Bounded, accounted memory:** Every new in-memory structure needs a stated
 size per entry and a bound at realistic scale. Large or data-dependent buffers
-should be charged to the memory budget of their subsystem (`total_allocated_memory`,
-`total_extension_memory` or a per-tag limit), not left uncharged.
+should be charged to the memory budget of their subsystem (`max_allocated_memory`,
+`max_extension_memory` or a per-tag limit), not left uncharged.
 
 **Feature-off cost is zero:** Users who do not enable a feature or extension must not pay
 for it. Gate new bookkeeping on the feature (or on its
@@ -211,7 +211,7 @@ The server uses POSIX.1-2008 for these. The build defines `_POSIX_C_SOURCE=20080
 - Do not call `malloc`, `calloc`, `realloc`, `free`, or `strdup` outside `src/core/mem.c`. The `no_raw_alloc` test fails the build if you do.
 - Pick the `rr_mem_tag_t` of the owning subsystem for every allocation. Add a new tag when a new subsystem needs one.
 - Every allocation can fail on the limit. Check for `NULL` and return `RR_ERR_NOMEM`.
-- Two memory settings exist, in `[server]`: `total_allocated_memory` and `total_extension_memory`. `rrd` sets `rr_mem_set_limit(total - pool)` and `rr_mem_set_tag_limit(RR_MEM_EXT, pool)`: the `RR_MEM_EXT` tag is not in the global counter. Other subsystems may add their own tag limits later. The library default is 0, unlimited, so tests are not limited.
+- Two memory settings exist, in `[server]`: `max_allocated_memory` and `max_extension_memory`. `rrd` sets `rr_mem_set_limit(total - pool)` and `rr_mem_set_tag_limit(RR_MEM_EXT, pool)`: the `RR_MEM_EXT` tag is not in the global counter. Other subsystems may add their own tag limits later. The library default is 0, unlimited, so tests are not limited.
 - On the hot path, do not call `rr_alloc` per object. Use `rr_pool_t` for fixed-size objects and `rr_arena_t` for data with one lifetime.
 - A pool or arena has one owner thread. Other threads return pool slots with `rr_pool_put_remote`.
 - Give every pool and arena a maximum size. A full pool returns `NULL`. The caller returns `RR_ERR_NOMEM`.

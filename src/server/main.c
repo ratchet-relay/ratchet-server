@@ -220,8 +220,8 @@ static bool apply_memory_limits(rr_global_config_t *g, rr_memory_plan_t *plan)
 	}
 
 	if (plan->over_available) {
-		RR_LOG_WARN("total_allocated_memory is larger than the memory available now "
-		            "(total_allocated_memory = %llu MB, available = %llu MB)",
+		RR_LOG_WARN("max_allocated_memory is larger than the memory available now "
+		            "(max_allocated_memory = %llu MB, available = %llu MB)",
 		            (unsigned long long) (plan->total / MB_BYTES),
 		            (unsigned long long) (available / MB_BYTES));
 	}
@@ -231,7 +231,7 @@ static bool apply_memory_limits(rr_global_config_t *g, rr_memory_plan_t *plan)
 	g->memory_total_bytes = plan->total;
 	rr_mem_set_tag_limit(RR_MEM_EXT, plan->pool);
 	RR_LOG_INFO(
-	    "memory (total_allocated_memory = %llu MB, total_extension_memory = %llu MB, "
+	    "memory (max_allocated_memory = %llu MB, max_extension_memory = %llu MB, "
 	    "machine = %llu MB, available = %llu MB)",
 	    (unsigned long long) (plan->total / MB_BYTES), (unsigned long long) (plan->pool / MB_BYTES),
 	    (unsigned long long) (detected / MB_BYTES), (unsigned long long) (available / MB_BYTES));
