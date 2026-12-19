@@ -38,6 +38,29 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-19 · PR 390 · Protocol, C API and server behavior: REDIRECT names the group and the role, max_redirects 0 does not follow
+
+- Protocol: `REDIRECT` is request id (4), term (8), group id (4), port (2), role (1), host length
+  (1), host. `RR_NET_REDIRECT_FIXED` is 20, was 15. Group id 0 is the cluster group, else the data
+  group of the request; a request for a topic that does not exist, or without a right on it, names
+  the default group (1), as it is sent there. Role `RR_NET_REDIRECT_LEADER` (1): the target leads
+  the group; `RR_NET_REDIRECT_MEMBER` (2): another member that serves the request (a subscription
+  or a sample). A decoder refuses any other role.
+- Server behavior: a member that a node picks for a reader and that leads the group is now named
+  with role 1, so a client never takes a follower for the leader.
+- C API: `rrc_options_set_max_redirects` 0 now means do not follow (was: 5). A new options object
+  holds 5. With 0, a request that gets a `REDIRECT` returns `RRC_ERR_REDIRECT`, keeps the link
+  open, and `rrc_redirect_target` names the node. `rrc_consumer_open` refuses 0 with
+  `RRC_ERR_ARG`: the server picks the node that serves a consumer.
+- C API: `rrc_redirect_target` now gives the last `REDIRECT` the connection got, followed or not;
+  before, only one that `rrc_publish_poll` gave. New `rrc_redirect_group` (`RRC_GROUP_NONE` with
+  none), `rrc_redirect_term` (0 with none) and `rrc_redirect_leads` (1 when the target leads the
+  group). A `REDIRECT` whose request id is not the request's is `RRC_ERR_PROTOCOL`.
+- C API: the text of `RRC_ERR_REDIRECT` is "the node does not serve the request and named another".
+- Impact: required. An SDK decodes the new `REDIRECT` layout and keeps a route only from role 1,
+  by group, keeping the higher term. An SDK that set max_redirects 0 to mean the default sets 5.
+  Optional: keep one connection per node and do not follow, using the group and role.
+
 ### 2026-12-18 · PR 359 · Protocol, C API and server behavior: protocol version negotiation, VERSION_REFUSED, deprecation in SERVER_HELLO
 
 - Protocol: the `CLIENT_HELLO` version is the highest version the client speaks. The `SERVER_HELLO`

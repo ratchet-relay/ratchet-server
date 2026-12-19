@@ -8960,14 +8960,36 @@ static int error_of(const ask_t *a, uint32_t rid)
 	return e.code;
 }
 
-/* True when the reply to rid is a REDIRECT to node i in term. */
-static bool redirected_to(const ask_t *a, uint32_t rid, int i, uint64_t term)
+/* True when the reply to rid is a REDIRECT of group to node i in term, with role. */
+static bool redirected_in(const ask_t *a, uint32_t rid, uint32_t group, int i, uint64_t term,
+                          uint8_t role)
 {
 	rr_net_redirect_t r;
 
 	return a->reply_type == RR_NET_FRAME_REDIRECT &&
 	       rr_net_redirect_decode(a->reply, a->reply_len, &r) == RR_OK && r.request_id == rid &&
-	       r.port == ports[i] && strcmp(r.host, "127.0.0.1") == 0 && r.term == term;
+	       r.port == ports[i] && strcmp(r.host, "127.0.0.1") == 0 && r.term == term &&
+	       r.group_id == group && r.role == role;
+}
+
+/* True when the reply to rid is a REDIRECT to node i in term, as the leader of group 2. */
+static bool redirected_to(const ask_t *a, uint32_t rid, int i, uint64_t term)
+{
+	return redirected_in(a, rid, 2, i, term, RR_NET_REDIRECT_LEADER);
+}
+
+/* 1 when the reply is a REDIRECT of group 2 whose target leads it, 0 for another member, else -1.
+ */
+static int g2_redirect_leads(const ask_t *a)
+{
+	rr_net_redirect_t r;
+
+	if (a->reply_type != RR_NET_FRAME_REDIRECT ||
+	    rr_net_redirect_decode(a->reply, a->reply_len, &r) != RR_OK || r.group_id != 2) {
+		return -1;
+	}
+
+	return r.role == RR_NET_REDIRECT_LEADER ? 1 : 0;
 }
 
 /* The founder that leads group 2, and its term in the report of it that node 4 keeps. */
@@ -9262,7 +9284,7 @@ static int test_group_elsewhere(void)
 
 		int to = redirect_target(&a, rid, &got);
 
-		CHECK(to >= 0 && got == 0);
+		CHECK(to >= 0 && got == 0 && g2_redirect_leads(&a) == 0);
 		seen[to]++;
 	}
 
@@ -9280,7 +9302,7 @@ static int test_group_elsewhere(void)
 
 		int to = redirect_target(&a, rid, &got);
 
-		CHECK(to >= 0 && to != sick);
+		CHECK(to >= 0 && to != sick && g2_redirect_leads(&a) == 0);
 	}
 
 	for (int i = 0; i < NODES; i++) {
@@ -9514,7 +9536,7 @@ static int test_group_elsewhere_read(void)
 
 		int to = redirect_target(&a, rid, &got);
 
-		CHECK(to >= 0 && got == term);
+		CHECK(to >= 0 && got == term && g2_redirect_leads(&a) == (to == g2));
 		seen[to]++;
 	}
 
@@ -9533,7 +9555,7 @@ static int test_group_elsewhere_read(void)
 
 		int to = redirect_target(&a, rid, &got);
 
-		CHECK(to >= 0 && to != shut);
+		CHECK(to >= 0 && to != shut && g2_redirect_leads(&a) == (to == g2));
 	}
 
 	CHECK(inject_closed(3, shut, 9) == 0);
@@ -9544,7 +9566,7 @@ static int test_group_elsewhere_read(void)
 
 		int to = redirect_target(&a, rid, &got);
 
-		CHECK(to >= 0);
+		CHECK(to >= 0 && g2_redirect_leads(&a) == (to == g2));
 		seen[to]++;
 	}
 
@@ -9561,7 +9583,7 @@ static int test_group_elsewhere_read(void)
 
 		int to = redirect_target(&a, rid, &got);
 
-		CHECK(to >= 0 && to != sick);
+		CHECK(to >= 0 && to != sick && g2_redirect_leads(&a) == (to == g2));
 	}
 
 	/* No healthy member: the leader. */
@@ -11321,7 +11343,10 @@ static int test_default_group_closed(void)
 	for (int n = 0; n < 2; n++) {
 		for (int kind = 0; kind < KINDS; kind++, rid++) {
 			CHECK(ask_kind(&a, kind, rid, names[n], &info) == 0 && ask(x, "admin", &a) == 0);
-			CHECK(redirected_to(&a, rid, kind < KIND_WRITES ? leader : other, term));
+			CHECK(kind < KIND_WRITES ? redirected_in(&a, rid, RR_GROUP_DEFAULT_ID, leader, term,
+			                                         RR_NET_REDIRECT_LEADER)
+			                         : redirected_in(&a, rid, RR_GROUP_DEFAULT_ID, other, term,
+			                                         RR_NET_REDIRECT_MEMBER));
 		}
 	}
 
@@ -11330,7 +11355,8 @@ static int test_default_group_closed(void)
 
 	CHECK(ask_publish(&a, rid, "orders", 9) == 0);
 	rr_net_publish_head_encode(&two, a.body);
-	CHECK(ask(x, "admin", &a) == 0 && redirected_to(&a, rid++, leader, term));
+	CHECK(ask(x, "admin", &a) == 0 &&
+	      redirected_in(&a, rid++, RR_GROUP_DEFAULT_ID, leader, term, RR_NET_REDIRECT_LEADER));
 
 	/* A real drop or alter of a name in no table is the cluster leader's to refuse. */
 	rr_net_topic_drop_t dr = {.request_id = rid};
@@ -11354,7 +11380,7 @@ static int test_default_group_closed(void)
 	/* Twice more for a reader: the turn never comes to this node or to the leader. */
 	for (int k = 0; k < 4; k++, rid++) {
 		CHECK(ask_kind(&a, 6 + k % 2, rid, "orders", &info) == 0 && ask(x, "admin", &a) == 0);
-		CHECK(redirected_to(&a, rid, other, term));
+		CHECK(redirected_in(&a, rid, RR_GROUP_DEFAULT_ID, other, term, RR_NET_REDIRECT_MEMBER));
 	}
 
 	/* Without the right: DENIED, whether the topic exists or not. */
@@ -11377,7 +11403,7 @@ static int test_default_group_closed(void)
 
 	for (int kind = 0; kind < KINDS; kind++, rid++) {
 		CHECK(ask_kind(&a, kind, rid, "orders", &info) == 0 && ask(x, "admin", &a) == 0);
-		CHECK(redirected_to(&a, rid, leader, term));
+		CHECK(redirected_in(&a, rid, RR_GROUP_DEFAULT_ID, leader, term, RR_NET_REDIRECT_LEADER));
 	}
 
 	/* No report names a leader: a write goes to the member that is left, the healthy one. */
@@ -11385,7 +11411,7 @@ static int test_default_group_closed(void)
 
 	for (int kind = 0; kind < KINDS; kind++, rid++) {
 		CHECK(ask_kind(&a, kind, rid, "orders", &info) == 0 && ask(x, "admin", &a) == 0);
-		CHECK(redirected_to(&a, rid, leader, 0));
+		CHECK(redirected_in(&a, rid, RR_GROUP_DEFAULT_ID, leader, 0, RR_NET_REDIRECT_MEMBER));
 	}
 
 	/* No member to name: BUSY from every request. */

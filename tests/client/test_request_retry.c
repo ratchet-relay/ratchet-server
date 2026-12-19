@@ -39,11 +39,17 @@ static uint8_t drop_ok_2[RR_NET_TOPIC_DROP_OK_FIXED + RR_NET_TOPIC_NAME_BYTES];
 static size_t drop_ok_2_len;
 static uint8_t redirect[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
 static size_t redirect_len;
+static uint8_t redirect_other_id[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
+static size_t redirect_other_id_len;
 
 typedef struct run {
 	rrc_status_t st;
 	int server_error;
 	rrc_status_t next_st; /* a second drop on the same connection, when asked for */
+	uint32_t group;       /* the last REDIRECT after the first drop */
+	uint64_t term;
+	int leads;
+	uint16_t target_port; /* 0 with no target */
 } run_t;
 
 /* TOPIC_DROP dry runs against the script, with max_redirects redirects: one, or two with next. */
@@ -64,6 +70,18 @@ static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max
 	rrc_options_free(o);
 	out->st = rrc_topic_drop(c, "orders", 1, &info);
 	out->server_error = rrc_last_server_error(c);
+	out->group = rrc_redirect_group(c);
+	out->term = rrc_redirect_term(c);
+	out->leads = rrc_redirect_leads(c);
+
+	const char *host = NULL;
+
+	out->target_port = 0;
+
+	if (rrc_redirect_target(c, &host, &out->target_port) != RRC_OK) {
+		out->target_port = 0;
+	}
+
 	out->next_st = next ? rrc_topic_drop(c, "orders", 1, &info) : RRC_OK;
 	rrc_close(c);
 	CHECK(fs_join(fs) == 0);
@@ -73,12 +91,18 @@ static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max
 /* Listen, and point the redirect at this server. */
 static int listen_here(fs_t *fs)
 {
-	rr_net_redirect_t to = {1, 3, 0, "127.0.0.1"};
+	rr_net_redirect_t to = {.request_id = 1,
+	                        .term = 3,
+	                        .host = "127.0.0.1",
+	                        .group_id = 7,
+	                        .role = RR_NET_REDIRECT_LEADER};
 
 	memset(fs, 0, sizeof(*fs));
 	CHECK(fs_listen(fs) == 0);
 	to.port = fs->port;
 	CHECK(rr_net_redirect_encode(&to, redirect, &redirect_len) == RR_OK);
+	to.request_id = 9;
+	CHECK(rr_net_redirect_encode(&to, redirect_other_id, &redirect_other_id_len) == RR_OK);
 	return 0;
 }
 
@@ -134,6 +158,47 @@ static int test_redirect_then_no_leader(void)
 
 	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, false, &r) == 0);
 	CHECK(r.st == RRC_ERR_SERVER && r.server_error == RRC_SRV_NO_LEADER);
+
+	/* The redirect that was followed stays readable. */
+	CHECK(r.group == 7 && r.term == 3 && r.leads == 1 && r.target_port == fs.port);
+	return 0;
+}
+
+/* max_redirects 0: the redirect comes back and the link stays for the next request. */
+static int test_no_follow(void)
+{
+	fs_t fs;
+	run_t r;
+
+	CHECK(listen_here(&fs) == 0);
+
+	const fs_step_t steps[] = {ACCEPT(),
+	                           EXPECT(),
+	                           SEND(RR_NET_FRAME_REDIRECT, redirect, redirect_len),
+	                           EXPECT(),
+	                           SEND(RR_NET_FRAME_TOPIC_DROP_OK, drop_ok_2, drop_ok_2_len),
+	                           END()};
+
+	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 0, true, &r) == 0);
+	CHECK(r.st == RRC_ERR_REDIRECT && r.server_error == RRC_SRV_NONE && r.next_st == RRC_OK);
+	CHECK(r.group == 7 && r.term == 3 && r.leads == 1 && r.target_port == fs.port);
+	return 0;
+}
+
+/* A REDIRECT for another request is a broken stream, never followed. */
+static int test_redirect_other_id(void)
+{
+	fs_t fs;
+	run_t r;
+
+	CHECK(listen_here(&fs) == 0);
+
+	const fs_step_t steps[] = {
+	    ACCEPT(), EXPECT(), SEND(RR_NET_FRAME_REDIRECT, redirect_other_id, redirect_other_id_len),
+	    END()};
+
+	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 5, false, &r) == 0);
+	CHECK(r.st == RRC_ERR_PROTOCOL && r.group == RRC_GROUP_NONE && r.target_port == 0);
 	return 0;
 }
 
@@ -154,6 +219,9 @@ static int test_no_leader_then_ok(void)
 
 	CHECK(run_drop(&fs, steps, sizeof(steps) / sizeof(steps[0]), 1, true, &r) == 0);
 	CHECK(r.st == RRC_ERR_SERVER && r.server_error == RRC_SRV_NO_LEADER && r.next_st == RRC_OK);
+	CHECK(r.group == RRC_GROUP_NONE && r.term == 0 && r.leads == 0 && r.target_port == 0);
+	CHECK(rrc_redirect_group(NULL) == RRC_GROUP_NONE && rrc_redirect_term(NULL) == 0 &&
+	      rrc_redirect_leads(NULL) == 0);
 	return 0;
 }
 
@@ -271,6 +339,8 @@ int main(void)
 	CHECK(test_refusal_once(stopping, RRC_SRV_STOPPING) == 0);
 	CHECK(test_redirect_loop() == 0);
 	CHECK(test_redirect_then_no_leader() == 0);
+	CHECK(test_no_follow() == 0);
+	CHECK(test_redirect_other_id() == 0);
 	CHECK(test_no_leader_then_ok() == 0);
 	CHECK(test_timeout_reopens() == 0);
 	CHECK(test_stale_error_read_timeout() == 0);

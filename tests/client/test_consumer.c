@@ -1447,7 +1447,11 @@ static int fake_open_gives(const fs_step_t *steps, size_t count, uint32_t max_re
 static int test_fake_open(void)
 {
 	fs_t fs;
-	rr_net_redirect_t to = {1, 3, 0, "127.0.0.1"};
+	rr_net_redirect_t to = {.request_id = 1,
+	                        .term = 3,
+	                        .host = "127.0.0.1",
+	                        .group_id = 7,
+	                        .role = RR_NET_REDIRECT_MEMBER};
 	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
 	uint8_t e1[RR_NET_ERROR_BYTES];
 	uint8_t redirect[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
@@ -1473,7 +1477,7 @@ static int test_fake_open(void)
 	/* A refused hello gives its code, with or without a place for it, and no consumer. */
 	error_body(e0, 0, RR_NET_ERR_STOPPING);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(hello_refused, 1, 0, RRC_ERR_SERVER, RRC_SRV_STOPPING, &fs) == 0);
+	CHECK(fake_open_gives(hello_refused, 1, 5, RRC_ERR_SERVER, RRC_SRV_STOPPING, &fs) == 0);
 	CHECK(fs_listen(&fs) == 0);
 	CHECK(fs_start(&fs, FAKE_ROOT "/server.crt", FAKE_ROOT "/server.key", FAKE_ROOT "/ca.crt",
 	               hello_refused, 1) == 0);
@@ -1491,7 +1495,7 @@ static int test_fake_open(void)
 	/* A refusal gives its code, and no consumer. */
 	error_body(e1, 1, RR_NET_ERR_DENIED);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(refused, 3, 0, RRC_ERR_SERVER, RRC_SRV_DENIED, &fs) == 0);
+	CHECK(fake_open_gives(refused, 3, 5, RRC_ERR_SERVER, RRC_SRV_DENIED, &fs) == 0);
 
 	/* BUSY and NO_LEADER come back after one SUBSCRIBE, redirects left or not: open again. */
 	error_body(e1, 1, RR_NET_ERR_BUSY);
@@ -1504,13 +1508,13 @@ static int test_fake_open(void)
 	/* A grant the library cannot hold: no messages per batch, or more than the protocol has. */
 	sub_ok(ok, 1, 5, 0);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(granted, 3, 0, RRC_ERR_PROTOCOL, RRC_SRV_NONE, &fs) == 0);
+	CHECK(fake_open_gives(granted, 3, 5, RRC_ERR_PROTOCOL, RRC_SRV_NONE, &fs) == 0);
 	sub_ok(ok, 1, 5, RR_NET_BATCH_COUNT_MAX + 1u);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(granted, 3, 0, RRC_ERR_PROTOCOL, RRC_SRV_NONE, &fs) == 0);
+	CHECK(fake_open_gives(granted, 3, 5, RRC_ERR_PROTOCOL, RRC_SRV_NONE, &fs) == 0);
 	sub_ok(ok, 1, 5, RR_NET_BATCH_COUNT_MAX);
 	CHECK(fs_listen(&fs) == 0);
-	CHECK(fake_open_gives(granted, 3, 0, RRC_OK, RRC_SRV_NONE, &fs) == 0);
+	CHECK(fake_open_gives(granted, 3, 5, RRC_OK, RRC_SRV_NONE, &fs) == 0);
 
 	/* A server that keeps redirecting to itself: the open gives up after max_redirects. */
 	CHECK(fs_listen(&fs) == 0);
@@ -3068,6 +3072,12 @@ static int test_open_args(void)
 	rrc_node_addrs_free(nodes);
 	CHECK(rrc_consumer_open(u.o, "orders", "app", copts, &c, &code) == RRC_ERR_IO);
 	CHECK(rrc_consumer_options_set_nodes(copts, NULL) == RRC_OK);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", copts, &c, &code) == RRC_ERR_IO);
+
+	/* A consumer must follow the server to the node that serves it: max_redirects 0 is refused. */
+	CHECK(rrc_options_set_max_redirects(u.o, 0) == RRC_OK);
+	CHECK(rrc_consumer_open(u.o, "orders", "app", copts, &c, &code) == RRC_ERR_ARG && c == NULL);
+	CHECK(rrc_options_set_max_redirects(u.o, 1) == RRC_OK);
 	CHECK(rrc_consumer_open(u.o, "orders", "app", copts, &c, &code) == RRC_ERR_IO);
 
 	/* The node of opts is kept for a reconnect: up to the DNS limit. */

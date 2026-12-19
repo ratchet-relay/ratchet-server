@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <stdio.h>
 #include <string.h>
 
 #include "client_conn_internal.h"
@@ -81,7 +82,8 @@ rrc_status_t rrc_connect_ex(const rrc_options_t *opts, rrc_conn_t **out, int *se
 	c->ca_file = rrci_str_copy(opts->ca_file);
 	c->server_id = rrci_str_copy(opts->server_id);
 	c->timeout_ms = opts->timeout_ms != 0 ? opts->timeout_ms : RRC_TIMEOUT_MS_DEFAULT;
-	c->max_redirects = opts->max_redirects != 0 ? opts->max_redirects : RRC_REDIRECTS_DEFAULT;
+	c->max_redirects = opts->max_redirects;
+	c->redirect_group = RRC_GROUP_NONE;
 	c->next_id = 1;
 
 	rrc_status_t rc = RRC_OK;
@@ -161,6 +163,30 @@ void rrc_protocol_versions(rrc_versions_t *out)
 const rrc_rejection_t *rrc_last_rejection(const rrc_conn_t *c)
 {
 	return &c->rejection;
+}
+
+void rrci_redirect_keep(rrc_conn_t *c, const rr_net_redirect_t *r)
+{
+	snprintf(c->redirect_host, sizeof(c->redirect_host), "%s", r->host);
+	c->redirect_port = r->port;
+	c->redirect_group = r->group_id;
+	c->redirect_term = r->term;
+	c->redirect_leads = r->role == RR_NET_REDIRECT_LEADER;
+}
+
+uint32_t rrc_redirect_group(const rrc_conn_t *c)
+{
+	return c != NULL ? c->redirect_group : RRC_GROUP_NONE;
+}
+
+uint64_t rrc_redirect_term(const rrc_conn_t *c)
+{
+	return c != NULL && c->redirect_group != RRC_GROUP_NONE ? c->redirect_term : 0;
+}
+
+int rrc_redirect_leads(const rrc_conn_t *c)
+{
+	return c != NULL && c->redirect_group != RRC_GROUP_NONE && c->redirect_leads ? 1 : 0;
 }
 
 rrc_status_t rrc_redirect_target(const rrc_conn_t *c, const char **host, uint16_t *port)

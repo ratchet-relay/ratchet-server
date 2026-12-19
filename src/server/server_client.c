@@ -75,9 +75,9 @@ void rr_srvcl_complete(struct rr_server *srv, client_req_t *req)
 	RR_UNUSED(st);
 }
 
-/* Fill reply with a REDIRECT to the member. False when it has no usable address. */
-static bool redirect_frame(uint64_t term, uint32_t request_id, rr_net_client_reply_t *reply,
-                           const rr_consensus_member_t *m)
+/* Fill reply with a REDIRECT to the member of the group. False when it has no usable address. */
+static bool redirect_frame(uint64_t term, uint32_t group_id, uint8_t role, uint32_t request_id,
+                           rr_net_client_reply_t *reply, const rr_consensus_member_t *m)
 {
 	rr_net_redirect_t r = {0};
 	size_t len = 0;
@@ -88,6 +88,8 @@ static bool redirect_frame(uint64_t term, uint32_t request_id, rr_net_client_rep
 
 	r.request_id = request_id;
 	r.term = term;
+	r.group_id = group_id;
+	r.role = role;
 	r.port = m->port;
 	memcpy(r.host, m->host, strlen(m->host));
 
@@ -110,7 +112,8 @@ void rr_srvcl_redirect_group(rr_server_group_t *g, uint32_t request_id,
 
 	for (size_t i = 0; leader >= 0 && i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
 		if (members[i].id == leader &&
-		    redirect_frame(rr_consensus_term(g->consensus), request_id, reply, &members[i])) {
+		    redirect_frame(rr_consensus_term(g->consensus), g->id, RR_NET_REDIRECT_LEADER,
+		                   request_id, reply, &members[i])) {
 			return;
 		}
 	}
@@ -183,11 +186,13 @@ static void redirect_closed(struct rr_server *srv, uint32_t group_id, bool reade
 	bool to_leader = lead_at < RR_CONSENSUS_MEMBERS_MAX &&
 	                 (!reader || (found == 0 && member_usable(srv, &members[lead_at], group_id)));
 
-	if (to_leader && redirect_frame(term, request_id, reply, &members[lead_at])) {
+	if (to_leader && redirect_frame(term, group_id, RR_NET_REDIRECT_LEADER, request_id, reply,
+	                                &members[lead_at])) {
 		return;
 	}
 
-	if (found == 0 || !redirect_frame(term, request_id, reply, &members[pick[next++ % found]])) {
+	if (found == 0 || !redirect_frame(term, group_id, RR_NET_REDIRECT_MEMBER, request_id, reply,
+	                                  &members[pick[next++ % found]])) {
 		rr_srvcl_set_error(reply, request_id, RR_NET_ERR_BUSY);
 	}
 }
@@ -211,7 +216,8 @@ void rr_srvcl_redirect_elsewhere(struct rr_server *srv, uint32_t group_id, uint3
 	}
 
 	for (size_t i = 0; i < count && i < RR_CONSENSUS_MEMBERS_MAX; i++) {
-		if (members[i].id == leader && redirect_frame(term, request_id, reply, &members[i])) {
+		if (members[i].id == leader && redirect_frame(term, group_id, RR_NET_REDIRECT_LEADER,
+		                                              request_id, reply, &members[i])) {
 			return;
 		}
 	}
@@ -251,10 +257,14 @@ void rr_srvcl_redirect_member(struct rr_server *srv, uint32_t group_id, uint32_t
 	}
 
 	if (!rr_srvhealth_group_leader(srv, group_id, &leader, &term, &age_us)) {
+		leader = 0;
 		term = 0;
 	}
 
-	if (found == 0 || !redirect_frame(term, request_id, reply, &members[pick[next++ % found]])) {
+	const rr_consensus_member_t *to = found != 0 ? &members[pick[next++ % found]] : NULL;
+	uint8_t role = to != NULL && to->id == leader ? RR_NET_REDIRECT_LEADER : RR_NET_REDIRECT_MEMBER;
+
+	if (to == NULL || !redirect_frame(term, group_id, role, request_id, reply, to)) {
 		rr_srvcl_redirect_elsewhere(srv, group_id, request_id, reply);
 	}
 }
@@ -287,8 +297,8 @@ bool rr_srvcl_consumer_redirect(rr_server_group_t *g, uint32_t request_id,
 		return false;
 	}
 
-	return redirect_frame(rr_consensus_term(g->consensus), request_id, reply,
-	                      &members[pick[next++ % found]]);
+	return redirect_frame(rr_consensus_term(g->consensus), g->id, RR_NET_REDIRECT_MEMBER,
+	                      request_id, reply, &members[pick[next++ % found]]);
 }
 
 void rr_srvcl_reply_status(struct rr_server *srv, rr_status_t st, uint32_t request_id,

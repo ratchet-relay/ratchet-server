@@ -29,7 +29,13 @@ rrc_status_t rrc_options_new(rrc_options_t **out)
 	}
 
 	*out = RR_NEW(RR_MEM_CLIENT, rrc_options_t);
-	return *out != NULL ? RRC_OK : RRC_ERR_NOMEM;
+
+	if (*out == NULL) {
+		return RRC_ERR_NOMEM;
+	}
+
+	(*out)->max_redirects = RRC_REDIRECTS_DEFAULT;
+	return RRC_OK;
 }
 
 void rrc_options_free(rrc_options_t *opts)

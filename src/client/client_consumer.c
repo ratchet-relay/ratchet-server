@@ -218,8 +218,9 @@ rrc_status_t rrc_consumer_open(const rrc_options_t *opts, const char *topic, con
 		*server_error = RRC_SRV_NONE;
 	}
 
+	/* The server picks the node that serves a consumer: one that cannot follow never subscribes. */
 	if (out == NULL || !name_valid(topic, RR_NET_TOPIC_NAME_BYTES) ||
-	    !name_valid(name, RRC_SUB_NAME_MAX)) {
+	    !name_valid(name, RRC_SUB_NAME_MAX) || (opts != NULL && opts->max_redirects == 0)) {
 		return RRC_ERR_ARG;
 	}
 
