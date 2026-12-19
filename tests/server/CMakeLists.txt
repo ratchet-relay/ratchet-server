@@ -39,6 +39,7 @@ if(RR_TEST_HOOKS)
 		server_cluster.topic_admin_lagging
 		server_cluster.late_founder
 		server_cluster.checkpoint_writers_held
+		server_cluster.checkpoint_keeps_new_term
 		server_cluster.checkpoint_spread
 		server_cluster.checkpoint_spread_writers_3
 		PROPERTIES LABELS "slow;real_clock")
