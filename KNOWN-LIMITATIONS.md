@@ -273,5 +273,5 @@ checkpoint long.
 What to do: nothing; the peer retries. A drop on a node whose disk is full keeps its tombstone
 folder until a checkpoint can be saved, the same as the files of the dropped topic stayed before.
 
-Fix planned: no. A snapshot could read a dropped topic's files from its tombstone folder, at the
-cost of a source path per file; the window is too short to pay for it today.
+Fix planned: yes, issue 373. The snapshot reads a dropped topic's files from its tombstone folder
+while the server still holds the tombstone.
