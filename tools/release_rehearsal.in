@@ -15,6 +15,8 @@ SOURCE=$ORG/ratchet-server
 REPO=$ORG/ratchet-server-rehearsal
 PACKAGE=ratchet-server-rehearsal
 SECRET=RELEASE_APP_PRIVATE_KEY
+SCOPES="workflow delete_repo read:packages delete:packages"
+POLL=${RR_TEST_REHEARSAL_POLL:-5}
 BANNER="Release rehearsal of ratchet-server, deleted after each run. Not for use."
 
 usage() {
@@ -26,8 +28,9 @@ rehearsal and deleted after it. Run it in a checkout of $SOURCE, logged in with 
 
 Commands:
   up       create $REPO: push the commit (with a banner commit on top) as main,
-           copy the rulesets and RELEASE_APP_ID, give it the app key, disable the scheduled
-           workflows, and print the steps that need a click
+           copy RELEASE_APP_ID, give it the app key, disable the scheduled workflows, wait
+           for the ratchet-release app to be added to it, copy the rulesets, and print the
+           steps that need a click. gh needs the scopes ${SCOPES// /, }
   status   print what exists. Exit 0 when something does, 3 when nothing does
   down     delete everything the rehearsal published: attestations of its release files and
            images, the image package $PACKAGE, the org secret entry and the repository
@@ -75,10 +78,12 @@ probe() {
 	local path=$1 rc
 	shift
 
-	gh api "$path" "$@" 2> "$TMP/err"
+	local out
+	out=$(gh api "$path" "$@" 2> "$TMP/err")
 	rc=$?
 
 	if [ "$rc" -eq 0 ]; then
+		[ -z "$out" ] || printf '%s\n' "$out"
 		return 0
 	fi
 
@@ -99,6 +104,47 @@ partly() {
 	die "$* ($REPO is partly made: run '$PROG down --force')"
 }
 
+# An OAuth token names its scopes; a token without the header (GH_TOKEN of another kind) is
+# left to fail at the call that needs the scope.
+check_scopes() {
+	local have s missing=""
+
+	have=$(gh api -i user 2> /dev/null | tr -d '\r' | sed -n 's/^[Xx]-[Oo]auth-[Ss]copes: *//p')
+	[ -n "$have" ] || return 0
+
+	for s in $SCOPES; do
+		case ", $have," in
+		*", $s,"*) ;;
+		*) missing="$missing,$s" ;;
+		esac
+	done
+
+	[ -z "$missing" ] || die "gh lacks the scopes ${missing#,}: gh auth refresh -h github.com -s ${SCOPES// /,}"
+}
+
+# The source names the ratchet-release app as a bypass actor, and GitHub refuses that until the app
+# is installed on the repository: wait for the click.
+copy_ruleset() {
+	local f=$1 out tries=0 asked=0
+
+	until out=$(api_write POST "repos/$REPO/rulesets" --input "$f" 2>&1); do
+		case $out in
+		*"must be part of the ruleset source or owner organization"*) ;;
+		*) partly "cannot copy the ruleset in $f: $(head -n 1 <<< "$out")" ;;
+		esac
+
+		if [ "$asked" -eq 0 ]; then
+			asked=1
+			echo "Now, by hand: Org settings > GitHub Apps > ratchet-release > Configure: add $REPO"
+			echo "to its repositories. Waiting for it (up to 30 minutes)..."
+		fi
+
+		tries=$((tries + 1))
+		[ "$tries" -lt "$((1800 / POLL))" ] || partly "the ratchet-release app is not on $REPO"
+		sleep "$POLL"
+	done
+}
+
 cmd_up() {
 	local top sha rc app_id banner_sha id
 
@@ -111,6 +157,8 @@ cmd_up() {
 		|| die "no such commit (--commit = $COMMIT)"
 	git -C "$top" cat-file -e "$sha:.github/workflows/release.yml" 2> /dev/null \
 		|| die "$sha has no .github/workflows/release.yml: not a commit of $SOURCE"
+
+	check_scopes
 
 	probe "repos/$REPO" --silent
 	rc=$?
@@ -172,7 +220,9 @@ cmd_up() {
 		url="git@github.com:$REPO.git"
 	fi
 
-	git -C "$top" push -q "$url" "$banner_sha:refs/heads/main" || partly "cannot push main"
+	# gh's token, not a stored one: pushing .github/workflows needs the workflow scope.
+	git -C "$top" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+		push -q "$url" "$banner_sha:refs/heads/main" || partly "cannot push main"
 	echo "main is $banner_sha (banner on $sha)"
 
 	id=$(gh api "repos/$REPO" --jq .id) || partly "cannot read the id of $REPO"
@@ -204,17 +254,15 @@ cmd_up() {
 
 	for f in "$TMP"/ruleset-*.json; do
 		[ -e "$f" ] || continue
-		api_write POST "repos/$REPO/rulesets" --input "$f" --silent \
-			|| partly "cannot copy the ruleset in $f"
+		copy_ruleset "$f"
 	done
 
 	echo "rulesets copied: ${ids//$'\n'/ }"
 	cat <<EOF
 
 Before the run, by hand:
-  1. Org settings > GitHub Apps > ratchet-release > Configure: add $REPO to its repositories.
-  2. https://github.com/$REPO/wiki: create the first page (the wiki has no git repository before).
-  3. https://cla-assistant.io: link $REPO, or the main pull request of a cut waits on license/cla.
+  1. https://github.com/$REPO/wiki: create the first page (the wiki has no git repository before).
+  2. https://cla-assistant.io: link $REPO, or the main pull request of a cut waits on license/cla.
 Then: gh workflow run release.yml --repo $REPO -f version=v0.1.0 -f commit=main
 After: $PROG down --force, and unlink $REPO on cla-assistant.io.
 EOF
