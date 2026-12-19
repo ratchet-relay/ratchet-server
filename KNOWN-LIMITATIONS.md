@@ -93,7 +93,7 @@ Who is affected: an operator whose node has damaged files in one group, or who c
 
 What to do: fix the cause (restore the setting or the file) and restart rrd. To repair damaged
 data from the other copies, repair the node as for a lost copy (above). A few failures that do
-not clear are still tried again every 5 seconds: a block larger than `total_allocated_memory`
+not clear are still tried again every 5 seconds: a block larger than `max_allocated_memory`
 and a disk read error. Alert on degraded health (`rr_health` exit 6), not only on unhealthy
 (exit 7): a held-out group shows only there and in one ERROR line.
 
