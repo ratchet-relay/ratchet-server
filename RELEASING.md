@@ -101,7 +101,10 @@ A line is cut once. When the run fails after the cut, use "Re-run failed jobs"; 
   https://spdx.dev/Document/v2.3` for the SBOM.
 - A keyless cosign signature of the image index and its platform manifests, for admission
   controllers that check cosign signatures. The signer is `image.yml` on `main`: the notes give the
-  `cosign verify` command. A rerun of a failed `publish` job finds the image of its own run (the
+  `cosign verify` command. cosign 3 writes the signature in the Sigstore bundle format: cosign 3
+  verifies it as is, cosign 2.6 or later with `--new-bundle-format`, and an older cosign finds no
+  signature. An admission controller must read bundle-format signatures (in Kyverno, the
+  `SigstoreBundle` type). A rerun of a failed `publish` job finds the image of its own run (the
   same manifests) and attests and signs it; any other image under the version is refused.
 - The page `Release-vX.Y.Z` on the wiki and its row in the wiki page `Releases`.
 - The event `ratchet-server-released` with the tag to each client repository.
