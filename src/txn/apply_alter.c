@@ -37,6 +37,7 @@ rr_status_t rr_apply_settings(rr_apply_t *a, rr_topic_def_t *def, const rr_topic
 
 	/* The writers read none of these settings: their tables keep the old ones. */
 	*def = *next;
+	rr_apply_store_set_def(&a->store, next);
 	a->topics_epoch++;
 	RR_LOG_INFO("topic altered at log index %llu (topic_id = %u, settings version = %u)",
 	            (unsigned long long) index, (unsigned) next->topic_id,

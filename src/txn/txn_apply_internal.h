@@ -13,6 +13,7 @@
 #include "ratchet/txn/apply.h"
 #include "ratchet/txn/idset.h"
 #include "ratchet/txn/topic_marks.h"
+#include "txn_store_internal.h"
 
 /* A sealed file whose index job waits for the job before it. Its ids are still in the part's set.
  */
@@ -23,27 +24,17 @@ typedef struct apply_seal_wait {
 } apply_seal_wait_t;
 
 typedef struct apply_part {
-	rr_segment_t *seg;
-	uint64_t next_offset;
 	rr_idset_t *ids;           /* the ids of the messages of the open file, NULL until the first */
 	const rr_idset_t *pending; /* the ids of the sealed file that a start_seal job holds */
 	apply_seal_wait_t *wait_head; /* oldest first; the job of the head starts when pending ends */
 	apply_seal_wait_t *wait_tail;
-	uint64_t file_bytes; /* the open file once every run made is written. Topics with a def only */
-	uint64_t file_next;  /* the offset after its last message, the same */
 } apply_part_t;
-
-/* An entry whose messages of one topic become visible once its runs are written. */
-typedef struct apply_visible {
-	uint64_t end_seq;
-	uint32_t runs; /* runs not yet written */
-} apply_visible_t;
 
 typedef struct apply_topic {
 	uint32_t id;
 	uint32_t part_count;
 	uint64_t next_seq;
-	rr_topic_marks_t *marks; /* visible is next_seq as of the last finished entry */
+	rr_topic_marks_t *marks;
 	apply_part_t *parts;
 	rr_idset_t *reserved;  /* the ids that prepared transactions hold, NULL until the first */
 	rr_idindex_t **sealed; /* the index of each sealed file in the window, oldest first */
@@ -52,81 +43,7 @@ typedef struct apply_topic {
 	bool has_def;
 	rr_topic_def_t def;         /* valid when has_def */
 	_Atomic uint8_t ext_failed; /* bit i: the extension at def.exts[i] failed its last call */
-	apply_visible_t *vis;       /* entries not yet visible, in commit order, a ring of vis_cap */
-	uint64_t vis_ticket;        /* the ticket of the oldest entry */
-	uint32_t vis_head;
-	uint32_t vis_count;
-	uint32_t vis_cap;
 } apply_topic_t;
-
-/* One message of the entry being applied. Sorted so each partition's messages are contiguous. */
-typedef struct apply_slot {
-	uint32_t topic_idx;
-	uint32_t part;
-	uint64_t seq;
-	uint32_t pos;       /* start of the message in the entry payload */
-	uint32_t rec_bytes; /* size of its segment record */
-} apply_slot_t;
-
-_Static_assert(RR_TXN_ENTRY_MAX_BYTES <= UINT32_MAX, "a payload position fits in a slot");
-
-/* The messages of one partition of one entry, to append to the open file of the partition. */
-typedef struct apply_run {
-	const uint8_t *payload;
-	size_t payload_len;
-	size_t count;
-	uint64_t commit_ts_us;
-	uint64_t base;      /* the offset of the first message */
-	uint64_t end_bytes; /* the file size after the run, 0 for a topic that never rolls */
-	uint64_t ticket;    /* the entry of the topic that the run makes visible */
-	uint32_t topic_idx;
-	uint32_t part;
-	bool roll;          /* start a new file before the append */
-	uint8_t group_role; /* RR_EXT_ROLE_* for the after_roll hook */
-} apply_run_t;
-
-/* What the append of a run needs besides the run: copied into each writer, so it reads no apply. */
-typedef struct apply_wenv {
-	rr_status_t (*roll)(void *ctx, const rr_topic_def_t *def, uint32_t part, rr_segment_t *old,
-	                    rr_segment_t **fresh);
-	void *ctx;
-	uint64_t writeback_bytes; /* 0 is off */
-	uint32_t group_id;
-	rr_status_t (*now)(uint64_t *us); /* the clock of the retry of a stalled run */
-#ifdef RR_TEST_HOOKS
-	rr_status_t (*test_fail)(void *ctx); /* the status a run fails with before it writes */
-	void *test_ctx;
-#endif
-} apply_wenv_t;
-
-typedef struct apply_writer apply_writer_t;
-
-/* A checkpoint whose SYNC barriers are out. Apply thread only. */
-typedef struct apply_ckpt {
-	rr_meta_t cap;       /* the state at index; active bytes come from the acks */
-	uint64_t index;      /* the applied index at the begin */
-	uint64_t generation; /* counts begins: an ack of an earlier one is ignored */
-	uint32_t acks_left;
-	rr_status_t status; /* the first failed sync */
-	bool pending;
-} apply_ckpt_t;
-
-/* A DETACH whose files wait until each writer of a partition with a floor passed the entry. */
-typedef struct apply_detach {
-	uint64_t index; /* the entry */
-	uint32_t topic_id;
-	uint32_t acks_left;
-	uint32_t part_count;
-	uint64_t floors[]; /* part_count values, 0 deletes nothing */
-} apply_detach_t;
-
-/* A drop whose files wait until each writer of the topic passed the entry. */
-typedef struct apply_drop {
-	uint64_t index; /* the entry */
-	uint32_t topic_id;
-	uint32_t acks_left;
-	rr_topic_def_t def;
-} apply_drop_t;
 
 typedef struct apply_prepared {
 	uint64_t index;
@@ -156,7 +73,7 @@ typedef struct apply_decided {
 } apply_decided_t;
 
 struct rr_apply {
-	uint64_t visible_epoch; /* counts the publishes of a visible sequence. Apply thread only */
+	uint64_t visible_epoch; /* counts the drops and detaches. Apply thread only */
 	uint64_t applied_index;
 	uint64_t last_commit_ts_us;
 	bool broken;
@@ -174,9 +91,6 @@ struct rr_apply {
 	rr_group_members_t members;     /* as of applied_index, from FOUNDING_LIST and CONFIG entries */
 	uint64_t founded_index;         /* the FOUNDING_LIST entry applied, 0 before it */
 	uint64_t members_changed_index; /* the last CONFIG entry applied, 0 for none */
-	apply_slot_t *slots;
-	rr_message_view_t *views;
-	size_t scratch_cap; /* messages that slots and views can hold */
 	rr_acl_table_t *acl;
 	uint64_t watch_index;      /* rr_apply_watch: the entry whose outcome is kept, 0 for none */
 	rr_status_t watch_result;  /* its outcome once applied */
@@ -202,29 +116,10 @@ struct rr_apply {
 	apply_result_t *results; /* by log index */
 	size_t result_count;
 	size_t result_cap;
-	uint8_t *segment_buf;     /* not owned, see rr_apply_create */
-	uint64_t writeback_bytes; /* 0 is off */
-	uint8_t *prepare_buf;     /* reused to read a PREPARE payload */
+	uint8_t *prepare_buf; /* reused to read a PREPARE payload */
 	size_t prepare_buf_cap;
-	apply_writer_t *writers;        /* NULL: runs are written inline */
-	_Atomic uint64_t *backlog_used; /* NULL: a full writer is waited on */
-	uint64_t backlog_limit;
-	uint32_t writer_count;
-	apply_detach_t **detaches; /* oldest first */
-	size_t detach_count;
-	size_t detach_cap;
-	apply_drop_t *drops; /* oldest first */
-	size_t drop_count;
-	size_t drop_cap;
-#ifdef RR_TEST_HOOKS
-	rr_status_t (*test_fail)(void *ctx); /* rr_apply_writers_config_t.test_fail, also inline */
-	void *test_ctx;
-#endif
-	apply_ckpt_t ckpt;
+	apply_store_t store;
 };
-
-/* RR_ERR_NOMEM when the memory limit is hit. */
-rr_status_t rr_apply_scratch_reserve(rr_apply_t *a, size_t count);
 
 /* Apply a TOPIC_CREATE entry. See rr_apply_entry. */
 rr_status_t rr_apply_topic_create(rr_apply_t *a, const rr_txlog_entry_t *e);
@@ -303,31 +198,6 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
                               uint64_t commit_ts_us, uint64_t owner, bool copy, uint32_t *dropped);
 
 /*
- * Make the run of the slots first to end of a->slots, which share a topic and a partition. Decides
- * the roll from the projected file size. Apply thread only.
- */
-void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t commit_ts_us,
-                       size_t first, size_t end, uint64_t ticket, apply_run_t *run);
-
-/*
- * Append a run to the partition file *seg, skipping the messages the file already holds. A roll
- * puts the new file in *seg and in *fresh and the old one in *sealed (NULL for none, also on an
- * error): the caller hands it to rr_apply_seal_ids. views holds run->count messages. RR_ERR_CORRUPT
- * when the file does not have the projected size.
- */
-rr_status_t rr_apply_run_exec(const apply_run_t *run, const apply_slot_t *slots, rr_segment_t **seg,
-                              const rr_topic_def_t *def, rr_message_view_t *views,
-                              uint8_t *segment_buf, const apply_wenv_t *env, rr_segment_t **sealed,
-                              rr_segment_t **fresh);
-
-/* Add an entry of the topic that becomes visible at end_seq after runs reports. */
-rr_status_t rr_apply_visible_open(apply_topic_t *t, uint64_t end_seq, uint32_t runs,
-                                  uint64_t *ticket);
-
-/* One run of the entry ticket is written: publish every entry at the front whose runs are. */
-void rr_apply_visible_done(rr_apply_t *a, apply_topic_t *t, uint64_t ticket);
-
-/*
  * Reserve the id of every message of a PREPARE payload for owner (the PREPARE log index), all or
  * none. *conflict is set when an id is already in a window: nothing stays reserved then.
  */
@@ -371,6 +241,13 @@ void rr_apply_topic_free_sealed(apply_topic_t *t);
  */
 void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segment_t *old,
                        uint64_t next_seq);
+
+/* The store sealed a partition file: rr_apply_seal_ids, or close old when the topic is gone. */
+void rr_apply_note_sealed(rr_apply_t *a, uint32_t topic_id, uint32_t part, rr_segment_t *old,
+                          uint64_t next_seq);
+
+/* True once the apply or its store failed: no entry is applied any more. */
+bool rr_apply_stopped(const rr_apply_t *a);
 
 /* Give back the ids that owner reserved with this payload. */
 rr_status_t rr_apply_ids_release(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t owner);

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ratchet/abi/hooks.h"
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/partition.h"
 #include "ratchet/format/setting_payload.h"
@@ -119,11 +120,13 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 			return st;
 		}
 
-		a->slots[*kept].topic_idx = (uint32_t) (t - a->topics);
-		a->slots[*kept].part = part;
-		a->slots[*kept].seq = t->next_seq++;
-		a->slots[*kept].pos = (uint32_t) pos;
-		a->slots[*kept].rec_bytes = (uint32_t) (r.pos - pos - RR_TXN_MSG_PREFIX_BYTES);
+		apply_slot_t *slot = &a->store.slots[*kept];
+
+		slot->topic_idx = (uint32_t) (t - a->topics);
+		slot->part = part;
+		slot->seq = t->next_seq++;
+		slot->pos = (uint32_t) pos;
+		slot->rec_bytes = (uint32_t) (r.pos - pos - RR_TXN_MSG_PREFIX_BYTES);
 		(*kept)++;
 	}
 
@@ -131,13 +134,13 @@ static rr_status_t assign(rr_apply_t *a, rr_txn_reader_t r, uint64_t owner, uint
 }
 
 /* The runs of the topic of a->slots[first], whose slots are sorted by topic then partition. */
-static uint32_t count_runs(const rr_apply_t *a, size_t first, size_t kept)
+static uint32_t count_runs(const apply_store_t *s, size_t first, size_t kept)
 {
 	uint32_t runs = 1;
 
-	for (size_t i = first + 1; i < kept && a->slots[i].topic_idx == a->slots[first].topic_idx;
+	for (size_t i = first + 1; i < kept && s->slots[i].topic_idx == s->slots[first].topic_idx;
 	     i++) {
-		if (a->slots[i].part != a->slots[i - 1].part) {
+		if (s->slots[i].part != s->slots[i - 1].part) {
 			runs++;
 		}
 	}
@@ -160,7 +163,8 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 		return RR_OK;
 	}
 
-	rr_status_t st = rr_apply_scratch_reserve(a, r->msg_count);
+	apply_store_t *s = &a->store;
+	rr_status_t st = rr_apply_store_scratch_reserve(s, r->msg_count);
 
 	if (st != RR_OK) {
 		return st;
@@ -182,22 +186,27 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 		return RR_OK;
 	}
 
-	qsort(a->slots, kept, sizeof(a->slots[0]), slot_cmp);
+	qsort(s->slots, kept, sizeof(s->slots[0]), slot_cmp);
 
 	size_t first = 0;
 	uint64_t ticket = 0;
 
 	while (first < kept) {
 		size_t end = first + 1;
-		apply_topic_t *t = &a->topics[a->slots[first].topic_idx];
+		uint32_t ti = s->slots[first].topic_idx;
+		apply_store_topic_t *t = &s->topics[ti];
 
-		while (end < kept && a->slots[end].topic_idx == a->slots[first].topic_idx &&
-		       a->slots[end].part == a->slots[first].part) {
+		/* Both tables hold the same topics, sorted by id. */
+		RR_ASSERT(t->id == a->topics[ti].id);
+
+		while (end < kept && s->slots[end].topic_idx == ti &&
+		       s->slots[end].part == s->slots[first].part) {
 			end++;
 		}
 
-		if (first == 0 || a->slots[first - 1].topic_idx != a->slots[first].topic_idx) {
-			st = rr_apply_visible_open(t, t->next_seq, count_runs(a, first, kept), &ticket);
+		if (first == 0 || s->slots[first - 1].topic_idx != ti) {
+			st = rr_apply_visible_open(t, a->topics[ti].next_seq, count_runs(s, first, kept),
+			                           &ticket);
 
 			if (st != RR_OK) {
 				return st;
@@ -206,8 +215,8 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const uint8_t *payload, size_t len,
 
 		apply_run_t run;
 
-		rr_apply_run_make(a, payload, len, commit_ts_us, first, end, ticket, &run);
-		st = a->broken ? RR_ERR_IO : rr_apply_writer_push(a, &run, &a->slots[first], copy);
+		rr_apply_run_make(s, payload, len, commit_ts_us, first, end, ticket, &run);
+		st = s->failed ? RR_ERR_IO : rr_apply_writer_push(s, &run, &s->slots[first], copy);
 
 		if (st != RR_OK) {
 			return st;
@@ -247,7 +256,7 @@ static bool is_decision(const rr_txlog_entry_t *e)
 
 rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
-	if (a->broken) {
+	if (rr_apply_stopped(a)) {
 		return RR_ERR_IO;
 	}
 
@@ -361,6 +370,7 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	a->applied_index = e->index;
+	a->store.applied_index = e->index;
 	return RR_OK;
 }
 
@@ -369,6 +379,11 @@ void rr_apply_watch(rr_apply_t *a, uint64_t index)
 	a->watch_index = index;
 	a->watch_result = RR_OK;
 	a->watch_done = false;
+}
+
+bool rr_apply_stopped(const rr_apply_t *a)
+{
+	return a->broken || a->store.failed;
 }
 
 bool rr_apply_watch_result(const rr_apply_t *a, rr_status_t *status)

@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/drop_payload.h"
@@ -10,7 +11,12 @@
 /* The writers keep the topic's segments until they pass index. A failure breaks the apply. */
 static rr_status_t remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 {
-	rr_status_t st = rr_apply_writer_drop(a, &a->topics[ti], index);
+	apply_store_t *s = &a->store;
+	size_t si = rr_apply_store_find(s, a->topics[ti].id);
+
+	RR_ASSERT(si != SIZE_MAX);
+
+	rr_status_t st = rr_apply_writer_drop(s, &s->topics[si], index);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("cannot take a dropped topic from its writers, status %d, apply stopped "
@@ -37,8 +43,8 @@ static rr_status_t remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t
 		}
 	}
 
-	if (a->writer_count == 0 && a->topic_ops.drop_files != NULL) {
-		st = a->topic_ops.drop_files(a->topic_ops.ctx, &gone.def, index);
+	if (s->writer_count == 0 && s->topic_ops.drop_files != NULL) {
+		st = s->topic_ops.drop_files(s->topic_ops.ctx, &gone.def, index);
 
 		if (st != RR_OK) {
 			RR_LOG_WARN("cannot take away the files of a dropped topic, status %d (topic_id = %u)",
@@ -48,8 +54,8 @@ static rr_status_t remove_topic(rr_apply_t *a, size_t ti, uint64_t index, size_t
 
 	rr_apply_topic_free_ids(&gone);
 	rr_free(gone.parts);
-	rr_free(gone.vis);
 	rr_topic_marks_release(gone.marks);
+	rr_apply_store_remove_topic(s, gone.id);
 	rr_apply_topic_free_sealed(&gone);
 
 	RR_LOG_INFO("topic dropped at log index %llu (topic_id = %u, prepared aborted = %zu, cursors = "

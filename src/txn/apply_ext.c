@@ -260,9 +260,12 @@ rr_status_t rr_apply_ext_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	memcpy(old_exts, def->exts, sizeof(old_exts));
 
 	*def = next;
+	rr_apply_store_set_def(&a->store, &next);
 	a->topics_epoch++;
 
-	rr_status_t st = rr_apply_writer_table_def(a, &a->topics[ti]);
+	size_t si = rr_apply_store_find(&a->store, c.topic_id);
+	rr_status_t st = si != SIZE_MAX ? rr_apply_writer_table_def(&a->store, &a->store.topics[si])
+	                                : RR_ERR_CORRUPT;
 
 	if (st != RR_OK) {
 		return st;

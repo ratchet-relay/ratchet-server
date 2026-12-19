@@ -6,16 +6,18 @@ rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index)
 {
 	rr_status_t st = rr_apply_writers_drain(a);
 
-	if (st != RR_OK || a->broken) {
+	const apply_store_t *s = &a->store;
+
+	if (st != RR_OK || rr_apply_stopped(a)) {
 		return st != RR_OK ? st : RR_ERR_IO;
 	}
 
 	uint64_t applied = a->applied_index;
-	size_t topics = a->topic_ops.definitions_only ? 0 : a->topic_count;
+	size_t topics = s->topic_ops.definitions_only ? 0 : s->topic_count;
 
 	for (size_t t = 0; t < topics; t++) {
-		for (uint32_t p = 0; p < a->topics[t].part_count; p++) {
-			st = rr_segment_sync(a->topics[t].parts[p].seg);
+		for (uint32_t p = 0; p < s->topics[t].part_count; p++) {
+			st = rr_segment_sync(s->topics[t].parts[p].seg);
 
 			if (st != RR_OK) {
 				return st;

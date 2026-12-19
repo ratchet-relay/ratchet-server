@@ -19,7 +19,8 @@ uint64_t rr_apply_last_commit_ts(const rr_apply_t *a)
 	return a->last_commit_ts_us;
 }
 
-static rr_status_t record_topic(const apply_topic_t *t, rr_meta_t *m)
+static rr_status_t record_topic(const apply_topic_t *t, const apply_store_topic_t *files,
+                                rr_meta_t *m)
 {
 	uint64_t *offsets = rr_alloc(RR_MEM_TXN, (size_t) t->part_count * sizeof(*offsets));
 
@@ -28,7 +29,7 @@ static rr_status_t record_topic(const apply_topic_t *t, rr_meta_t *m)
 	}
 
 	for (uint32_t p = 0; p < t->part_count; p++) {
-		offsets[p] = t->parts[p].next_offset;
+		offsets[p] = files->parts[p].next_offset;
 	}
 
 	rr_status_t st = rr_meta_set_topic(m, t->id, t->next_seq, t->part_count, offsets);
@@ -184,7 +185,9 @@ static rr_status_t capture_state(const rr_apply_t *a, rr_meta_t *m)
 	}
 
 	for (size_t i = 0; i < a->topic_count && st == RR_OK; i++) {
-		st = record_topic(&a->topics[i], m);
+		size_t si = rr_apply_store_find(&a->store, a->topics[i].id);
+
+		st = si != SIZE_MAX ? record_topic(&a->topics[i], &a->store.topics[si], m) : RR_ERR_CORRUPT;
 	}
 
 	return st;
@@ -193,11 +196,12 @@ static rr_status_t capture_state(const rr_apply_t *a, rr_meta_t *m)
 /* Without writers: sync every partition here and note its size. */
 static rr_status_t capture_sizes(rr_apply_t *a)
 {
-	size_t topics = a->topic_ops.definitions_only ? 0 : a->topic_count;
+	const apply_store_t *s = &a->store;
+	size_t topics = s->topic_ops.definitions_only ? 0 : s->topic_count;
 
 	for (size_t t = 0; t < topics; t++) {
-		const apply_topic_t *at = &a->topics[t];
-		rr_meta_topic_t *mt = &a->ckpt.cap.topics[t];
+		const apply_store_topic_t *at = &s->topics[t];
+		rr_meta_topic_t *mt = &a->store.ckpt.cap.topics[t];
 
 		RR_ASSERT(mt->topic_id == at->id);
 
@@ -283,34 +287,35 @@ static rr_status_t fill_meta(const rr_meta_t *c, rr_meta_t *m)
 
 void rr_apply_checkpoint_abandon(rr_apply_t *a)
 {
-	if (a->ckpt.pending) {
-		rr_meta_free(&a->ckpt.cap);
-		a->ckpt.pending = false;
+	if (a->store.ckpt.pending) {
+		rr_meta_free(&a->store.ckpt.cap);
+		a->store.ckpt.pending = false;
 	}
 }
 
 rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index)
 {
-	apply_ckpt_t *ck = &a->ckpt;
+	apply_ckpt_t *ck = &a->store.ckpt;
 
 	rr_apply_checkpoint_abandon(a);
 
-	if (a->broken) {
+	if (rr_apply_stopped(a)) {
 		return RR_ERR_IO;
 	}
 
 	rr_meta_init(&ck->cap, a->ext_group_id);
 	ck->index = a->applied_index;
 	ck->generation++;
-	ck->acks_left = a->writer_count;
+	ck->acks_left = a->store.writer_count;
 	ck->status = RR_OK;
 	ck->pending = true;
 
 	rr_status_t st = capture_state(a, &ck->cap);
 
 	if (st == RR_OK) {
-		st = a->writer_count == 0 ? capture_sizes(a)
-		                          : rr_apply_writer_post(a, APPLY_WRUN_SYNC, ck->generation);
+		st = a->store.writer_count == 0
+		         ? capture_sizes(a)
+		         : rr_apply_writer_post(&a->store, APPLY_WRUN_SYNC, ck->generation);
 	}
 
 	if (st != RR_OK) {
@@ -326,7 +331,7 @@ rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready)
 {
 	*ready = false;
 
-	if (!a->ckpt.pending) {
+	if (!a->store.ckpt.pending) {
 		return RR_ERR_INVALID;
 	}
 
@@ -337,15 +342,15 @@ rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready)
 	}
 
 	/* A report's detach may have abandoned it. */
-	if (!a->ckpt.pending) {
+	if (!a->store.ckpt.pending) {
 		return RR_OK;
 	}
 
-	if (a->ckpt.status != RR_OK) {
-		return a->ckpt.status;
+	if (a->store.ckpt.status != RR_OK) {
+		return a->store.ckpt.status;
 	}
 
-	*ready = a->ckpt.acks_left == 0;
+	*ready = a->store.ckpt.acks_left == 0;
 	return RR_OK;
 }
 
@@ -359,7 +364,7 @@ rr_status_t rr_apply_checkpoint_finish(rr_apply_t *a, rr_meta_t *m)
 	}
 
 	if (st == RR_OK) {
-		st = fill_meta(&a->ckpt.cap, m);
+		st = fill_meta(&a->store.ckpt.cap, m);
 	}
 
 	rr_apply_checkpoint_abandon(a);

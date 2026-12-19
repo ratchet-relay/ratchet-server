@@ -152,8 +152,8 @@ struct apply_writer {
  * has room, else the call waits, taking the writer's reports. copy: the payload does not outlive
  * the call. Apply thread only.
  */
-rr_status_t rr_apply_writer_push(rr_apply_t *a, const apply_run_t *run, const apply_slot_t *slots,
-                                 bool copy);
+rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
+                                 const apply_slot_t *slots, bool copy);
 
 /* Write one run on the writer w and fill its report. The writer thread, or the caller drained. */
 void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_slot_t *slots,
@@ -163,31 +163,31 @@ void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_
  * Queue a SYNC or WRITEBACK behind every queued run of each writer; a SYNC belongs to the
  * checkpoint generation. Waits while a ring is full. Apply thread only.
  */
-rr_status_t rr_apply_writer_post(rr_apply_t *a, apply_wrun_kind_t kind, uint64_t generation);
+rr_status_t rr_apply_writer_post(apply_store_t *s, apply_wrun_kind_t kind, uint64_t generation);
 
 /* Queue a new topic to its writers' tables, behind their queued runs. Apply thread only. */
-rr_status_t rr_apply_writer_table_add(rr_apply_t *a, const apply_topic_t *t);
+rr_status_t rr_apply_writer_table_add(apply_store_t *s, const apply_store_topic_t *t);
 
 /* Queue the definition of a topic to its writers, behind their queued runs. Apply thread only. */
-rr_status_t rr_apply_writer_table_def(rr_apply_t *a, const apply_topic_t *t);
+rr_status_t rr_apply_writer_table_def(apply_store_t *s, const apply_store_topic_t *t);
 
 /*
  * Queue the removal of a topic, still in the apply's table, from its writers' tables. Apply thread
  * only. A failure breaks the apply: a writer could keep handles that the caller closes.
  */
-rr_status_t rr_apply_writer_table_remove(rr_apply_t *a, uint32_t topic_id);
+rr_status_t rr_apply_writer_table_remove(apply_store_t *s, uint32_t topic_id);
 
 /*
  * Queue the removal of t, still in the apply's table and dropped by the entry at index, from its
  * writers' tables; drop_files runs once each of them passed it. Apply thread only. A failure breaks
  * the apply.
  */
-rr_status_t rr_apply_writer_drop(rr_apply_t *a, const apply_topic_t *t, uint64_t index);
+rr_status_t rr_apply_writer_drop(apply_store_t *s, const apply_store_topic_t *t, uint64_t index);
 
 /*
  * Delete the files below the floors of d once every writer of a partition with a floor passed the
  * entry at index; at once with no writers. Apply thread only.
  */
-rr_status_t rr_apply_writer_detach(rr_apply_t *a, const rr_detach_t *d, uint64_t index);
+rr_status_t rr_apply_writer_detach(apply_store_t *s, const rr_detach_t *d, uint64_t index);
 
 #endif

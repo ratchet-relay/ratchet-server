@@ -30,12 +30,12 @@ static uint64_t project_bytes(const apply_slot_t *s, size_t n, bool encrypted)
 	return used != 0 ? total + frame + used : total;
 }
 
-void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64_t commit_ts_us,
+void rr_apply_run_make(apply_store_t *s, const uint8_t *payload, size_t len, uint64_t commit_ts_us,
                        size_t first, size_t end, uint64_t ticket, apply_run_t *run)
 {
-	const apply_slot_t *s = &a->slots[first];
-	apply_topic_t *t = &a->topics[s->topic_idx];
-	apply_part_t *part = &t->parts[s->part];
+	const apply_slot_t *sl = &s->slots[first];
+	apply_store_topic_t *t = &s->topics[sl->topic_idx];
+	apply_store_part_t *part = &t->parts[sl->part];
 	size_t count = end - first;
 
 	memset(run, 0, sizeof(*run));
@@ -45,9 +45,9 @@ void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64
 	run->commit_ts_us = commit_ts_us;
 	run->base = part->next_offset;
 	run->ticket = ticket;
-	run->topic_idx = s->topic_idx;
-	run->part = s->part;
-	run->group_role = a->ext_role;
+	run->topic_idx = sl->topic_idx;
+	run->part = sl->part;
+	run->group_role = s->role;
 	part->next_offset += count;
 
 	if (!t->has_def) {
@@ -62,13 +62,13 @@ void rr_apply_run_make(rr_apply_t *a, const uint8_t *payload, size_t len, uint64
 	}
 
 	/* The roll depends on the bytes alone, so every copy rolls at the same offsets. */
-	if (a->topic_ops.roll != NULL && part->file_bytes >= t->def.segment_bytes &&
+	if (s->topic_ops.roll != NULL && part->file_bytes >= t->def.segment_bytes &&
 	    part->file_bytes != RR_FILE_HEADER_BYTES) {
 		run->roll = true;
 		part->file_bytes = RR_FILE_HEADER_BYTES;
 	}
 
-	part->file_bytes += project_bytes(s + skip, count - skip, t->def.encrypted != 0);
+	part->file_bytes += project_bytes(sl + skip, count - skip, t->def.encrypted != 0);
 	part->file_next = part->next_offset;
 	run->end_bytes = part->file_bytes;
 }

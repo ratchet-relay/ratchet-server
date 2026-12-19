@@ -10,12 +10,15 @@
 void rr_apply_set_topic_ops(rr_apply_t *a, const rr_apply_topic_ops_t *ops)
 {
 	a->topic_ops = *ops;
+	a->store.topic_ops = *ops;
 }
 
 void rr_apply_set_ext_role(rr_apply_t *a, uint32_t group_id, uint32_t role)
 {
 	a->ext_group_id = group_id;
 	a->ext_role = (uint8_t) role;
+	a->store.group_id = group_id;
+	a->store.role = (uint8_t) role;
 }
 
 rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint32_t *id)

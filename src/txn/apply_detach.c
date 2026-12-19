@@ -40,5 +40,5 @@ rr_status_t rr_apply_detach_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	/* The files go once the writers wrote past the entry: a writer behind makes the floor file. */
-	return rr_apply_writer_detach(a, &d, e->index);
+	return rr_apply_writer_detach(&a->store, &d, e->index);
 }

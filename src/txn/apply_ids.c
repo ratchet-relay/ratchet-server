@@ -528,6 +528,19 @@ void rr_apply_seal_ids(rr_apply_t *a, apply_topic_t *t, uint32_t part, rr_segmen
 	p->wait_tail = w;
 }
 
+void rr_apply_note_sealed(rr_apply_t *a, uint32_t topic_id, uint32_t part, rr_segment_t *old,
+                          uint64_t next_seq)
+{
+	size_t ti = rr_apply_find_topic(a, topic_id);
+
+	if (ti == SIZE_MAX) {
+		rr_segment_close(old);
+		return;
+	}
+
+	rr_apply_seal_ids(a, &a->topics[ti], part, old, next_seq);
+}
+
 bool rr_apply_seal_waits(const rr_apply_t *a, uint32_t topic_id, uint32_t part,
                          uint64_t base_offset)
 {
