@@ -7,6 +7,7 @@
 #include "ratchet/platform/file.h"
 #include "ratchet/server/snapshot_install.h"
 #include "ratchet/storage/metafile.h"
+#include "ratchet/storage/votefile.h"
 #include "server_state_internal.h"
 
 #define HELD_PATH_MAX (RR_PATH_MAX + 32)
@@ -53,8 +54,17 @@ bool rr_srvheld_lost(const struct rr_server *srv, uint32_t id)
 
 	rr_status_t st = rr_meta_load(dir, id, &m);
 	bool lost = st == RR_ERR_NOT_FOUND || (st == RR_OK && m.member_count == 0);
+	rr_vote_t vote;
 
 	rr_meta_free(&m);
+	rr_vote_init(&vote, id);
+
+	/* A saved member list with no good vote file: the vote of this copy is gone with it. */
+	if (st == RR_OK && !lost) {
+		st = rr_vote_load(dir, &vote);
+		lost = st == RR_ERR_NOT_FOUND || st == RR_ERR_CORRUPT;
+	}
+
 	return lost;
 }
 

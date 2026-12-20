@@ -25,7 +25,8 @@ typedef struct rr_snapshot_install_cfg {
 /*
  * Make the state of the snapshot at index and term the state of the node:
  * 1. write the marker group_dir/installing and sync it,
- * 2. remove what group_dir holds, put the staged meta.mta there and start the log at index + 1,
+ * 2. remove what group_dir holds but vote.mta, put the staged meta.mta there and start the log at
+ *    index + 1,
  * 3. move the topic folders into data_dir and the extension folders into datadir/extensions,
  * 4. sync the folders, delete the staging folder, delete the marker last.
  * A crash before the last step leaves the marker: rr_snapshot_install_recover wipes the node.
@@ -38,9 +39,9 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 
 /*
  * At start, before the log is opened. When the marker exists, an install was cut short: delete
- * everything in group_dir, every folder in data_dir, datadir/extensions and the staging folder,
- * so the node starts as an empty joiner, and log a WARN. *wiped says whether that happened.
- * It is safe because the install runs only on a node that held no state.
+ * everything in group_dir but vote.mta, every folder in data_dir, datadir/extensions and the
+ * staging folder, so the node starts as an empty joiner, and log a WARN. *wiped says whether that
+ * happened. It is safe because the install runs only on a node that held no state.
  */
 rr_status_t rr_snapshot_install_recover(const rr_snapshot_install_cfg_t *cfg, bool *wiped);
 

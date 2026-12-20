@@ -296,10 +296,10 @@ static rr_status_t ops_persist(void *ctx, uint64_t term, int32_t vote)
 {
 	rr_server_group_t *g = ctx;
 
-	g->replay.meta.term = term;
-	g->replay.meta.voted_for = vote < 0 ? 0 : (uint64_t) vote;
+	g->vote.term = term;
+	g->vote.voted_for = vote < 0 ? 0 : (uint64_t) vote;
 
-	return rr_meta_save(g->dir, &g->replay.meta);
+	return rr_vote_save(g->dir, &g->vote);
 }
 
 static rr_status_t ops_truncate(void *ctx, uint64_t from_index)

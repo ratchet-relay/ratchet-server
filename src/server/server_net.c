@@ -48,10 +48,10 @@ static bool self_votes(const struct rr_server *srv)
 static rr_status_t note_join(rr_server_group_t *g, const rr_consensus_msg_t *msg)
 {
 	struct rr_server *srv = g->srv;
-	rr_meta_t *m = &g->replay.meta;
-	bool joined = m->join_floor == UINT64_MAX;
+	rr_vote_t *v = &g->vote;
+	bool joined = v->join_floor == UINT64_MAX;
 
-	if (msg->leader_commit == 0 || (!joined && m->join_floor != 0)) {
+	if (msg->leader_commit == 0 || (!joined && v->join_floor != 0)) {
 		return RR_OK;
 	}
 
@@ -69,8 +69,8 @@ static rr_status_t note_join(rr_server_group_t *g, const rr_consensus_msg_t *msg
 		return RR_OK;
 	}
 
-	m->join_floor = msg->leader_commit;
-	return rr_meta_save(g->dir, m);
+	v->join_floor = msg->leader_commit;
+	return rr_vote_save(g->dir, v);
 }
 
 /*
@@ -80,7 +80,7 @@ static rr_status_t note_join(rr_server_group_t *g, const rr_consensus_msg_t *msg
 static bool vote_blocked(const rr_server_group_t *g, const rr_consensus_msg_t *msg)
 {
 	return msg->type == RR_CONSENSUS_VOTE_REQ &&
-	       rr_consensus_applied_index(g->consensus) < g->replay.meta.join_floor;
+	       rr_consensus_applied_index(g->consensus) < g->vote.join_floor;
 }
 
 static rr_status_t net_recv(void *ctx, uint32_t group_id, int32_t from,

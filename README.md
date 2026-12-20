@@ -254,6 +254,12 @@ reloads the config file and opens the log file again.
 A `SIGKILL` or a crash is safe too: the next start replays the log from the last checkpoint. The
 checkpoint is saved every `checkpoint_interval` with a default of 30 seconds, and at a clean stop.
 
+Each group folder under `txlog/` holds `meta.mta` (the checkpoint) and `vote.mta` (the Raft term
+and vote of this node, saved at each change before it is answered). Never delete or copy
+`vote.mta` by hand: a copy that has a saved member list and no good `vote.mta` is held out as a lost
+copy, since its vote cannot be guessed. A data directory written before `vote.mta` existed opens
+this way too: remake it.
+
 ### 4. Admin tools
 
 Each tool has `--help`, and each command has its own (`rr_topic create-topic --help`). Each tool

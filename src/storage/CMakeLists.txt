@@ -33,6 +33,7 @@ add_library(rr_storage STATIC
 	txlog_sync.c
 	topic_reader.c
 	txlog_truncate.c
+	votefile.c
 	zero_range.c)
 
 target_link_libraries(rr_storage PUBLIC rr_core rr_platform rr_crypto rr_format)

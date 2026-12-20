@@ -18,10 +18,7 @@ static rr_status_t drop_blobs(void *ctx, const rr_topic_def_t *def, uint64_t ind
 	return rr_extblob_remove_topic(srv->cluster.files_dir, def->topic_id);
 }
 
-/*
- * The member list of a copy whose install was cut short, to save again after the wipe. The join
- * floor marks it as a copy with no state: the node gives no vote until it has the log again.
- */
+/* The member list of a copy whose install was cut short, to save again after the wipe. */
 static rr_status_t keep_members(const rr_server_group_t *g, rr_meta_t *out)
 {
 	rr_meta_t m;
@@ -37,7 +34,6 @@ static rr_status_t keep_members(const rr_server_group_t *g, rr_meta_t *out)
 	}
 
 	out->member_count = st == RR_OK ? m.member_count : 0;
-	out->join_floor = UINT64_MAX;
 	rr_meta_free(&m);
 	return st;
 }
@@ -50,6 +46,7 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 
 	g->srv = srv;
 	g->id = RR_GROUP_CLUSTER_ID;
+	rr_vote_init(&g->vote, g->id);
 
 	if (n < 0 || (size_t) n >= sizeof(g->dir)) {
 		return RR_ERR_INVALID;
@@ -66,6 +63,17 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	/* The mark goes first: a crash after the wipe must not leave a mark with no saved state. */
 	if (st == RR_OK && rr_snapshot_install_pending(&icfg)) {
 		st = keep_members(g, &kept);
+
+		/* The wipe keeps the vote. The floor: no vote from this copy until it has the log again. */
+		if (st == RR_OK) {
+			st = rr_vote_load(g->dir, &g->vote);
+			st = st == RR_ERR_NOT_FOUND ? RR_OK : st;
+		}
+
+		if (st == RR_OK) {
+			g->vote.join_floor = UINT64_MAX;
+			st = rr_vote_save(g->dir, &g->vote);
+		}
 
 		if (st == RR_OK) {
 			st = rr_srvheld_remove(srv, g->id);

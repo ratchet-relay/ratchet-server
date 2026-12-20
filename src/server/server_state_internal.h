@@ -23,6 +23,7 @@
 #include "ratchet/server/server.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/txlog.h"
+#include "ratchet/storage/votefile.h"
 #include "ratchet/txn/cursor.h"
 #include "ratchet/txn/flusher.h"
 #include "ratchet/txn/replay.h"
@@ -133,7 +134,7 @@ typedef struct rr_server_group {
 	struct rr_server *srv;        /* the server that owns this group */
 	struct rr_server_group *next; /* the next data group of srv->groups */
 	uint32_t id;
-	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log and meta.mta */
+	char dir[RR_PATH_MAX + 16]; /* <txlog_dir>/<group id>: the log, meta.mta and vote.mta */
 	/* Extension blobs and files: <datadir>/groups/<group id> or <datadir>/cluster. */
 	char files_dir[RR_PATH_MAX + 24];
 	char topics_dir[RR_PATH_MAX + 16]; /* <data_dir>/<group id>. Empty for the cluster group */
@@ -150,6 +151,7 @@ typedef struct rr_server_group {
 	size_t tomb_cap;
 	rr_txlog_t *log;
 	rr_replay_result_t replay; /* the apply step and the saved state */
+	rr_vote_t vote;            /* as in vote.mta: term, vote and join floor. Raft thread */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	uint64_t members_index;   /* cluster log index of the member list. Raft thread */

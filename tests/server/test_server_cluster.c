@@ -36,6 +36,7 @@
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/votefile.h"
 #include "ratchet/txn/apply.h"
 #include "testcase.h"
 #include "testclient.h"
@@ -997,7 +998,8 @@ static const char *const watch_needles[] = {"group cluster is led by node",
                                             "takes entries again after",
                                             "; it hands the group to node",
                                             "so the group applies no entry on this node",
-                                            "take writes again after"};
+                                            "take writes again after",
+                                            "and the failure does not clear while rrd runs"};
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -4633,11 +4635,74 @@ static int test_checkpoint_keeps_new_term(void)
 		CHECK(now_ms() < end && tick_all() == 0);
 	}
 
+	rr_vote_t vote;
+
 	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", f + 1);
 	CHECK(rr_meta_load(dir, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
-	CHECK(m.applied_index > saved && m.term == rr_server_term(srv[f], RR_GROUP_DEFAULT_ID));
+	rr_vote_init(&vote, RR_GROUP_DEFAULT_ID);
+	CHECK(rr_vote_load(dir, &vote) == RR_OK);
+	CHECK(m.applied_index > saved && vote.term == rr_server_term(srv[f], RR_GROUP_DEFAULT_ID));
 	rr_meta_free(&m);
 	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	writer_threads = 0;
+	return 0;
+}
+
+/*
+ * A vote is on disk when it is given, not at the next checkpoint: a follower whose checkpoint waits
+ * for its writers keeps the new term and vote over a crash.
+ */
+static int test_vote_kept_over_a_crash(void)
+{
+	int leader = -1;
+	int next = -1;
+	uint64_t last = 0;
+	uint64_t index = 0;
+	uint32_t topic_id = 0;
+	char dir[96];
+	rr_vote_t vote;
+	rr_vote_t back;
+
+	writer_threads = 3;
+	hold_clock();
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &index) == 0);
+	CHECK(wait_applied(index, 15000) == 0);
+	CHECK(rr_server_topic_find(srv[leader], "orders", &topic_id) == RR_OK);
+	CHECK(commit_range(leader, topic_id, 1, 11, &last) == 0);
+	CHECK(tick_ms(300) == 0);
+
+	int f = (leader + 1) % NODES;
+	uint64_t saved = rr_server_checkpoint_index(srv[f], RR_GROUP_DEFAULT_ID);
+	uint64_t term = rr_server_term(srv[f], RR_GROUP_DEFAULT_ID);
+
+	rr_server_test_writer_hold(srv[f], true);
+	CHECK(commit_range(leader, topic_id, 11, 21, &last) == 0);
+	CHECK(tick_ms(300) == 0);
+	rr_server_destroy(srv[leader]);
+	srv[leader] = NULL;
+	CHECK(wait_leader(&next) == 0 && next != leader);
+	CHECK(rr_server_checkpoint_index(srv[f], RR_GROUP_DEFAULT_ID) == saved);
+
+	CHECK(rr_server_term(srv[f], RR_GROUP_DEFAULT_ID) > term);
+	term = rr_server_term(srv[f], RR_GROUP_DEFAULT_ID);
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", f + 1);
+	rr_vote_init(&vote, RR_GROUP_DEFAULT_ID);
+	CHECK(rr_vote_load(dir, &vote) == RR_OK && vote.term == term && vote.voted_for != 0);
+
+	rr_server_test_crash_close(srv[f]);
+	srv[f] = NULL;
+	rr_vote_init(&back, RR_GROUP_DEFAULT_ID);
+	CHECK(rr_vote_load(dir, &back) == RR_OK && back.term == vote.term);
+	CHECK(back.voted_for == vote.voted_for && back.join_floor == vote.join_floor);
+	CHECK(rr_server_create(&cfgs[f], &srv[f]) == RR_OK);
+	CHECK(rr_server_term(srv[f], RR_GROUP_DEFAULT_ID) >= term);
+	CHECK(rr_vote_load(dir, &back) == RR_OK && back.term >= term);
+	CHECK(rr_server_create(&cfgs[leader], &srv[leader]) == RR_OK);
+	CHECK(wait_leader(&next) == 0);
+	CHECK(commit_range(next, topic_id, 21, 31, &last) == 0);
+	CHECK(wait_applied(last, 30000) == 0);
 	writer_threads = 0;
 	return 0;
 }
@@ -4810,7 +4875,10 @@ static int plant_marker(unsigned group)
 	return 0;
 }
 
-/* The saved state of one group of node 4 lists node 4, and its vote is not the one of a leader. */
+/*
+ * The saved state of one group of node 4 lists node 4, and its vote is not the one of a leader. An
+ * install keeps vote.mta: it still holds the term of the node.
+ */
 static int joiner_saved_itself(uint32_t group)
 {
 	char dir[64];
@@ -4824,13 +4892,15 @@ static int joiner_saved_itself(uint32_t group)
 		listed = listed || m.members[i].id == (uint32_t) node_id_of(3);
 	}
 
-	uint64_t vote = m.voted_for;
 	uint64_t applied = m.applied_index;
+	rr_vote_t vote;
 
 	rr_meta_free(&m);
+	rr_vote_init(&vote, group);
+	CHECK(rr_vote_load(dir, &vote) == RR_OK);
 	CHECK(applied > 0);
 	CHECK(listed);
-	CHECK(vote == 0);
+	CHECK(vote.voted_for == 0 && vote.term == rr_server_term(srv[3], group));
 	return 0;
 }
 
@@ -4849,11 +4919,13 @@ static int kept_list(int i, uint32_t group, size_t n)
 	}
 
 	size_t count = m.member_count;
-	uint64_t floor = m.join_floor;
 	uint64_t applied = m.applied_index;
+	rr_vote_t vote;
 
 	rr_meta_free(&m);
-	CHECK(count == n && own && floor == UINT64_MAX && applied == 0);
+	rr_vote_init(&vote, group);
+	CHECK(rr_vote_load(dir, &vote) == RR_OK);
+	CHECK(count == n && own && vote.join_floor == UINT64_MAX && applied == 0);
 	return 0;
 }
 
@@ -5380,10 +5452,6 @@ static int forge_backlog(int node, rr_meta_t *old)
 
 	snprintf(data, sizeof(data), ROOT "/n%d/txlog/1", node + 1);
 	snprintf(cluster, sizeof(cluster), ROOT "/n%d/txlog/0", node + 1);
-	CHECK(rr_meta_load(data, 1, &m) == RR_OK);
-	old->term = m.term;
-	old->voted_for = m.voted_for;
-	rr_meta_free(&m);
 	CHECK(rr_meta_save(data, old) == RR_OK);
 
 	CHECK(rr_meta_load(cluster, 0, &m) == RR_OK);
@@ -6296,11 +6364,11 @@ static int readd_node(int gone, size_t topics, uint32_t topic_id, uint64_t stop)
 	}
 
 	/* A floor is saved, so it gives no vote before it has caught up. A founder has none. */
-	rr_meta_t m;
+	rr_vote_t vote;
 
 	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/2", gone + 1);
-	CHECK(rr_meta_load(dir, 2, &m) == RR_OK && m.join_floor != 0);
-	rr_meta_free(&m);
+	rr_vote_init(&vote, 2);
+	CHECK(rr_vote_load(dir, &vote) == RR_OK && vote.join_floor != 0);
 
 	CHECK(wait_group(topics, NODES + 1, &g2) == 0);
 	return commit_group(g2, topic_id, 5);
@@ -6413,11 +6481,13 @@ static int copy_behind_floor(void)
 	CHECK(rr_file_unlink(ROOT "/n4/txlog/2.held") == RR_OK);
 	CHECK(rr_meta_load(ROOT "/n4/txlog/0", RR_GROUP_CLUSTER_ID, &m) == RR_OK);
 
-	uint64_t floor = m.join_floor;
 	uint64_t saved = m.applied_index;
+	rr_vote_t vote;
 
 	rr_meta_free(&m);
-	CHECK(floor > made && floor != UINT64_MAX && saved <= made);
+	rr_vote_init(&vote, RR_GROUP_CLUSTER_ID);
+	CHECK(rr_vote_load(ROOT "/n4/txlog/0", &vote) == RR_OK);
+	CHECK(vote.join_floor > made && vote.join_floor != UINT64_MAX && saved <= made);
 	CHECK(rr_path_kind(ROOT "/n4/txlog/2", &kind) == RR_OK);
 	CHECK(rr_path_kind(ROOT "/n4/txlog/2.deleting", &kind) == RR_ERR_NOT_FOUND);
 	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
@@ -6586,28 +6656,15 @@ static int keep_cluster_state(int i)
 	return copy_file(from, to);
 }
 
-/* Put it back, as a crash before the next checkpoint leaves it. Not after a newer vote. */
+/* Put it back, as a crash before the next checkpoint leaves it. vote.mta keeps the newest vote. */
 static int old_cluster_state(int i)
 {
 	char now[96];
-	char old[96];
 	char file[96];
-	rr_meta_t a;
-	rr_meta_t b;
 
-	snprintf(now, sizeof(now), ROOT "/n%d/txlog/0", i + 1);
-	snprintf(old, sizeof(old), ROOT "/c%d", i + 1);
-	CHECK(rr_meta_load(now, 0, &a) == RR_OK);
-
-	rr_status_t st = rr_meta_load(old, 0, &b);
-	bool same = st == RR_OK && a.term == b.term && a.voted_for == b.voted_for;
-
-	rr_meta_free(&a);
-	rr_meta_free(&b);
-	CHECK(st == RR_OK);
 	snprintf(now, sizeof(now), ROOT "/n%d/txlog/0/meta.mta", i + 1);
 	snprintf(file, sizeof(file), ROOT "/c%d/meta.mta", i + 1);
-	return same ? copy_file(file, now) : 0;
+	return copy_file(file, now);
 }
 
 /* 1 when node i keeps the mark of the default group and does not open it: the copy is lost. */
@@ -8047,6 +8104,130 @@ static int test_lost_cluster_group(void)
 static int test_lost_cluster_no_mark(void)
 {
 	return lost_cluster(false);
+}
+
+/*
+ * A member whose default group copy has no vote.mta next to its saved member list, or a damaged
+ * one, holds the copy out as a lost copy: its vote is never guessed. With the file back it opens.
+ */
+static int test_vote_file_lost(void)
+{
+	static rr_server_test_group_t t;
+	uint64_t last = 0;
+	int leader = -1;
+	char vote[96];
+	char kept[96];
+	char mark[96];
+	uint8_t b = 0;
+	size_t got = 0;
+	rr_file_t f;
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+	CHECK(commit_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 15000) == 0);
+
+	int l = bystander(leader, leader);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !held(l, 1); sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(vote, sizeof(vote), ROOT "/n%d/txlog/1/vote.mta", l + 1);
+	snprintf(kept, sizeof(kept), ROOT "/n%d/vote.kept", l + 1);
+	CHECK(copy_file(vote, kept) == 0 && rr_file_unlink(vote) == RR_OK);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	tick_for(1000);
+	CHECK(held_out(l) && atomic_load(&watch_seen[8]) >= 1 && atomic_load(&watch_seen[36]) == 0);
+
+	/* One flipped bit of the term. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(copy_file(kept, vote) == 0);
+	CHECK(rr_file_open(vote, RR_FILE_READ | RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pread(&f, &b, 1, 8, &got) == RR_OK && got == 1);
+	b ^= 1u;
+	CHECK(rr_file_pwrite(&f, &b, 1, 8) == RR_OK);
+	rr_file_close(&f);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	tick_for(1000);
+	CHECK(held_out(l) && atomic_load(&watch_seen[8]) >= 1 && atomic_load(&watch_seen[36]) == 0);
+
+	/* Without the held mark the open itself refuses the copy: held out until rrd restarts. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_file_unlink(vote) == RR_OK);
+	snprintf(mark, sizeof(mark), ROOT "/n%d/txlog/1.held", l + 1);
+	CHECK(rr_file_unlink(mark) == RR_OK);
+	watch_start();
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	tick_for(1000);
+	CHECK(rr_server_test_group(srv[l], RR_GROUP_DEFAULT_ID, &t) == RR_ERR_NOT_FOUND);
+	CHECK(atomic_load(&watch_seen[36]) >= 1 && rr_path_kind(vote, &kind) == RR_ERR_NOT_FOUND);
+	watch_stop();
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(copy_file(kept, vote) == 0);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_test_group(srv[l], RR_GROUP_DEFAULT_ID, &t) != RR_OK; sleep_ms(1)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+	}
+
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, 1, 2, 2, &last) == 0 && wait_applied(last, 15000) == 0);
+	return 0;
+}
+
+/* The same for the cluster group: no vote.mta next to its member list holds the copy out. */
+static int test_cluster_vote_file_lost(void)
+{
+	static rr_server_test_group_t t;
+	int leader = -1;
+	char vote[96];
+	char kept[96];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+
+	int y = cluster_leader();
+
+	CHECK(y >= 0);
+
+	int l = bystander(y, y);
+
+	CHECK(held(l, 0));
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	snprintf(vote, sizeof(vote), ROOT "/n%d/txlog/0/vote.mta", l + 1);
+	snprintf(kept, sizeof(kept), ROOT "/n%d/vote.kept", l + 1);
+	CHECK(copy_file(vote, kept) == 0 && rr_file_unlink(vote) == RR_OK);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	tick_for(1000);
+	/* Its checkpoint is there, so it is not empty: it runs alone, with no vote. */
+	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.member_count == 1);
+	CHECK(!t.members[0].voting && !t.leader && held(l, 0));
+
+	/* A held-out copy saves no vote: the next start holds it out again. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.member_count == 1);
+	CHECK(!t.members[0].voting && rr_path_kind(vote, &kind) == RR_ERR_NOT_FOUND);
+
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(copy_file(kept, vote) == 0);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK &&
+	      t.member_count == NODES);
+	return wait_leader(&leader);
 }
 
 /*
@@ -12788,6 +12969,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(data_log_full_pool),
     RRT_HOOK_CASE(lost_cluster_group),
     RRT_HOOK_CASE(lost_cluster_no_mark),
+    RRT_HOOK_CASE(vote_file_lost),
+    RRT_HOOK_CASE(cluster_vote_file_lost),
     RRT_HOOK_CASE(group_delete),
     RRT_HOOK_CASE(checkpoint_spread),
     RRT_HOOK_CASE(checkpoint_spread_writers_3),
@@ -12849,6 +13032,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(join_snapshot_writers_held),
     RRT_HOOK_CASE(join_snapshot_after_drop),
     RRT_HOOK_CASE(checkpoint_keeps_new_term),
+    RRT_HOOK_CASE(vote_kept_over_a_crash),
     RRT_CASE(cursors),
     RRT_CASE(local_cursor_restart),
     RRT_CASE(cursor_frame_dropped),

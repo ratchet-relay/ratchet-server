@@ -353,9 +353,7 @@ rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *ou
 
 	rr_apply_set_last_commit_ts(out->apply, out->meta.last_commit_time);
 
-	uint64_t log_term = rr_txlog_last_term(cfg->log);
-
-	out->term = out->meta.term > log_term ? out->meta.term : log_term;
+	out->term = rr_txlog_last_term(cfg->log);
 	out->last_commit_ts_us = out->meta.last_commit_time;
 	return RR_OK;
 

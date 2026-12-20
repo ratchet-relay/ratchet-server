@@ -23,6 +23,7 @@ void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t 
 
 	g->srv = srv;
 	g->id = id;
+	rr_vote_init(&g->vote, id);
 	snprintf(g->topics_dir, sizeof(g->topics_dir), "%s/%u", c->data_dir, (unsigned) id);
 
 	if (c->datadir[0] != '\0') {
@@ -102,7 +103,7 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 	rr_group_place_effective(place, rr_apply_members(srv->cluster.replay.apply), &want);
 
 	if (rr_group_members_find(&want, srv->cfg.global.node_id) < 0 ||
-	    index <= srv->cluster.replay.meta.join_floor) {
+	    index <= srv->cluster.vote.join_floor) {
 		return RR_OK;
 	}
 
@@ -139,6 +140,16 @@ rr_status_t rr_server_group_found(struct rr_server *srv, uint32_t id, uint64_t i
 
 	if (st == RR_OK) {
 		st = rr_dir_sync(srv->cfg.global.txlog_dir);
+	}
+
+	/* The vote file goes first: a saved member list with no vote file is a lost copy. */
+	rr_vote_t vote;
+
+	rr_vote_init(&vote, id);
+
+	if (st == RR_OK) {
+		st = rr_vote_load(dir, &vote);
+		st = st == RR_ERR_NOT_FOUND ? rr_vote_save(dir, &vote) : st;
 	}
 
 	if (st == RR_OK) {
@@ -396,8 +407,7 @@ void rr_server_group_open_all(struct rr_server *srv)
 
 	prune_held(srv);
 
-	bool behind =
-	    rr_consensus_applied_index(srv->cluster.consensus) < srv->cluster.replay.meta.join_floor;
+	bool behind = rr_consensus_applied_index(srv->cluster.consensus) < srv->cluster.vote.join_floor;
 
 	for (size_t i = 0; i < rr_apply_group_count(cl); i++) {
 		uint32_t id = rr_apply_group_at(cl, i)->id;

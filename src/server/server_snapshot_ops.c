@@ -98,10 +98,10 @@ rr_status_t rr_srvsnap_store(rr_server_group_t *g, uint64_t index, uint64_t offs
 }
 
 /*
- * The staged meta.mta is the one of the leader: keep the term and vote of this node, and its own
- * row, which the checkpoint of the leader may predate.
+ * The staged meta.mta is the one of the leader: keep the own row of this node, which the checkpoint
+ * of the leader may predate. vote.mta is not part of the install.
  */
-static rr_status_t keep_own_state(const rr_server_group_t *g, const char *staging)
+static rr_status_t keep_own_state(rr_server_group_t *g, const char *staging)
 {
 	rr_consensus_member_t own[RR_CONSENSUS_MEMBERS_MAX];
 	uint32_t self = g->srv->cfg.global.node_id;
@@ -114,10 +114,16 @@ static rr_status_t keep_own_state(const rr_server_group_t *g, const char *stagin
 		return st;
 	}
 
-	m.term = g->replay.meta.term;
-	m.voted_for = g->replay.meta.voted_for;
 	/* The next append says how far the log was committed. Until then no group is founded here. */
-	m.join_floor = g->id == RR_GROUP_CLUSTER_ID ? UINT64_MAX : g->replay.meta.join_floor;
+	if (g->id == RR_GROUP_CLUSTER_ID) {
+		g->vote.join_floor = UINT64_MAX;
+		st = rr_vote_save(g->dir, &g->vote);
+	}
+
+	if (st != RR_OK) {
+		rr_meta_free(&m);
+		return st;
+	}
 
 	for (size_t i = 0; i < m.member_count; i++) {
 		listed = listed || m.members[i].id == self;

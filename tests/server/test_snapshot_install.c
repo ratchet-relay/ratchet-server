@@ -104,6 +104,7 @@ static int setup(void)
 	wipe_root();
 	CHECK(put(GROUP_DIR "/log-00000000000000000001.bin", "old log") == 0);
 	CHECK(put(GROUP_DIR "/meta.mta", "old meta") == 0);
+	CHECK(put(GROUP_DIR "/vote.mta", "own vote") == 0);
 	CHECK(put(OLD_GLOBAL, "old global") == 0);
 	CHECK(put(DATA_DIR SEG, "old segment") == 0);
 	CHECK(put(STAGING "/meta.mta", "new meta") == 0);
@@ -123,6 +124,7 @@ static int test_install(void)
 	CHECK(!rr_snapshot_install_pending(&c) && !exists(GROUP_DIR "/installing"));
 	CHECK(!exists(STAGING));
 	CHECK(has(GROUP_DIR "/meta.mta", "new meta"));
+	CHECK(has(GROUP_DIR "/vote.mta", "own vote"));
 	CHECK(!exists(GROUP_DIR "/log-00000000000000000001.bin"));
 	CHECK(has(DATA_DIR SEG, "new segment"));
 	CHECK(has(DATADIR BLOB, "new blob") && !exists(OLD_GLOBAL));
@@ -172,6 +174,7 @@ static int test_failure_and_wipe(void)
 	CHECK(rr_snapshot_install_recover(&c, &wiped) == RR_OK && wiped);
 	CHECK(!rr_snapshot_install_pending(&c) && !exists(GROUP_DIR "/installing"));
 	CHECK(!exists(GROUP_DIR "/meta.mta") && !exists(GROUP_DIR "/log-00000000000000000101.bin"));
+	CHECK(has(GROUP_DIR "/vote.mta", "own vote"));
 	CHECK(!exists(DATA_DIR "/half") && !exists(DATA_DIR "/orders") && !exists(STAGING));
 	CHECK(!exists(DATADIR "/extensions"));
 	CHECK(rr_snapshot_install_recover(&c, &wiped) == RR_OK && !wiped);
@@ -190,11 +193,13 @@ static int test_group_without_files(void)
 	CHECK(setup() == 0);
 	CHECK(rr_snapshot_install(&c, 100, 7) == RR_OK && !rr_snapshot_install_pending(&c));
 	CHECK(has(GROUP_DIR "/meta.mta", "new meta") && !exists(STAGING));
+	CHECK(has(GROUP_DIR "/vote.mta", "own vote"));
 	CHECK(has(DATA_DIR SEG, "old segment") && has(OLD_GLOBAL, "old global"));
 
 	CHECK(put(GROUP_DIR "/installing", "1") == 0);
 	CHECK(rr_snapshot_install_recover(&c, &wiped) == RR_OK && wiped);
 	CHECK(!exists(GROUP_DIR "/meta.mta") && !rr_snapshot_install_pending(&c));
+	CHECK(has(GROUP_DIR "/vote.mta", "own vote"));
 	CHECK(has(DATA_DIR SEG, "old segment") && has(OLD_GLOBAL, "old global"));
 
 	return 0;

@@ -18,7 +18,7 @@
 #define RR_META_TMP_NAME "meta.mta.tmp"
 
 /*
- * magic, version, group, term, vote, applied index, commit time, topic count, topic id mark,
+ * magic, version, group, 0 (8), 0 (8), applied index, commit time, topic count, topic id mark,
  * members index
  */
 #define RR_META_FIXED_BYTES 60u
@@ -61,7 +61,7 @@
  */
 #define RR_META_TOPIC_RETENTION_BYTES 24u
 /*
- * After the retention rows: join floor (8), group id mark (4), group count (4), then each group:
+ * After the retention rows: 0 (8), group id mark (4), group count (4), then each group:
  * id (4), name length (1), flags (1), member count (1), zone length (1), tag count (1), reserved
  * (3), preferred leader (4), changed index (8), the name bytes, then the tail of
  * format/group_payload.h. At the end: the applied member count (1), the members (5 each), the
