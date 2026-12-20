@@ -15,6 +15,7 @@
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
+#include "ratchet/platform/fd_limit.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
@@ -42,9 +43,8 @@
 #define KB 1024u
 #define MB (1024u * 1024u)
 
-/* A sealed file handed to start_seal: the job never ends, so it is closed at clean. */
+/* A sealed file handed to start_seal: the job never ends, so its ids are freed at clean. */
 typedef struct job {
-	rr_segment_t *old;
 	rr_idset_t *ids;
 	uint32_t part;
 	uint64_t base;
@@ -128,7 +128,6 @@ static void close_side(side_t *s)
 	}
 
 	for (uint32_t i = 0; i < s->job_count; i++) {
-		rr_segment_close(s->jobs[i].old);
 		rr_idset_destroy(s->jobs[i].ids);
 	}
 
@@ -249,7 +248,9 @@ static rr_status_t op_start_seal(void *ctx, const rr_topic_def_t *def, uint32_t 
 		return RR_ERR_LIMIT;
 	}
 
-	s->jobs[s->job_count++] = (job_t) {old, ids, part, base_offset, below};
+	/* Closed here, not at the end: a case rolls more files than a process may hold open. */
+	rr_segment_close(old);
+	s->jobs[s->job_count++] = (job_t) {ids, part, base_offset, below};
 	return RR_OK;
 }
 
@@ -1052,6 +1053,10 @@ int main(void)
 {
 	rr_header_t h = {
 	    .name = "trace", .name_len = 5, .value = (const uint8_t *) "abc123", .value_len = 6};
+	uint64_t files = 0;
+
+	/* A full notes ring holds one sealed file open per note: 1,024, above a usual soft limit. */
+	CHECK(rr_fd_limit_raise(&files) == RR_OK && files >= 2048u);
 
 	values = rr_alloc(RR_MEM_TXN, RR_MESSAGE_HARD_MAX_BYTES + 256u);
 	scratch = rr_alloc(RR_MEM_TXN, RR_TXN_ENTRY_MAX_BYTES);
