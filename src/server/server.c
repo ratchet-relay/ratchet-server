@@ -85,7 +85,7 @@ static rr_status_t derive_ids(struct rr_server *srv)
 	return st;
 }
 
-rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
+static rr_status_t create(const rr_config_t *cfg, bool real_threads, rr_server_t **out)
 {
 	rr_server_t *srv = RR_NEW(RR_MEM_MISC, rr_server_t);
 
@@ -102,6 +102,11 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	}
 
 	srv->cfg = *cfg;
+#ifdef RR_TEST_HOOKS
+	srv->test_real_threads = real_threads;
+#else
+	RR_UNUSED(real_threads);
+#endif
 	srv->cluster.srv = srv;
 	srv->cluster.id = RR_GROUP_CLUSTER_ID;
 
@@ -226,6 +231,18 @@ rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
 	*out = srv;
 	return RR_OK;
 }
+
+rr_status_t rr_server_create(const rr_config_t *cfg, rr_server_t **out)
+{
+	return create(cfg, false, out);
+}
+
+#ifdef RR_TEST_HOOKS
+rr_status_t rr_server_test_create(const rr_config_t *cfg, bool real_threads, rr_server_t **out)
+{
+	return create(cfg, real_threads, out);
+}
+#endif
 
 /* A drain sleeps like the run loop; before it, a stop must not sleep at all. */
 static void wait_for_work(struct rr_server *srv, bool draining)

@@ -191,11 +191,10 @@ void rr_server_test_index_fail(rr_server_t *srv, uint32_t jobs);
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold);
 
 /*
- * Tests only: groups opened after the call run their store and writers on threads, as production
- * does, not on the tick; a group that is already open keeps what it has. After rr_server_create,
- * before rr_server_run, on the thread that made the server.
+ * Tests only: rr_server_create for a node whose groups, opened at the start or later, run their
+ * store and writers on threads when real_threads is set, as production does, not on the tick.
  */
-void rr_server_test_real_threads(rr_server_t *srv, bool real);
+rr_status_t rr_server_test_create(const rr_config_t *cfg, bool real_threads, rr_server_t **out);
 
 /*
  * Tests only: the next runs of the writers of every group of this node fail with st before they

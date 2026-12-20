@@ -206,7 +206,7 @@ static uint64_t limit_owner_ms;           /* [consume] owner_timeout */
 static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Zero: the default */
 static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Zero: the default */
 static uint32_t writer_threads;       /* [resources] writer_threads */
-static bool real_threads;             /* groups opened after the start store on their threads */
+static bool real_threads;             /* every group stores and writes on its threads */
 static const char *create_group;      /* when set, create() makes the topic in this new group */
 
 /* nodes is 1 for a single node, or NODES for a group. */
@@ -366,9 +366,10 @@ static int start_nodes(int nodes, const char *admin)
 		make_config(i, nodes, admin);
 		CHECK(rr_dir_create_all(cfgs[i].global.txlog_dir) == RR_OK);
 		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
-		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 #ifdef RR_TEST_HOOKS
-		rr_server_test_real_threads(srv[i], real_threads);
+		CHECK(rr_server_test_create(&cfgs[i], real_threads, &srv[i]) == RR_OK);
+#else
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 #endif
 	}
 
@@ -10997,8 +10998,8 @@ static int test_index_job_restart_writers_1(void)
 
 #ifdef RR_TEST_HOOKS
 /*
- * The topic is in a new group, opened after the start: its store and its 2 writers run on threads,
- * as in production. Rolls every few messages.
+ * The store and the 2 writers of every group run on threads, as in production. The topic is in a
+ * new group and rolls every few messages.
  */
 static int real_start(rrt_client_t *admin, rrt_client_t *user, uint32_t parts)
 {
@@ -11098,6 +11099,69 @@ static int test_real_threads_stop_with_queued(void)
 	stop_nodes(1);
 	CHECK(start_nodes(1, ADMIN) == 0);
 	CHECK(consume_all("app2", 200) == 0);
+	real_end();
+	return 0;
+}
+
+static atomic_int g_store_threads;
+static atomic_int g_store_manual;
+
+/* Counts the stores that start on a thread and those that start on the tick. */
+static void store_start_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "store started") != NULL) {
+		atomic_fetch_add(strstr(buf, ", manual") != NULL ? &g_store_manual : &g_store_threads, 1);
+	}
+
+	rr_log_stderr_sink(ctx, level, line, len);
+}
+
+/*
+ * A stop while a writer is stalled on a full disk: one writer stalls first and the other writes
+ * its runs of the same entries, then both stay stalled. The final checkpoint fails, and the next
+ * start, whose 2 groups store on threads again, writes each message once from the log.
+ */
+static int test_real_threads_stop_while_stalled(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+
+	CHECK(real_start(&admin, &user, 3) == 0);
+	CHECK(publish_window(&user, 1, 56, 100) == 0);
+	rr_server_test_writer_fail(srv[0], 1, RR_ERR_NOSPACE);
+
+	/* One window: all of it is in the log before the stall refuses new writes. */
+	for (uint32_t k = 57; k <= 72; k++) {
+		CHECK(send_publish(&user, 1000u + k, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events",
+		                   (uint8_t) k, 100) == 0);
+	}
+
+	sleep_ms(300);
+	rr_server_test_writer_fail(srv[0], 1000000u, RR_ERR_NOSPACE);
+	sleep_ms(300);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+
+	rr_log_level_t level = rr_log_get_level();
+
+	atomic_store(&g_store_threads, 0);
+	atomic_store(&g_store_manual, 0);
+	rr_log_set_level(RR_LOG_DEBUG);
+	rr_log_set_sink(store_start_sink, NULL);
+
+	int started = start_nodes(1, ADMIN);
+
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(level);
+	CHECK(started == 0);
+	CHECK(atomic_load(&g_store_threads) == 2 && atomic_load(&g_store_manual) == 0);
+	CHECK(consume_all("app", 72) == 0);
 	real_end();
 	return 0;
 }
@@ -11281,6 +11345,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(topic_drop_writers_3),
     RRT_HOOK_CASE(real_threads_publish_consume),
     RRT_HOOK_CASE(real_threads_stop_with_queued),
+    RRT_HOOK_CASE(real_threads_stop_while_stalled),
     RRT_HOOK_CASE(real_threads_group_delete),
     RRT_HOOK_CASE(real_threads_decision),
     RRT_HOOK_CASE(index_job_restart_writers_1),
