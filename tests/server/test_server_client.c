@@ -38,6 +38,7 @@
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/seqindex.h"
+#include "ratchet/storage/storage_test.h"
 #include "ratchet/storage/topic_reader.h"
 #include "testcase.h"
 #include "testclient.h"
@@ -11010,7 +11011,7 @@ static int real_start(rrt_client_t *admin, rrt_client_t *user, uint32_t parts)
 	real_threads = true;
 	writer_threads = 2;
 	create_group = "store";
-	create_segment_bytes = 256;
+	create_segment_bytes = create_segment_bytes != 0 ? create_segment_bytes : 256;
 	limit_window = 16;
 	limit_batch = 8;
 	CHECK(start_nodes(1, ADMIN) == 0);
@@ -11162,6 +11163,97 @@ static int test_real_threads_stop_while_stalled(void)
 	CHECK(started == 0);
 	CHECK(atomic_load(&g_store_threads) == 2 && atomic_load(&g_store_manual) == 0);
 	CHECK(consume_all("app", 72) == 0);
+	real_end();
+	return 0;
+}
+
+/* The size of the file of partition 0 of the topic of real_start that starts at base. */
+static int real_file_size(uint64_t base, uint64_t *size)
+{
+	char path[RR_PATH_MAX];
+	rr_file_t f;
+
+	snprintf(path, sizeof(path), ROOT "/n1/topics/2/events/00000/%020llu.prt",
+	         (unsigned long long) base);
+	CHECK(rr_file_open(path, RR_FILE_READ, &f) == RR_OK);
+
+	rr_status_t st = rr_file_size(&f, size);
+
+	rr_file_close(&f);
+	CHECK(st == RR_OK);
+	return 0;
+}
+
+/* The next offset of partition 0 in the checkpoint that node 1 saved for the group of real_start.
+ */
+static uint64_t real_saved_next(void)
+{
+	rr_meta_t m;
+	uint64_t next = 0;
+
+	if (rr_meta_load(ROOT "/n1/txlog/2", 2, &m) == RR_OK && m.topic_count == 1) {
+		next = m.topics[0].next_offsets[0];
+	}
+
+	rr_meta_free(&m);
+	return next;
+}
+
+/*
+ * A run rolls, then its append finds the disk full, and the node stops while the writer is
+ * stalled: the newest file holds only its header. The next start writes the message into that
+ * file from the log and does not roll again, though the header alone is above segment_bytes.
+ */
+static int test_real_threads_stop_after_roll(void)
+{
+	enum { BEFORE = 8 };
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint64_t size = 0;
+	bool rolled = false;
+
+	_Static_assert(RR_FILE_HEADER_BYTES > 100, "the header alone must be above segment_bytes");
+	create_segment_bytes = 100;
+	CHECK(real_start(&admin, &user, 1) == 0);
+	CHECK(publish_window(&user, 1, BEFORE, 100) == 0);
+	CHECK(consume_all("app1", BEFORE) == 0);
+
+	/* A saved checkpoint synced the newest file, so the roll's sync of it is not counted. */
+	for (int t = 0; t < 500 && real_saved_next() < BEFORE; t++) {
+		sleep_ms(10);
+	}
+
+	CHECK(real_saved_next() == BEFORE);
+	rr_storage_test_segment_fail(1, RR_ERR_NOSPACE);
+	CHECK(send_publish(&user, 1000u + BEFORE + 1u, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT,
+	                   "events", (uint8_t) (BEFORE + 1), 100) == 0);
+	CHECK(recv_reply(&user, &r) == 0 &&
+	      is_publish_ok(&r, 1000u + BEFORE + 1u, 1, RR_NET_MSG_OK, 0));
+
+	for (int t = 0; t < 400 && !rolled; t++) {
+		char path[RR_PATH_MAX];
+		rr_path_kind_t kind;
+
+		snprintf(path, sizeof(path), ROOT "/n1/topics/2/events/00000/%020llu.prt",
+		         (unsigned long long) BEFORE);
+		rolled = rr_path_kind(path, &kind) == RR_OK;
+
+		if (!rolled) {
+			sleep_ms(10);
+		}
+	}
+
+	CHECK(rolled);
+	rr_server_test_writer_fail(srv[0], 1000000u, RR_ERR_NOSPACE);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	rr_storage_test_segment_fail(0, RR_OK);
+	CHECK(real_file_size(BEFORE, &size) == 0 && size == RR_FILE_HEADER_BYTES);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(consume_all("app2", BEFORE + 1) == 0);
+	CHECK(real_file_size(BEFORE, &size) == 0 && size > RR_FILE_HEADER_BYTES);
 	real_end();
 	return 0;
 }
@@ -11346,6 +11438,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(real_threads_publish_consume),
     RRT_HOOK_CASE(real_threads_stop_with_queued),
     RRT_HOOK_CASE(real_threads_stop_while_stalled),
+    RRT_HOOK_CASE(real_threads_stop_after_roll),
     RRT_HOOK_CASE(real_threads_group_delete),
     RRT_HOOK_CASE(real_threads_decision),
     RRT_HOOK_CASE(index_job_restart_writers_1),
