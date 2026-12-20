@@ -6,6 +6,10 @@
 #include "ratchet/core/mem.h"
 #include "storage_txlog_internal.h"
 
+#define NAME_PREFIX "log-"
+#define NAME_SUFFIX ".bin"
+#define NAME_DIGITS 20u
+
 #ifdef RR_TEST_HOOKS
 #include "ratchet/storage/storage_test.h"
 
@@ -15,11 +19,45 @@ void rr_storage_test_txlog_full(rr_txlog_t *log, bool full)
 }
 #endif
 
-rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap)
+rr_status_t rr_txlog_file_path(const char *dir, uint64_t first_index, char *out, size_t cap)
 {
-	int n = snprintf(out, cap, "%s/log-%020llu.bin", log->dir, (unsigned long long) first_index);
+	int n = snprintf(out, cap, "%s/log-%020llu.bin", dir, (unsigned long long) first_index);
 
 	return n > 0 && (size_t) n < cap ? RR_OK : RR_ERR_INVALID;
+}
+
+bool rr_txlog_name_parse(const char *name, uint64_t *first)
+{
+	size_t prefix = strlen(NAME_PREFIX);
+
+	if (strlen(name) != prefix + NAME_DIGITS + strlen(NAME_SUFFIX) ||
+	    strncmp(name, NAME_PREFIX, prefix) != 0 ||
+	    strcmp(name + prefix + NAME_DIGITS, NAME_SUFFIX) != 0) {
+		return false;
+	}
+
+	uint64_t v = 0;
+
+	for (size_t i = 0; i < NAME_DIGITS; i++) {
+		char c = name[prefix + i];
+
+		if (c < '0' || c > '9' || v > (UINT64_MAX - (uint64_t) (c - '0')) / 10u) {
+			return false;
+		}
+
+		v = v * 10u + (uint64_t) (c - '0');
+	}
+
+	*first = v;
+	return v >= 1;
+}
+
+rr_status_t rr_txlog_check_block_len(const rr_block_header_t *h)
+{
+	return h->stored_len <=
+	               RR_TXLOG_ENTRY_FIXED_BYTES + RR_TXLOG_ENTRY_MAX_BYTES + RR_BLOCK_CRC_BYTES
+	           ? RR_OK
+			   : RR_ERR_CORRUPT;
 }
 
 void rr_txlog_file_free(txlog_file_t *f)
@@ -98,7 +136,7 @@ rr_status_t rr_txlog_file_create(rr_txlog_t *log, uint64_t first_index, uint64_t
 	f.hdr.base_offset = first_index;
 	f.hdr.base_term = base_term;
 
-	rr_status_t st = rr_txlog_file_path(log, first_index, path, sizeof(path));
+	rr_status_t st = rr_txlog_file_path(log->dir, first_index, path, sizeof(path));
 
 	if (st == RR_OK && log->encrypted) {
 		f.hdr.flags = RR_FILE_FLAG_ENCRYPTED;
@@ -274,7 +312,7 @@ rr_status_t rr_txlog_file_load(rr_txlog_t *log, uint64_t first_index, bool is_la
 	f.file.fd = -1;
 	f.first_index = first_index;
 
-	rr_status_t st = rr_txlog_file_path(log, first_index, path, sizeof(path));
+	rr_status_t st = rr_txlog_file_path(log->dir, first_index, path, sizeof(path));
 
 	if (st == RR_OK) {
 		st = rr_file_open(path, RR_FILE_READ | RR_FILE_WRITE, &f.file);
@@ -367,7 +405,7 @@ rr_status_t rr_txlog_file_locate(rr_txlog_t *log, size_t file_idx, uint64_t inde
 rr_status_t rr_txlog_file_remove(rr_txlog_t *log, size_t idx)
 {
 	char path[TXLOG_PATH_MAX];
-	rr_status_t st = rr_txlog_file_path(log, log->files[idx].first_index, path, sizeof(path));
+	rr_status_t st = rr_txlog_file_path(log->dir, log->files[idx].first_index, path, sizeof(path));
 
 	rr_txlog_file_free(&log->files[idx]);
 	memmove(&log->files[idx], &log->files[idx + 1], (log->nfiles - idx - 1) * sizeof(txlog_file_t));

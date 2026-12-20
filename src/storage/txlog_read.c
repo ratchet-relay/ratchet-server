@@ -109,7 +109,11 @@ rr_status_t rr_txlog_read(rr_txlog_t *log, uint64_t index, rr_txlog_buf_t *buf,
 	size_t tail = rr_block_tail_len(&h, f->aead != NULL);
 	size_t rec_len;
 
-	st = ensure_buf(buf, tail);
+	st = rr_txlog_check_block_len(&h);
+
+	if (st == RR_OK) {
+		st = ensure_buf(buf, tail);
+	}
 
 	if (st == RR_OK) {
 		st = rr_file_pread(&f->file, buf->data, tail, off + RR_BLOCK_HEADER_BYTES, &n);
