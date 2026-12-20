@@ -191,6 +191,10 @@ static rr_status_t load_vote(rr_server_group_t *g)
 
 	/* A held-out cluster copy gives no vote and saves none: it stays lost at the next start. */
 	if (g->held_out) {
+		if (st != RR_OK) {
+			g->vote.join_floor = UINT64_MAX;
+		}
+
 		return RR_OK;
 	}
 

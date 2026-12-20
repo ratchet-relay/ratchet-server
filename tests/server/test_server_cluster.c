@@ -5712,6 +5712,83 @@ static int set_inflight(int *cl, uint64_t n, uint64_t last)
 static int held(int i, unsigned group);
 
 /*
+ * A failed cluster snapshot install stops the group on the joiner, but its old log is still there,
+ * so the start after it reads the old join floor, not "not known". Then the joiner joins.
+ */
+static int test_cluster_install_failure_keeps_floor(void)
+{
+	static uint8_t big[4u << 20];
+	static rr_server_test_group_t t;
+	rr_server_extfile_spec_t fs = {
+	    .ext = "alpha", .name = "schemas", .data = big, .len = sizeof(big)};
+	uint64_t last = 0;
+	int leader = -1;
+
+	CHECK(new_ports() == 0);
+	checkpoint_ms = 3000;
+	CHECK(start_all() == 0);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(create_small_topic("orders", &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	checkpoint_ms = 3600000;
+	CHECK(make_joiner() == 0);
+	checkpoint_ms = 0;
+	CHECK(join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	memset(big, 7, sizeof(big));
+	CHECK(put_file(&fs) == 0);
+	CHECK(set_inflight(&cl, 200, 20) == 0);
+
+	uint64_t end = now_ms() + rrt_ms(20000);
+
+	while (now_ms() < end && first_group_index(cl, 0) <= 1) {
+		CHECK(tick_all() == 0);
+		sleep_ms(1);
+	}
+
+	CHECK(first_group_index(cl, 0) > 1);
+	CHECK(rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &t) == RR_OK);
+
+	uint64_t floor = t.join_floor;
+
+	CHECK(floor != UINT64_MAX);
+	rr_server_test_install_fail(srv[3], RR_ERR_IO);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], true) == RR_OK);
+	end = now_ms() + rrt_ms(30000);
+
+	bool failed = false;
+
+	while (now_ms() < end && !failed) {
+		for (int i = 0; i < SLOTS; i++) {
+			if (srv[i] != NULL && rr_server_tick(srv[i]) != RR_OK) {
+				CHECK(i == 3);
+				failed = true;
+			}
+		}
+
+		sleep_ms(1);
+	}
+
+	CHECK(failed && rr_server_applied_index(srv[3], RR_GROUP_CLUSTER_ID) == 0);
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK);
+	CHECK(rr_server_test_group(srv[3], RR_GROUP_CLUSTER_ID, &t) == RR_OK);
+	CHECK(t.join_floor == floor);
+	end = now_ms() + rrt_ms(30000);
+
+	while (now_ms() < end && rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) == 0) {
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) > 0);
+	return 0;
+}
+
+/*
  * A node joins after the cluster group deleted its old log: it gets the state by snapshot. What it
  * saved before its first own checkpoint is enough to start again after a crash.
  */
@@ -8192,6 +8269,8 @@ static int test_cluster_vote_file_lost(void)
 	int leader = -1;
 	char vote[96];
 	char kept[96];
+	char mark[96];
+	rr_file_t f;
 	rr_path_kind_t kind = RR_PATH_OTHER;
 
 	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
@@ -8212,7 +8291,7 @@ static int test_cluster_vote_file_lost(void)
 	tick_for(1000);
 	/* Its checkpoint is there, so it is not empty: it runs alone, with no vote. */
 	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.member_count == 1);
-	CHECK(!t.members[0].voting && !t.leader && held(l, 0));
+	CHECK(!t.members[0].voting && !t.leader && held(l, 0) && t.join_floor == UINT64_MAX);
 
 	/* A held-out copy saves no vote: the next start holds it out again. */
 	rr_server_destroy(srv[l]);
@@ -8227,6 +8306,24 @@ static int test_cluster_vote_file_lost(void)
 	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
 	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK &&
 	      t.member_count == NODES);
+
+	/* A cut-short install makes up no vote either: still held out, and no vote.mta is written. */
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_file_unlink(vote) == RR_OK);
+	snprintf(mark, sizeof(mark), ROOT "/n%d/txlog/0/installing", l + 1);
+	CHECK(rr_file_open(mark, RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	CHECK(rr_file_sync(&f) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.member_count == 1);
+	CHECK(!t.members[0].voting && rr_path_kind(vote, &kind) == RR_ERR_NOT_FOUND && held(l, 0));
+	CHECK(rr_path_kind(mark, &kind) == RR_ERR_NOT_FOUND && t.join_floor == UINT64_MAX);
+	rr_server_destroy(srv[l]);
+	srv[l] = NULL;
+	CHECK(rr_server_create(&cfgs[l], &srv[l]) == RR_OK);
+	CHECK(rr_server_test_group(srv[l], RR_GROUP_CLUSTER_ID, &t) == RR_OK && t.member_count == 1);
+	CHECK(!t.members[0].voting && rr_path_kind(vote, &kind) == RR_ERR_NOT_FOUND);
 	return wait_leader(&leader);
 }
 
@@ -13018,6 +13115,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(cluster_cut),
     RRT_HOOK_CASE(stale_topic_table),
     RRT_HOOK_CASE(join_cluster_snapshot),
+    RRT_HOOK_CASE(cluster_install_failure_keeps_floor),
     RRT_HOOK_CASE(wiped_cluster_voter),
     RRT_HOOK_CASE(fragments_hold_election),
     RRT_HOOK_CASE(stale_member_table),

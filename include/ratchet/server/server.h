@@ -179,6 +179,12 @@ void rr_server_test_hold_founding(bool hold);
 /* Tests only: the cluster group applies no entry above index. 0 lifts it. The ticking thread. */
 void rr_server_test_cluster_apply_stop(rr_server_t *srv, uint64_t index);
 
+/*
+ * Tests only: each snapshot install of the cluster group fails with st before it closes the old
+ * log. RR_OK lifts it. The ticking thread.
+ */
+void rr_server_test_install_fail(rr_server_t *srv, rr_status_t st);
+
 /* Tests only: while held, the index thread starts no new job of a sealed file. Any thread. */
 void rr_server_test_index_hold(rr_server_t *srv, bool hold);
 /* Tests only: the next jobs of the index thread fail as a write failure. Any thread. */
@@ -231,6 +237,8 @@ typedef struct rr_server_test_group {
 	rr_group_members_t cluster_members;
 	/* The highest value in the group's replicated cursor table: it is in the synced log. */
 	uint64_t cursor_max;
+	/* The join floor of the group on this node, as in its vote.mta. UINT64_MAX: not known yet. */
+	uint64_t join_floor;
 } rr_server_test_group_t;
 
 /*

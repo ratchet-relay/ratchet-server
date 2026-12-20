@@ -328,6 +328,7 @@ struct rr_server {
 	/* A status that replaces each applied-index read at a group start, RR_OK for none. */
 	_Atomic int test_applied_read;
 	uint64_t test_cluster_stop; /* Raft thread: the cluster applies no entry above it, 0 for none */
+	rr_status_t test_install_fail; /* Raft thread: each cluster install fails with it, or RR_OK */
 #endif
 	bool forming; /* Raft thread: clustered with no member list, waits for FOUND_COMMIT */
 	rr_net_found_prepare_t *found_hold; /* Raft thread: the list of FOUND_PREPARE, or NULL */

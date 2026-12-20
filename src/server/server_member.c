@@ -90,6 +90,11 @@ void rr_server_test_applied_read_fail(rr_server_t *srv, rr_status_t st)
 	atomic_store(&srv->test_applied_read, (int) st);
 }
 
+void rr_server_test_install_fail(rr_server_t *srv, rr_status_t st)
+{
+	srv->test_install_fail = st;
+}
+
 static rr_status_t fill_copy(void *ctx, uint8_t *out, size_t len)
 {
 	memcpy(out, *(const uint8_t *const *) ctx, len);
@@ -137,6 +142,7 @@ rr_status_t rr_server_test_group(rr_server_t *srv, uint32_t group_id, rr_server_
 		out->row = row->place;
 	}
 
+	out->join_floor = g->vote.join_floor;
 	out->founded = rr_apply_founded_index(srv->cluster.replay.apply);
 	out->cluster_members = *rr_apply_members(srv->cluster.replay.apply);
 	out->cursor_max = 0;

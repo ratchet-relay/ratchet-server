@@ -64,18 +64,28 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	if (st == RR_OK && rr_snapshot_install_pending(&icfg)) {
 		st = keep_members(g, &kept);
 
-		/* The wipe keeps the vote. The floor: no vote from this copy until it has the log again. */
-		if (st == RR_OK) {
-			st = rr_vote_load(g->dir, &g->vote);
-			st = st == RR_ERR_NOT_FOUND ? RR_OK : st;
+		rr_status_t vst = st == RR_OK ? rr_vote_load(g->dir, &g->vote) : RR_OK;
+
+		/* A list with no good vote file is a lost copy: no vote is made up, the mark stays. */
+		if (vst == RR_ERR_CORRUPT || (vst == RR_ERR_NOT_FOUND && kept.member_count > 0)) {
+			RR_LOG_ERROR(
+			    "the vote file of the cluster group is damaged, or missing next to a "
+			    "saved member list, status %d: its vote is never guessed, the copy is held "
+			    "out as a lost copy (txlog_dir = %s)",
+			    (int) vst, srv->cfg.global.txlog_dir);
+			g->held_out = true;
+			kept.member_count = 0;
+		} else if (vst != RR_OK && vst != RR_ERR_NOT_FOUND) {
+			st = vst;
 		}
 
-		if (st == RR_OK) {
+		/* The wipe keeps the vote. The floor: no vote from this copy until it has the log again. */
+		if (st == RR_OK && !g->held_out) {
 			g->vote.join_floor = UINT64_MAX;
 			st = rr_vote_save(g->dir, &g->vote);
 		}
 
-		if (st == RR_OK) {
+		if (st == RR_OK && !g->held_out) {
 			st = rr_srvheld_remove(srv, g->id);
 			g->held_mark = false;
 		}
@@ -179,6 +189,12 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 	if (st != RR_OK || g->log == NULL || g->flusher == NULL) {
 		return RR_ERR_INVALID;
 	}
+
+#ifdef RR_TEST_HOOKS
+	if (srv->test_install_fail != RR_OK) {
+		return srv->test_install_fail;
+	}
+#endif
 
 	ic.staging = staging;
 
