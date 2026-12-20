@@ -346,7 +346,11 @@ static int found_started(int nodes)
 		CHECK(rr_server_founded(srv[i]));
 		rr_server_destroy(srv[i]);
 		srv[i] = NULL;
+#ifdef RR_TEST_HOOKS
+		CHECK(rr_server_test_create(&cfgs[i], real_threads, &srv[i]) == RR_OK);
+#else
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+#endif
 		CHECK(rr_thread_create(&threads[i], run_main, srv[i]) == RR_OK);
 	}
 
@@ -11365,6 +11369,196 @@ static int test_real_threads_decision(void)
 	real_end();
 	return 0;
 }
+
+/* GROUP_INFO's log bytes of the default group on the node at port: a bound of what its log holds.
+ */
+static int default_log_bytes(uint16_t port, uint64_t *bytes)
+{
+	static rr_net_group_info_t g;
+	rrt_client_t c;
+
+	CHECK(connect_as(&c, port, "admin") == 0);
+
+	int rc = group_info_probe(&c, 1, &g);
+
+	rrt_client_close(&c);
+	CHECK(rc == 0 && (g.flags & RR_NET_GROUP_HOSTED) != 0);
+	*bytes = g.txlog_bytes;
+	return 0;
+}
+
+/* Subscribe to the topic from the start on the node at port, asking until the node knows it. */
+static int subscribe_on(uint16_t port, const char *app, rrt_client_t *c, rr_net_subscribe_ok_t *ok)
+{
+	reply_t r = {0};
+
+	CHECK(connect_as(c, port, "user") == 0 && rrt_client_set_timeout(c, 60) == 0);
+
+	for (int i = 0; i < 200; i++) {
+		CHECK(subscribe(c, 30, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, app, "events", &r) == 0);
+
+		if (r.type == RR_NET_FRAME_SUBSCRIBE_OK) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(r.body, r.len, ok) == RR_OK && ok->cursor == 0);
+	return 0;
+}
+
+/* Wait until the default group's log on node i is below bytes: older entries are gone from it. */
+static int default_log_below(int i, uint64_t bytes)
+{
+	uint64_t log_bytes = UINT64_MAX;
+
+	for (int t = 0; t < 600 && log_bytes >= bytes; t++) {
+		CHECK(default_log_bytes(ports[i], &log_bytes) == 0);
+
+		if (log_bytes >= bytes) {
+			sleep_ms(25);
+		}
+	}
+
+	CHECK(log_bytes < bytes);
+	return 0;
+}
+
+/* Give the forming node i the member list of the cluster through node via. */
+static int join_forming(int i, int via)
+{
+	rrt_found_t *f = NULL;
+	int done = 0;
+	int rc = 1;
+
+	CHECK(rrt_join_start(ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt", ports[via], ports[i],
+	                     &f) == 0);
+
+	for (int t = 0; t < 1200 && !done; t++) {
+		done = rrt_found_poll(f, &rc);
+
+		if (!done) {
+			sleep_ms(25);
+		}
+	}
+
+	rrt_found_free(f);
+	CHECK(done && rc == 0);
+	return 0;
+}
+
+/*
+ * A node is removed, loses its disk and is added again after both other logs dropped their first
+ * entries: it can only catch up by a snapshot install while its store and writers run on threads.
+ * Then it delivers every message once, in order.
+ */
+static int test_real_threads_snapshot_install(void)
+{
+	enum { BEFORE = 200, LAST = 210, VALUE = 24000 };
+	/* GROUP_INFO's log bytes are files times txlog_file_bytes, never less than the log holds. */
+	const uint64_t logged = (uint64_t) BEFORE * VALUE;
+	member_ctx_t m = {.leader = -1};
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r = {.type = 0};
+	uint16_t port = 0;
+	uint64_t acked = 0;
+	char dir[64];
+
+	clean_nodes();
+	real_threads = true;
+	writer_threads = 2;
+	limit_window = 16;
+	limit_batch = 8;
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+	CHECK(create_on_cluster("events", &port) == 0 && find_data_leader("events", &port) == 0);
+	CHECK(connect_as(&m.admin, port, "admin") == 0 && grant_events(&m.admin) == 0);
+	rrt_client_close(&m.admin);
+	CHECK(connect_as(&user, port, "user") == 0);
+	CHECK(publish_window(&user, 1, BEFORE, VALUE) == 0);
+	rrt_client_close(&user);
+	m.leader = wait_member_leader();
+	CHECK(m.leader >= 0 && connect_as(&m.admin, ports[m.leader], "admin") == 0);
+	CHECK(leader_set_min_voters(&m, 26, 2) == 0);
+
+	/* Neither the cluster leader nor the data leader: a leader cannot be removed. */
+	int gone = 0;
+
+	while (gone == m.leader || gone == node_of(port)) {
+		gone++;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(i == gone || default_log_below(i, logged) == 0);
+	}
+
+	rr_server_stop(srv[gone]);
+	CHECK(rr_thread_join(&threads[gone], NULL) == RR_OK);
+	rr_server_destroy(srv[gone]);
+	srv[gone] = NULL;
+
+	/* The lower floor is live once its entry is applied. */
+	for (int t = 0; t < 200; t++) {
+		CHECK(leader_send_retry(&m, RR_NET_FRAME_MEMBER_REMOVE, 27, "127.0.0.1", ports[gone], &r) ==
+		      0);
+
+		if (!is_error(&r, 27, RR_NET_ERR_MIN_VOTERS_FLOOR)) {
+			break;
+		}
+
+		sleep_ms(50);
+	}
+
+	CHECK_MEMBER(is_member_ok(&r, 27, "127.0.0.1", ports[gone]), &r);
+
+	/* The joiner takes its member list from the other nodes: none may still list it. */
+	for (int i = 0; i < NODES; i++) {
+		if (i != gone) {
+			CHECK(connect_as(&c, ports[i], "admin") == 0);
+
+			int rc = wait_members(&c, NODES - 1, "127.0.0.1", ports[gone], -1);
+
+			rrt_client_close(&c);
+			CHECK(rc == 0);
+		}
+	}
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d", gone + 1);
+	rm_tree(dir);
+	CHECK(rr_dir_create_all(cfgs[gone].global.txlog_dir) == RR_OK);
+	CHECK(rr_dir_create_all(cfgs[gone].global.data_dir) == RR_OK);
+	CHECK(rr_server_test_create(&cfgs[gone], real_threads, &srv[gone]) == RR_OK);
+	CHECK(rr_thread_create(&threads[gone], run_main, srv[gone]) == RR_OK);
+	CHECK(join_forming(gone, m.leader) == 0);
+	CHECK(rr_thread_join(&threads[gone], NULL) == RR_OK && rr_server_founded(srv[gone]));
+	rr_server_destroy(srv[gone]);
+	CHECK(rr_server_test_create(&cfgs[gone], real_threads, &srv[gone]) == RR_OK);
+	CHECK(rr_thread_create(&threads[gone], run_main, srv[gone]) == RR_OK);
+	CHECK_MEMBER(leader_send_retry(&m, RR_NET_FRAME_MEMBER_ADD, 28, "127.0.0.1", ports[gone], &r) ==
+	                     0 &&
+	                 is_member_ok(&r, 28, "127.0.0.1", ports[gone]),
+	             &r);
+	rrt_client_close(&m.admin);
+
+	/* Every message once and in order: the snapshot's, then those its log writer took after it. */
+	CHECK(subscribe_on(ports[gone], "joined", &c, &ok) == 0);
+	CHECK(consume_to(&c, &ok, BEFORE, &acked) == 0 && acked == BEFORE);
+	CHECK(find_data_leader("events", &port) == 0 && connect_as(&user, port, "user") == 0);
+	CHECK(publish_window(&user, BEFORE + 1, LAST, 100) == 0);
+	rrt_client_close(&user);
+	ok.cursor = acked;
+	CHECK(consume_to(&c, &ok, LAST, &acked) == 0 && acked == LAST);
+	rrt_client_close(&c);
+	stop_nodes(NODES);
+	real_threads = false;
+	writer_threads = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
 #endif
 
 static const rrt_case_t cases[] = {
@@ -11441,6 +11635,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(real_threads_stop_after_roll),
     RRT_HOOK_CASE(real_threads_group_delete),
     RRT_HOOK_CASE(real_threads_decision),
+    RRT_HOOK_CASE(real_threads_snapshot_install),
     RRT_HOOK_CASE(index_job_restart_writers_1),
     RRT_HOOK_CASE(after_apply_waits_for_the_write),
     RRT_HOOK_CASE(checkpoint_waits_for_writers),
