@@ -18,7 +18,7 @@
 #include "ratchet/platform/io_stats.h"
 #include "ratchet/platform/socket.h"
 #include "ratchet/server/server.h"
-#include "ratchet/storage/metafile.h"
+#include "ratchet/storage/votefile.h"
 #include "testfound.h"
 #include "testpki.h"
 #include "testport.h"
@@ -436,25 +436,25 @@ static void print_ticks(const char *phase, uint32_t groups)
 #endif
 }
 
-/* The cost of one term and vote save, which writes the whole meta.mta of a group. */
-static int probe_meta_save(void)
+/* The cost of one term and vote save: vote.mta of a group. */
+static int probe_vote_save(void)
 {
-	static rr_meta_t m;
 	const char *dir = ROOT "/probe";
 	uint64_t total = 0;
 	uint64_t worst = 0;
 	uint64_t syncs = syncs_now();
 	int saves = 20;
+	rr_vote_t v;
 
 	rm_tree(ROOT);
 	CHECK(rr_dir_create_all(dir) == RR_OK);
-	rr_meta_init(&m, 2);
+	rr_vote_init(&v, 2);
 
 	for (int k = 0; k < saves; k++) {
 		uint64_t start = now_us();
 
-		m.term = (uint64_t) k + 1u;
-		CHECK(rr_meta_save(dir, &m) == RR_OK);
+		v.term = (uint64_t) k + 1u;
+		CHECK(rr_vote_save(dir, &v) == RR_OK);
 
 		uint64_t took = now_us() - start;
 
@@ -462,9 +462,8 @@ static int probe_meta_save(void)
 		worst = took > worst ? took : worst;
 	}
 
-	rr_meta_free(&m);
 	rm_tree(ROOT);
-	printf("rr_meta_save of an empty group: mean %llu us, max %llu us, syncs per save %.1f%s\n",
+	printf("rr_vote_save: mean %llu us, max %llu us, syncs per save %.1f%s\n",
 	       (unsigned long long) (total / (uint64_t) saves), (unsigned long long) worst,
 	       (double) (syncs_now() - syncs) / saves,
 	       syncs_now() == 0 ? " (counted only with RR_BENCH)" : "");
@@ -729,7 +728,7 @@ int main(int argc, char **argv)
 	       "A slow tick of one node delays the other two, so failover times are an upper bound.\n",
 	       REQUEST_TIMEOUT_MS, ELECTION_TIMEOUT_MS);
 
-	CHECK(probe_meta_save() == 0);
+	CHECK(probe_vote_save() == 0);
 
 	for (size_t k = 0; k < list_count; k++) {
 		CHECK(run((uint32_t) list[k], idle_ms, (int) rounds) == 0);

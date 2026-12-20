@@ -3,9 +3,12 @@
 #ifndef RR_IO_STATS_H
 #define RR_IO_STATS_H
 
-/* File I/O counters for rr_bench. Without RR_BENCH the macros are empty and nothing is counted. */
+/*
+ * File I/O counters for rr_bench and the tests. Without RR_BENCH or RR_TEST_HOOKS the macros are
+ * empty and nothing is counted.
+ */
 
-#ifdef RR_BENCH
+#if defined(RR_BENCH) || defined(RR_TEST_HOOKS)
 
 #include <stddef.h>
 #include <stdint.h>

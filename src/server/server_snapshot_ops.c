@@ -98,8 +98,8 @@ rr_status_t rr_srvsnap_store(rr_server_group_t *g, uint64_t index, uint64_t offs
 }
 
 /*
- * The staged meta.mta is the one of the leader: keep the term and vote of this node, and its own
- * row, which the checkpoint of the leader may predate.
+ * The staged meta.mta is the one of the leader: keep the own row of this node, which the checkpoint
+ * of the leader may predate. vote.mta is not part of the install.
  */
 static rr_status_t keep_own_state(const rr_server_group_t *g, const char *staging)
 {
@@ -113,11 +113,6 @@ static rr_status_t keep_own_state(const rr_server_group_t *g, const char *stagin
 	if (st != RR_OK) {
 		return st;
 	}
-
-	m.term = g->replay.meta.term;
-	m.voted_for = g->replay.meta.voted_for;
-	/* The next append says how far the log was committed. Until then no group is founded here. */
-	m.join_floor = g->id == RR_GROUP_CLUSTER_ID ? UINT64_MAX : g->replay.meta.join_floor;
 
 	for (size_t i = 0; i < m.member_count; i++) {
 		listed = listed || m.members[i].id == self;
@@ -166,7 +161,16 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 		st = keep_own_state(g, staging);
 	}
 
+	uint64_t floor = g->vote.join_floor;
+
+	/* The next append says how far the log was committed. Until then no group is founded here. */
+	if (st == RR_OK && g->id == RR_GROUP_CLUSTER_ID) {
+		g->vote.join_floor = UINT64_MAX;
+		st = rr_vote_save(g->dir, &g->vote);
+	}
+
 	if (st != RR_OK) {
+		g->vote.join_floor = floor;
 		log_refusal(g, "the snapshot did not verify");
 		rr_srvsnap_recv_drop(g);
 
@@ -176,6 +180,18 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 	st = g->id == RR_GROUP_CLUSTER_ID
 	         ? rr_server_cluster_install(srv, staging, index, term, members, max, count)
 	         : rr_srvsnap_install(g, staging, index, term, members, max, count);
+
+	/* A failed install keeps the old log, so it keeps the old floor too. */
+	if (st != RR_OK && g->vote.join_floor != floor) {
+		g->vote.join_floor = floor;
+
+		if (rr_vote_save(g->dir, &g->vote) != RR_OK) {
+			RR_LOG_ERROR("cannot put the join floor back after a failed snapshot install: until "
+			             "the next append sets it, this node gives no vote and founds no group "
+			             "(group = %u)",
+			             (unsigned) g->id);
+		}
+	}
 
 	if (st != RR_OK) {
 		return RR_ERR_IO;

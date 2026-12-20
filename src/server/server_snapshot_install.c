@@ -13,6 +13,7 @@
 #define PATH_BYTES 1024u
 #define MARKER "installing"
 #define META_FILE "meta.mta"
+#define VOTE_FILE "vote.mta" /* the term and vote of this node: never part of a snapshot */
 #define STAGING_META_TMP "meta.mta.tmp"
 #define COPY_BYTES (64u * 1024u)
 
@@ -25,7 +26,7 @@ static rr_status_t join(char *out, const char *a, const char *b)
 
 typedef struct sweep {
 	const char *dir;
-	const char *keep; /* a name that stays, or NULL */
+	bool keep_own; /* the marker and the vote file stay */
 	bool dirs_only;
 } sweep_t;
 
@@ -35,7 +36,8 @@ static rr_status_t sweep_entry(const char *name, void *ctx)
 	char path[PATH_BYTES];
 	rr_path_kind_t kind = RR_PATH_OTHER;
 
-	if ((s->keep != NULL && strcmp(name, s->keep) == 0) || join(path, s->dir, name) != RR_OK) {
+	if ((s->keep_own && (strcmp(name, MARKER) == 0 || strcmp(name, VOTE_FILE) == 0)) ||
+	    join(path, s->dir, name) != RR_OK) {
 		return RR_OK;
 	}
 
@@ -48,10 +50,10 @@ static rr_status_t sweep_entry(const char *name, void *ctx)
 	return RR_OK;
 }
 
-/* Delete what dir holds, except one name. A missing dir is fine. */
-static void sweep_dir(const char *dir, const char *keep, bool dirs_only)
+/* Delete what dir holds. A missing dir is fine. */
+static void sweep_dir(const char *dir, bool keep_own, bool dirs_only)
 {
-	sweep_t s = {.dir = dir, .keep = keep, .dirs_only = dirs_only};
+	sweep_t s = {.dir = dir, .keep_own = keep_own, .dirs_only = dirs_only};
 
 	(void) rr_dir_list(dir, sweep_entry, &s);
 }
@@ -257,7 +259,7 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		return st;
 	}
 
-	sweep_dir(cfg->group_dir, MARKER, false);
+	sweep_dir(cfg->group_dir, true, false);
 
 	st = copy_file(meta, cfg->group_dir, META_FILE);
 
@@ -332,12 +334,12 @@ rr_status_t rr_snapshot_install_recover(const rr_snapshot_install_cfg_t *cfg, bo
 	            cfg->group_dir, cfg->data_dir != NULL ? cfg->data_dir : "none");
 
 	if (cfg->data_dir != NULL) {
-		sweep_dir(cfg->data_dir, NULL, true);
+		sweep_dir(cfg->data_dir, false, true);
 		rr_srvsnap_remove_tree(ext);
 	}
 
 	rr_srvsnap_remove_tree(staging);
-	sweep_dir(cfg->group_dir, MARKER, false);
+	sweep_dir(cfg->group_dir, true, false);
 	(void) rr_dir_sync(cfg->group_dir);
 	(void) rr_file_unlink(marker);
 	*wiped = true;

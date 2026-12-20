@@ -17,17 +17,17 @@
 
 /*
  * The local metadata file of one consensus group: <dir>/meta.mta, next to the transaction log. It
- * holds the Raft term and vote, and the checkpoint of the apply step: the applied index, the last
- * commit time, the next sequence of each topic and the next offset of each partition, all as of the
- * last rr_apply_sync. It is local state, never replicated, and not encrypted (no message content).
+ * holds the checkpoint of the apply step: the applied index, the last commit time, the next
+ * sequence of each topic and the next offset of each partition, all as of the last rr_apply_sync.
+ * It is local state, never replicated, and not encrypted (no message content). The term, vote and
+ * join floor are in vote.mta (storage/votefile.h): their fields here are written 0 and not read.
  *
  * Format: magic, version, fields, topics, CRC32C over everything before it. All integers are
  * little-endian. A save writes meta.mta.tmp, syncs it, renames it over meta.mta and syncs the
  * folder, so a crash leaves the old file or the new file. Write order for compaction: sync the
  * segments, save the checkpoint, then call rr_txlog_drop_before.
  *
- * An rr_meta_t owns its heap memory. One thread owns it. Node ids are above 0: voted_for 0 means
- * no vote.
+ * An rr_meta_t owns its heap memory. One thread owns it.
  */
 
 #define RR_META_MAX_BYTES (16u * 1024u * 1024u)
@@ -131,8 +131,6 @@ typedef struct rr_meta_group {
 
 typedef struct rr_meta {
 	uint32_t group_id;
-	uint64_t term;
-	uint64_t voted_for;
 	uint64_t applied_index;    /* 0 for a new log */
 	uint64_t last_commit_time; /* microseconds, 0 when nothing was committed */
 	/* The highest topic id ever used, never lowered. At least the largest id in topics. */
@@ -178,14 +176,9 @@ typedef struct rr_meta {
 	rr_meta_group_t *groups;
 	size_t group_count;
 	uint32_t group_id_hwm; /* the highest group id ever used, never lowered. At least 1 */
-	/*
-	 * Local state: the log was committed up to here when this node joined the group. 0 for a
-	 * founder, UINT64_MAX while it is not known yet.
-	 */
-	uint64_t join_floor;
 } rr_meta_t;
 
-/* A new state: term, vote and checkpoint zero, no topics. */
+/* A new state: checkpoint zero, no topics. */
 void rr_meta_init(rr_meta_t *m, uint32_t group_id);
 void rr_meta_free(rr_meta_t *m);
 

@@ -237,8 +237,8 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 	rr_put_le32(p, RR_META_MAGIC);
 	rr_put_le32(p + 4, RR_META_VERSION);
 	rr_put_le32(p + 8, m->group_id);
-	rr_put_le64(p + 12, m->term);
-	rr_put_le64(p + 20, m->voted_for);
+	rr_put_le64(p + 12, 0);
+	rr_put_le64(p + 20, 0);
 	rr_put_le64(p + 28, m->applied_index);
 	rr_put_le64(p + 36, m->last_commit_time);
 	rr_put_le32(p + 44, (uint32_t) m->topic_count);
@@ -370,7 +370,7 @@ static void encode(const rr_meta_t *m, uint8_t *buf, size_t size)
 		p += RR_META_TOPIC_RETENTION_BYTES;
 	}
 
-	rr_put_le64(p, m->join_floor);
+	rr_put_le64(p, 0);
 	rr_put_le32(p + 8, m->group_id_hwm);
 	rr_put_le32(p + 12, (uint32_t) m->group_count);
 	p += RR_META_GROUPS_HEAD_BYTES;

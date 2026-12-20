@@ -181,6 +181,44 @@ static rr_status_t node_is_new(const struct rr_server *srv, bool *is_new)
 }
 
 /*
+ * The term, vote and join floor of a copy. A copy with no member list and no vote file is new and
+ * saves its first one. Any other missing or damaged vote file is a lost vote: never guessed.
+ */
+static rr_status_t load_vote(rr_server_group_t *g)
+{
+	const rr_global_config_t *c = &g->srv->cfg.global;
+	rr_status_t st = rr_vote_load(g->dir, &g->vote);
+
+	/* A held-out cluster copy gives no vote and saves none: it stays lost at the next start. */
+	if (g->held_out) {
+		if (st != RR_OK) {
+			g->vote.join_floor = UINT64_MAX;
+		}
+
+		return RR_OK;
+	}
+
+	if (st == RR_ERR_NOT_FOUND && g->replay.meta.member_count == 0) {
+		return rr_vote_save(g->dir, &g->vote);
+	}
+
+	if (st == RR_ERR_NOT_FOUND || st == RR_ERR_CORRUPT) {
+		RR_LOG_ERROR("the vote file of a group is damaged, or missing next to a saved member "
+		             "list, status %d: its vote is never guessed, repair this copy as a lost copy "
+		             "(group = %u, txlog_dir = %s)",
+		             (int) st, (unsigned) g->id, c->txlog_dir);
+		return RR_ERR_CORRUPT;
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("cannot read the vote file of a group, status %d (group = %u, txlog_dir = %s)",
+		             (int) st, (unsigned) g->id, c->txlog_dir);
+	}
+
+	return st;
+}
+
+/*
  * The data group as this node starts. A saved member list is used when there is one. Without one,
  * a standalone node is the only voter and a clustered node joins without a vote.
  */
@@ -233,10 +271,13 @@ static rr_status_t build_members(rr_server_group_t *grp, rr_consensus_member_t *
 		m->read_only = m->voting != 0 ? 0 : 1;
 	}
 
-	grp->replay.meta.join_floor = UINT64_MAX;
+	grp->vote.join_floor = UINT64_MAX;
 	RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
 	            (unsigned) grp->id);
-	return rr_meta_save(grp->dir, &grp->replay.meta);
+
+	rr_status_t st = rr_vote_save(grp->dir, &grp->vote);
+
+	return st == RR_OK ? rr_meta_save(grp->dir, &grp->replay.meta) : st;
 }
 
 void rr_server_member_to_meta(const rr_consensus_member_t *in, rr_meta_member_t *out)
@@ -306,8 +347,8 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	ccfg.max_inflight = srv->cfg.global.max_inflight_appends;
 	ccfg.applied_index = applied;
 	ccfg.committed_floor = rr_txlog_marked_committed(g->log);
-	ccfg.term = g->replay.term;
-	ccfg.vote = g->replay.meta.voted_for == 0 ? -1 : (int32_t) g->replay.meta.voted_for;
+	ccfg.term = g->vote.term > g->replay.term ? g->vote.term : g->replay.term;
+	ccfg.vote = g->vote.voted_for == 0 ? -1 : (int32_t) g->vote.voted_for;
 	rr_server_make_ops(g, &ccfg.ops);
 
 	rr_status_t st = rr_crypto_random(&ccfg.random_seed, sizeof(ccfg.random_seed));
@@ -360,7 +401,11 @@ rr_status_t rr_server_start_group(rr_server_group_t *g)
 
 	rr_txn_stamp_init(&g->stamp, g->replay.last_commit_ts_us);
 
-	rr_status_t st = build_members(g, members, &count);
+	rr_status_t st = load_vote(g);
+
+	if (st == RR_OK) {
+		st = build_members(g, members, &count);
+	}
 
 	if (st != RR_OK) {
 		return st;
@@ -440,10 +485,10 @@ static rr_status_t first_cluster_members(struct rr_server *srv, rr_consensus_mem
 		}
 	}
 
-	srv->cluster.replay.meta.join_floor = UINT64_MAX;
+	srv->cluster.vote.join_floor = UINT64_MAX;
 	RR_LOG_WARN("no saved state of a group: this node joins it without a vote (group = %u)",
 	            (unsigned) srv->cluster.id);
-	return RR_OK;
+	return rr_vote_save(srv->cluster.dir, &srv->cluster.vote);
 }
 
 static rr_status_t start_cluster_group(struct rr_server *srv)
@@ -453,7 +498,11 @@ static rr_status_t start_cluster_group(struct rr_server *srv)
 	bool saved = srv->cluster.replay.meta.member_count > 0;
 	bool is_new = false;
 	size_t n = 0;
-	rr_status_t st = node_is_new(srv, &is_new);
+	rr_status_t st = load_vote(&srv->cluster);
+
+	if (st == RR_OK) {
+		st = node_is_new(srv, &is_new);
+	}
 
 	if (st != RR_OK) {
 		return st;
@@ -480,7 +529,7 @@ static rr_status_t start_cluster_group(struct rr_server *srv)
 	           : first_cluster_members(srv, members, &n);
 
 	/* A saved list with no join floor yet is a copy with no state: it may have lost entries. */
-	for (size_t i = 0; saved && srv->cluster.replay.meta.join_floor == UINT64_MAX && i < n; i++) {
+	for (size_t i = 0; saved && srv->cluster.vote.join_floor == UINT64_MAX && i < n; i++) {
 		if (members[i].id == (int32_t) g->node_id) {
 			members[i].voting = 0;
 		}

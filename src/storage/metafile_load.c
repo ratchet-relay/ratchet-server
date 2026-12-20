@@ -484,7 +484,6 @@ static rr_status_t decode_groups(const uint8_t *buf, size_t body, size_t pos, rr
 	rr_meta_group_t *rows = NULL;
 	rr_status_t st = RR_OK;
 
-	out->join_floor = rr_get_le64(buf + pos);
 	pos += RR_META_GROUPS_HEAD_BYTES;
 
 	if (count > RR_META_GROUPS_MAX) {
@@ -563,8 +562,6 @@ static rr_status_t decode(const uint8_t *buf, size_t size, uint32_t group_id, rr
 		return RR_ERR_CORRUPT;
 	}
 
-	out->term = rr_get_le64(buf + 12);
-	out->voted_for = rr_get_le64(buf + 20);
 	out->applied_index = rr_get_le64(buf + 28);
 	out->last_commit_time = rr_get_le64(buf + 36);
 	out->members_index = rr_get_le64(buf + 52);

@@ -38,8 +38,6 @@ static int fill(rr_meta_t *m)
 	const uint64_t a[3] = {10, 0, 5};
 	const uint64_t b[1] = {99};
 
-	m->term = 4;
-	m->voted_for = 2;
 	m->applied_index = 123;
 	m->last_commit_time = 1700000000123456u;
 	CHECK(rr_meta_set_topic(m, 1, 11, 3, a) == RR_OK);
@@ -73,7 +71,7 @@ static int fill(rr_meta_t *m)
 
 static int same(const rr_meta_t *x, const rr_meta_t *y)
 {
-	CHECK(x->group_id == y->group_id && x->term == y->term && x->voted_for == y->voted_for);
+	CHECK(x->group_id == y->group_id);
 	CHECK(x->applied_index == y->applied_index && x->last_commit_time == y->last_commit_time);
 	CHECK(x->topic_count == y->topic_count && x->member_count == y->member_count);
 	CHECK(x->members_index == y->members_index);
@@ -154,6 +152,36 @@ static int test_roundtrip(void)
 
 	CHECK(rr_meta_load(DIR, GROUP + 1, &in) == RR_ERR_CORRUPT);
 	CHECK(in.topic_count == 0);
+
+	/* The term, the vote and the join floor are in vote.mta: written 0 here, not read. */
+	uint8_t buf[1024];
+	size_t len = 0;
+	size_t floor_at = 0;
+
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0 && len < sizeof(buf));
+
+	for (size_t at = 12; at < 28; at++) {
+		CHECK(buf[at] == 0);
+	}
+
+	rr_meta_t e;
+
+	rr_meta_init(&e, GROUP);
+	e.applied_index = 200;
+	CHECK(rr_meta_save(DIR, &e) == RR_OK);
+	CHECK(read_all(FILE_PATH, buf, sizeof(buf), &len) == 0 && len < sizeof(buf));
+	/* An empty state: the join floor, the group mark and count, then 17 bytes of members. */
+	floor_at = len - RR_META_CRC_BYTES_TEST - 17u - 16u;
+	CHECK(rr_get_le64(buf + floor_at) == 0 && rr_get_le32(buf + floor_at + 8) == 1);
+	rr_put_le64(buf + 12, 9);
+	rr_put_le64(buf + 20, 2);
+	rr_put_le64(buf + floor_at, 99);
+	rr_put_le32(buf + len - 4, rr_crc32c(buf, len - 4));
+	CHECK(write_all(FILE_PATH, buf, len) == 0);
+	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK && in.applied_index == 200);
+	CHECK(in.group_id_hwm == 1 && in.founded_index == 0 && in.members_changed_index == 0);
+	rr_meta_free(&in);
+	rr_meta_free(&e);
 
 	rr_meta_free(&m);
 	clean();
@@ -897,10 +925,9 @@ static int test_groups(void)
 	CHECK(m.group_id_hwm == 1);
 	CHECK(rr_meta_set_groups(&m, 4, rows, 2) == RR_ERR_INVALID);
 	CHECK(rr_meta_set_groups(&m, 7, rows, 2) == RR_OK);
-	m.join_floor = 99;
 	CHECK(rr_meta_save(DIR, &m) == RR_OK);
 	CHECK(rr_meta_load(DIR, GROUP, &in) == RR_OK);
-	CHECK(in.group_count == 2 && in.group_id_hwm == 7 && in.join_floor == 99);
+	CHECK(in.group_count == 2 && in.group_id_hwm == 7);
 	CHECK(in.groups[0].id == 2 && strcmp(in.groups[0].name, "billing") == 0);
 	CHECK(in.groups[1].id == 5 && strcmp(in.groups[1].name, "audit") == 0);
 	rr_meta_free(&in);

@@ -52,9 +52,9 @@ typedef struct rr_replay_config {
 } rr_replay_config_t;
 
 typedef struct rr_replay_result {
-	rr_apply_t *apply; /* ready for the next entry. Destroy it with rr_apply_destroy */
-	rr_meta_t meta;    /* the saved state. Keep it to save the next checkpoint */
-	uint64_t term;     /* for the flusher: the larger of the saved term and the last log term */
+	rr_apply_t *apply;          /* ready for the next entry. Destroy it with rr_apply_destroy */
+	rr_meta_t meta;             /* the saved state. Keep it to save the next checkpoint */
+	uint64_t term;              /* the term of the last log entry, 0 for an empty log */
 	uint64_t last_commit_ts_us; /* for the flusher: the larger of the saved and replayed times */
 	uint64_t entries_applied;
 } rr_replay_result_t;
@@ -62,8 +62,8 @@ typedef struct rr_replay_result {
 /*
  * The first half of rr_replay_run: load the metadata file, check it, and create the apply step at
  * the checkpoint. It applies nothing and saves nothing. Consensus then re-applies the entries after
- * the applied index (see consensus/consensus.h). out->term and last_commit_ts_us come from the
- * saved state and the log.
+ * the applied index (see consensus/consensus.h). out->term comes from the log, last_commit_ts_us
+ * from the saved state and the log.
  */
 rr_status_t rr_replay_open(const rr_replay_config_t *cfg, rr_replay_result_t *out);
 
