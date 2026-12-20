@@ -299,10 +299,6 @@ static rr_status_t test_fail(void *ctx)
 }
 #endif
 
-/* The backlog of the writers that new_apply starts next; a limit of 0 gives them none. */
-static _Atomic uint64_t backlog_used;
-static uint64_t backlog_limit;
-
 static rr_topic_def_t make_def(uint32_t parts, uint64_t segment_bytes)
 {
 	rr_topic_def_t d;
@@ -332,11 +328,6 @@ static int new_apply(side_t *s, uint8_t *buf, uint32_t writers, bool manual,
 #ifdef RR_TEST_HOOKS
 	wc.test_fail = test_fail;
 #endif
-
-	if (backlog_limit != 0 && s == &app) {
-		wc.backlog_used = &backlog_used;
-		wc.backlog_limit = backlog_limit;
-	}
 
 	/* Only the writers' side stalls: the reference makes no index at all. */
 	if (stall_seals && s == &app) {
@@ -1001,126 +992,6 @@ static int test_checkpoint_abandon(void)
 	return 0;
 }
 
-/*
- * With a backlog, runs that find the ring full wait behind it and the apply goes on: nothing is
- * written, the applied index moves, and a checkpoint barrier waits behind them in order.
- */
-static int test_busy_writer_parks(void)
-{
-	for (int manual = 1; manual >= 0; manual--) {
-		rr_topic_def_t d = make_def(1, MB);
-		rr_apply_t *r;
-		rr_apply_t *w;
-		rr_topic_reader_t *reader = NULL;
-		rr_meta_t mr;
-		rr_meta_t mw;
-		uint64_t next = 1;
-		uint64_t index = 0;
-		uint32_t rolls = 0;
-		bool ready = false;
-
-		CHECK(setup(0, 0) == 0);
-		backlog_limit = 64u * MB;
-		CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
-		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
-		backlog_limit = 0;
-		CHECK(rr_topic_reader_open(app.dir, 1, NULL, 1, &reader) == RR_OK);
-
-		uint64_t before = atomic_load(rr_apply_topic_visible(w, TOPIC));
-
-		for (uint64_t n = 2; n < 14; n++) {
-			rr_txlog_entry_t e;
-
-			CHECK(make_commit(n, 4096, 64, &e) == 0);
-			CHECK(rr_apply_entry(r, &e) == RR_OK);
-			CHECK(rr_apply_entry(w, &e) == RR_OK);
-		}
-
-		CHECK(rr_apply_applied_index(w) == 13);
-		rr_meta_init(&mr, GROUP);
-		rr_meta_init(&mw, GROUP);
-		CHECK(rr_apply_checkpoint(r, &mr) == RR_OK && mr.applied_index == 13);
-		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 13);
-
-		if (manual) {
-			uint64_t used = atomic_load(&backlog_used);
-
-			/* The ring holds 8 of the 12 entries. */
-			CHECK(atomic_load(rr_apply_topic_visible(w, TOPIC)) == before);
-			CHECK(rr_apply_written_index(w) < 2);
-			CHECK(used > 4u * 4096u * 64u && used <= 64u * MB);
-			CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && !ready);
-		}
-
-		CHECK(rr_apply_writers_drain(w) == RR_OK);
-		CHECK(atomic_load(&backlog_used) == 0);
-		CHECK(rr_apply_written_index(w) == 13);
-		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
-		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK);
-		CHECK(same_checkpoint(&mr, &mw, 1) == 0);
-		CHECK(read_to(reader, atomic_load(rr_apply_topic_visible(w, TOPIC)), &next) == 0);
-		CHECK(next == 1u + 12u * 4096u);
-		rr_meta_free(&mr);
-		rr_meta_free(&mw);
-		rr_topic_reader_close(reader);
-		rr_apply_destroy(r);
-		rr_apply_destroy(w);
-		CHECK(same_files(1, &rolls) == 0);
-		CHECK(rolls > 0);
-		clean();
-	}
-
-	return 0;
-}
-
-/* At the limit of the backlog the apply waits on the writer, and the backlog stays below it. */
-static int test_backlog_limit(void)
-{
-	rr_topic_def_t d = make_def(1, MB);
-	rr_apply_t *r;
-	rr_apply_t *w;
-	rr_topic_reader_t *reader = NULL;
-	uint64_t next = 1;
-	uint64_t most = 0;
-	uint32_t rolls = 0;
-
-	CHECK(setup(0, 0) == 0);
-	backlog_limit = MB;
-	CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
-	CHECK(new_apply(&app, app_buf, 1, true, &d, &w) == 0);
-	backlog_limit = 0;
-	CHECK(rr_topic_reader_open(app.dir, 1, NULL, 1, &reader) == RR_OK);
-
-	uint64_t before = atomic_load(rr_apply_topic_visible(w, TOPIC));
-
-	for (uint64_t n = 2; n < 14; n++) {
-		rr_txlog_entry_t e;
-
-		CHECK(make_commit(n, 4096, 64, &e) == 0);
-		CHECK(rr_apply_entry(r, &e) == RR_OK);
-		CHECK(rr_apply_entry(w, &e) == RR_OK);
-
-		uint64_t used = atomic_load(&backlog_used);
-
-		most = used > most ? used : most;
-		release_written(w);
-	}
-
-	/* One entry is about 0.5 MB: one waits, the next finds the limit and the apply writes. */
-	CHECK(most > 4096u * 64u && most <= MB);
-	CHECK(atomic_load(rr_apply_topic_visible(w, TOPIC)) > before);
-	CHECK(rr_apply_writers_drain(w) == RR_OK);
-	CHECK(atomic_load(&backlog_used) == 0);
-	CHECK(read_to(reader, atomic_load(rr_apply_topic_visible(w, TOPIC)), &next) == 0);
-	CHECK(next == 1u + 12u * 4096u);
-	rr_topic_reader_close(reader);
-	rr_apply_destroy(r);
-	rr_apply_destroy(w);
-	CHECK(same_files(1, &rolls) == 0);
-	clean();
-	return 0;
-}
-
 #ifdef RR_TEST_HOOKS
 /* Drain until it gives want: a writer thread tries again on its own, at most a second later. */
 static int drain_until(rr_apply_t *w, rr_status_t want)
@@ -1277,10 +1148,10 @@ static int test_roll_kept(void)
 }
 
 /*
- * Entries past what a stalled writer's ring holds wait in its spill and are applied without a
- * wait. A writeback skips the stalled writer. The payloads they read stay until they are written.
+ * Entries up to what a stalled writer's ring holds are applied without a wait. A writeback skips
+ * the stalled writer. The payloads they read stay until they are written.
  */
-static int test_spill(void)
+static int test_stalled_ring(void)
 {
 	for (int manual = 1; manual >= 0; manual--) {
 		rr_topic_def_t d = make_def(1, MB);
@@ -1297,8 +1168,8 @@ static int test_spill(void)
 		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
 		atomic_store(&fail_runs, 1000000u);
 
-		/* The ring holds 8 of these: 4 more spill. */
-		for (uint64_t n = 2; n < 14; n++) {
+		/* The ring holds 8 of these. */
+		for (uint64_t n = 2; n < 10; n++) {
 			rr_txlog_entry_t e;
 
 			CHECK(make_commit(n, 4096, 64, &e) == 0);
@@ -1313,18 +1184,11 @@ static int test_spill(void)
 		atomic_store(&fail_runs, 0u);
 		atomic_store(&clock_us, atomic_load(&clock_us) + 1000000u);
 
-		/* The writer empties its ring; only the apply moves the spill, so written stops at 9. */
-		for (int i = 0; i < 10000 && manual == 0 && rr_apply_written_index(w) < 9u; i++) {
-			rr_clock_sleep_ms(1);
-		}
-
-		rr_clock_sleep_ms(manual != 0 ? 0u : 20u);
-		CHECK(manual != 0 || rr_apply_written_index(w) == 9u);
 		CHECK(drain_until(w, RR_OK) == 0);
-		CHECK(rr_apply_written_index(w) == 13u);
+		CHECK(rr_apply_written_index(w) == 9u);
 		release_written(w);
 		CHECK(read_to(reader, atomic_load(rr_apply_topic_visible(w, TOPIC)), &next) == 0);
-		CHECK(next == 1u + 12u * 4096u);
+		CHECK(next == 1u + 8u * 4096u);
 		rr_topic_reader_close(reader);
 		rr_apply_destroy(r);
 		rr_apply_destroy(w);
@@ -1335,40 +1199,10 @@ static int test_spill(void)
 	return 0;
 }
 
-/* Runs that waited for a busy writer which then stalled give their backlog back at the stop. */
-static int test_stop_stalled_backlog(void)
-{
-	rr_topic_def_t d = make_def(1, MB);
-	rr_apply_t *w;
-	rr_txlog_entry_t e;
-
-	CHECK(setup(0, 0) == 0);
-	backlog_limit = 64u * MB;
-	CHECK(new_apply(&app, app_buf, 1, true, &d, &w) == 0);
-	backlog_limit = 0;
-
-	for (uint64_t n = 2; n < 12; n++) {
-		CHECK(make_commit(n, 4096, 64, &e) == 0);
-		CHECK(rr_apply_entry(w, &e) == RR_OK);
-	}
-
-	CHECK(atomic_load(&backlog_used) > 0);
-	atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
-	atomic_store(&fail_runs, 1000000u);
-	CHECK(rr_apply_writers_drain(w) == RR_ERR_NOSPACE);
-	CHECK(atomic_load(&backlog_used) > 0);
-	rr_apply_destroy(w);
-	atomic_store(&fail_runs, 0u);
-	CHECK(atomic_load(&backlog_used) == 0);
-	free_kept();
-	close_side(&app);
-	clean();
-	return 0;
-}
-
 /*
- * A stalled writer stops without its runs: the ones in the ring, the spilled ones, and a roll the
- * stalled run made are all let go. The memory of the apply's tag comes back to where it was.
+ * A stalled writer stops without its runs: the ones in the ring and a roll the stalled run made
+ * are all let go, and no checkpoint may follow. The memory of the apply's tag comes back to where
+ * it was.
  */
 static int test_stop_stalled(void)
 {
@@ -1402,11 +1236,16 @@ static int test_stop_stalled(void)
 		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
 		atomic_store(&fail_runs, 1000000u);
 
-		for (uint64_t end = n + 10; n < end; n++) {
+		/* The ring holds 8 of these, the stalled run's slots included. */
+		for (uint64_t end = n + 6; n < end; n++) {
 			CHECK(make_commit(n, 4096, 64, &e) == 0);
 			CHECK(rr_apply_entry(w, &e) == RR_OK);
 		}
 
+		uint64_t index = 0;
+
+		rr_apply_writers_stop(w);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_ERR_IO);
 		rr_apply_destroy(r);
 		rr_apply_destroy(w);
 		atomic_store(&fail_runs, 0u);
@@ -1486,8 +1325,6 @@ int main(void)
 	failed |= test_same_files();
 	failed |= test_rolls_wait_for_the_seal();
 	failed |= test_full_ring();
-	failed |= test_busy_writer_parks();
-	failed |= test_backlog_limit();
 	failed |= test_large_run();
 	failed |= test_decision_runs_copy();
 	failed |= test_sync_and_stop_drain();
@@ -1497,9 +1334,8 @@ int main(void)
 #ifdef RR_TEST_HOOKS
 	failed |= test_stall_and_retry();
 	failed |= test_roll_kept();
-	failed |= test_spill();
+	failed |= test_stalled_ring();
 	failed |= test_stop_stalled();
-	failed |= test_stop_stalled_backlog();
 	failed |= test_drop_after_stall();
 #endif
 

@@ -8,14 +8,17 @@
 #include "ratchet/abi/hooks.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/limits.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/drop_payload.h"
 #include "ratchet/format/hdrblock.h"
+#include "ratchet/format/partition.h"
 #include "ratchet/format/principal_hash.h"
 #include "ratchet/format/record.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/dl.h"
 #include "ratchet/platform/fd_limit.h"
@@ -40,7 +43,7 @@
 #define PARTS_MAX 64u
 #define FILES_MAX 512u
 #define MSGS_MAX 4096u
-#define KEPT_MAX 64u
+#define KEPT_MAX 128u
 #define PREPARED_MAX 64u
 #define JOBS_MAX 4096u
 #define KB 1024u
@@ -93,7 +96,15 @@ static _Atomic uint64_t wakes;
 #ifdef RR_TEST_HOOKS
 static _Atomic uint32_t fail_runs;
 static _Atomic int fail_st;
+/* split: the store's first writer thread to write stalls, the other waits while hold is set. */
+static _Atomic bool split;
+static _Atomic uint32_t split_claimed;
+static _Atomic bool hold;
+static _Thread_local uint32_t split_role;
 #endif
+
+static _Atomic uint32_t rolls_made;
+static _Atomic uint32_t rolls_taken;
 
 static rr_status_t rm_visit(const char *name, void *ctx);
 
@@ -233,12 +244,22 @@ static rr_status_t op_roll(void *ctx, const rr_topic_def_t *def, uint32_t part, 
 
 	if (st == RR_OK) {
 		s->seg[part] = *fresh;
+		atomic_fetch_add(&rolls_made, 1u);
 	}
 
 	return st;
 }
 
 /* The apply thread, from a ROLLED note when a store runs. */
+static rr_status_t op_rolled(void *ctx, rr_segment_t *sealed, rr_segment_t *fresh)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(sealed);
+	RR_UNUSED(fresh);
+	atomic_fetch_add(&rolls_taken, 1u);
+	return RR_OK;
+}
+
 static rr_status_t op_start_seal(void *ctx, const rr_topic_def_t *def, uint32_t part,
                                  rr_segment_t *old, uint64_t base_offset, uint64_t below,
                                  rr_idset_t *ids)
@@ -302,6 +323,18 @@ static void on_wake(void *ctx)
 /* Any thread that writes. Only the store's side fails: the reference writes every run. */
 static rr_status_t test_fail(void *ctx)
 {
+	if (ctx == &app && atomic_load(&split)) {
+		if (split_role == 0) {
+			split_role = atomic_fetch_add(&split_claimed, 1u) + 1u;
+		}
+
+		while (split_role != 1 && atomic_load(&hold)) {
+			rr_clock_sleep_ms(1);
+		}
+
+		return split_role == 1 ? RR_ERR_NOSPACE : RR_OK;
+	}
+
 	uint32_t n = atomic_load(&fail_runs);
 
 	while (ctx == &app && n != 0) {
@@ -359,6 +392,7 @@ static int new_apply(side_t *s, uint8_t *buf, const mode_t *m, const rr_topic_de
 {
 	rr_apply_topic_ops_t ops = {.open_topic = op_open,
 	                            .roll = op_roll,
+	                            .rolled = op_rolled,
 	                            .start_seal = op_start_seal,
 	                            .drop = op_drop,
 	                            .drop_files = op_drop_files,
@@ -1131,6 +1165,204 @@ static int test_stop_fires_pending_events(void)
 	rr_dl_close(&dl);
 	return failed;
 }
+
+static _Atomic uint32_t errors;
+static _Atomic uint32_t gave_up_infos;
+
+static void count_lines(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(len);
+
+	if (level == RR_LOG_ERROR) {
+		atomic_fetch_add(&errors, 1u);
+	} else if (level == RR_LOG_INFO && strstr(line, "2 decided entries not stored") != NULL) {
+		atomic_fetch_add(&gave_up_infos, 1u);
+	}
+}
+
+static uint64_t now_us(void)
+{
+	uint64_t us = 0;
+
+	return rr_clock_monotonic_us(&us) == RR_OK ? us : 0;
+}
+
+/*
+ * A store waiting on a stalled writer whose ring is full answers a drain with the stall status, in
+ * about the retry interval, and stays in its entry. A stop gives that entry up, which is not a
+ * failure: the entries from it on are not stored, and the next start stores them from the log.
+ * Each decided entry's after_apply fires once, with result 1.
+ */
+static int stall_drain_and_stop(const rr_dl_t *dl)
+{
+	for (size_t mi = 0; mi < MODE_COUNT; mi++) {
+		if (modes[mi].manual || modes[mi].writers == 0) {
+			continue;
+		}
+
+		rr_topic_def_t d = make_def(1, 64u * MB);
+		rr_apply_t *w;
+		rr_txlog_entry_t e;
+
+		CHECK(setup() == 0);
+		CHECK(new_apply(&app, app_buf, &modes[mi], &d, &w) == 0);
+		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 1000000u);
+
+		/* The writer's ring holds 8 of these: the store waits in the entry at 10. */
+		for (uint64_t n = 2; n < 12; n++) {
+			CHECK(make_commit(w, n, MSGS_MAX, 16, &e) == 0);
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+		}
+
+		for (int i = 0; i < 5000 && rr_apply_store_index(w) < 9u; i++) {
+			rr_clock_sleep_ms(1);
+		}
+
+		rr_clock_sleep_ms(20);
+		CHECK(rr_apply_store_index(w) == 9u);
+
+		uint64_t start = now_us();
+
+		CHECK(rr_apply_store_drain(w) == RR_ERR_NOSPACE);
+		CHECK(now_us() - start < 3000000u && rr_apply_store_index(w) == 9u);
+		CHECK(rr_apply_written_index(w) == 1u && visible(w) == 1u);
+
+		int base = hook_count(dl, 19);
+
+		atomic_store(&errors, 0u);
+		atomic_store(&gave_up_infos, 0u);
+		rr_log_level_t level = rr_log_get_level();
+
+		rr_log_set_level(RR_LOG_INFO);
+		rr_log_set_sink(count_lines, NULL);
+		start = now_us();
+		rr_apply_store_stop(w);
+		rr_log_set_sink(NULL, NULL);
+		rr_log_set_level(level);
+		CHECK(now_us() - start < 3000000u);
+		CHECK(atomic_load(&errors) == 0u && atomic_load(&gave_up_infos) == 1u);
+		CHECK(hook_count(dl, 19) == base + 10 && hook_count(dl, 23) == -1);
+		atomic_store(&fail_runs, 0u);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+	return 0;
+}
+
+/* The COMMIT at n: even messages of size bytes on each even partition of parts, odd on the rest. */
+static int split_commit(rr_apply_t *a, uint64_t n, uint32_t parts, uint32_t even, uint32_t odd,
+                        uint32_t size, rr_txlog_entry_t *e)
+{
+	static uint64_t key = 1;
+	uint32_t count = 0;
+
+	for (uint32_t p = 0; p < parts; p++) {
+		uint32_t per = p % 2u == 0 ? even : odd;
+
+		for (uint32_t i = 0; i < per; i++, count++) {
+			CHECK(count < MSGS_MAX);
+			memset(&msgs[count], 0, sizeof(msgs[count]));
+
+			do {
+				message_key(key++, msgs[count].rec.idem_key);
+			} while (rr_partition_for(msgs[count].rec.idem_key, parts) != p);
+
+			msgs[count].topic_id = TOPIC;
+			msgs[count].rec.value = values;
+			msgs[count].rec.value_len = size;
+		}
+	}
+
+	return encode_commit(a, n, count, e);
+}
+
+/*
+ * A store that gives up on a stalled writer at a stop takes the other writer's reports, more
+ * rolls than the notes ring of 1,024 holds: it takes the notes in itself, as the Raft thread
+ * waits in the join.
+ */
+static int test_stop_takes_notes(void)
+{
+	rr_topic_def_t d = make_def(64, 4u * KB);
+	rr_apply_t *w;
+	rr_txlog_entry_t e;
+
+	CHECK(setup() == 0);
+	CHECK(new_apply(&app, app_buf, &modes[3], &d, &w) == 0);
+	atomic_store(&split_claimed, 0u);
+	atomic_store(&hold, true);
+	atomic_store(&split, true);
+
+	/* Partition 0 alone first: its writer, the one of all even partitions, stalls. */
+	CHECK(split_commit(w, 2, 64, 16, 0, 1100, &e) == 0);
+	CHECK(rr_apply_entry(w, &e) == RR_OK);
+
+	for (int i = 0; i < 5000 && atomic_load(&split_claimed) == 0u; i++) {
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(atomic_load(&split_claimed) == 1u);
+
+	/* The stalled writer's ring is full at entry 66; the store ring holds the rest. */
+	for (uint64_t n = 3; n <= 70; n++) {
+		CHECK(split_commit(w, n, 64, 16, 4, 1100, &e) == 0);
+		CHECK(rr_apply_entry(w, &e) == RR_OK);
+	}
+
+	CHECK(rr_apply_store_drain(w) == RR_ERR_NOSPACE);
+	CHECK(rr_apply_written_index(w) == 1u);
+
+	/* The held writer rolls a file at every run; the waiting store takes none of its reports. */
+	uint32_t base = atomic_load(&rolls_made);
+	uint32_t taken = atomic_load(&rolls_taken);
+	uint32_t seen = base;
+
+	atomic_store(&hold, false);
+
+	for (int i = 0; i < 300; i++) {
+		rr_clock_sleep_ms(100);
+
+		if (atomic_load(&rolls_made) == seen && seen != base) {
+			break;
+		}
+
+		seen = atomic_load(&rolls_made);
+	}
+
+	CHECK(seen - base > 1100u);
+	CHECK(atomic_load(&rolls_taken) == taken);
+	rr_apply_store_stop(w);
+	CHECK(atomic_load(&rolls_taken) - taken == seen - base);
+	atomic_store(&split, false);
+	rr_apply_destroy(w);
+	clean();
+	return 0;
+}
+
+static int test_stall_drain_and_stop(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_GOOD};
+	rr_dl_t dl;
+
+	CHECK(rr_dl_open(EXT_GOOD, &dl) == RR_OK);
+
+	if (rr_ext_load(&spec, 1, NULL, &m) != RR_OK) {
+		rr_dl_close(&dl);
+		CHECK(false);
+	}
+
+	int failed = stall_drain_and_stop(&dl);
+
+	atomic_store(&fail_runs, 0u);
+	rr_log_set_sink(NULL, NULL);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return failed;
+}
 #endif
 
 int main(void)
@@ -1164,6 +1396,8 @@ int main(void)
 #ifdef RR_TEST_HOOKS
 	failed |= test_store_failure();
 	failed |= test_stop_fires_pending_events();
+	failed |= test_stall_drain_and_stop();
+	failed |= test_stop_takes_notes();
 #endif
 
 	rr_free(values);

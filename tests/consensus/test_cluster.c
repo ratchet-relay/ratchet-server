@@ -99,6 +99,8 @@ typedef struct node {
 	int load_fail;          /* load calls to refuse */
 	int load_stop;          /* a refusal is RR_ERR_IO: the old state is gone */
 	uint64_t loaded_index;
+	int hold_written; /* the written index is written, not every applied entry */
+	uint64_t written;
 } node_t;
 
 #define SNAP_MAX 8192u
@@ -187,6 +189,13 @@ static uint64_t op_synced_index(void *ctx)
 	node_t *n = ctx;
 
 	return n->synced;
+}
+
+static uint64_t op_written_index(void *ctx)
+{
+	node_t *n = ctx;
+
+	return n->hold_written ? n->written : UINT64_MAX;
 }
 
 static rr_status_t op_apply(void *ctx, const rr_consensus_entry_t *e)
@@ -623,6 +632,7 @@ static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t appe
 	cfg.ops.send = op_send;
 	cfg.ops.member_event = op_member_event;
 	cfg.ops.snapshot_chunk = op_snapshot_chunk;
+	cfg.ops.written_index = op_written_index;
 	cfg.ops.ctx = n;
 	CHECK(rr_consensus_create(&cfg, &n->c) == RR_OK);
 	CHECK(rr_consensus_start(n->c) == RR_OK);
@@ -1058,6 +1068,74 @@ static int test_lagging_follower_reads_the_log(void)
 	CHECK(s->append_msgs > 10);
 	CHECK(same_applied(s, l, lag) == 0);
 
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static uint64_t consensus_bytes(void)
+{
+	rr_mem_stats_t m;
+
+	rr_mem_get_stats(RR_MEM_CONSENSUS, &m);
+	return m.used_bytes;
+}
+
+/*
+ * Entries applied above the written index stay in memory past the window's byte cap until the
+ * written index passes them, and no longer; the window itself still trims at the cap, so a
+ * lagging follower is sent the older entries from the log. Destroy frees what is still kept.
+ */
+static int test_unwritten_entries_stay_until_written(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	l->hold_written = 1;
+	l->written = l->applied[l->applied_n - 1].index;
+	lag->down = 1;
+
+	uint64_t before = consensus_bytes();
+
+	for (uint8_t t = 1; t <= 100; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(l->applied_n == 101 && lag->applied_n == 1);
+
+	/* 100 entries of PAYLOAD bytes, kept while the window holds about 256 bytes. */
+	uint64_t kept = consensus_bytes() - before;
+
+	CHECK(kept >= 100u * PAYLOAD);
+
+	size_t entries_before = l->reads_entries;
+
+	lag->down = 0;
+	CHECK(sim_run(s, 6000) == 0);
+	CHECK(l->reads_entries - entries_before >= 90u);
+	CHECK(same_applied(s, l, lag) == 0);
+
+	/* Half of them written: about half the bytes go. */
+	l->written = l->applied[50].index;
+	CHECK(sim_run(s, 100) == 0);
+	CHECK(consensus_bytes() - before < kept - 40u * PAYLOAD);
+	CHECK(consensus_bytes() - before > 40u * PAYLOAD);
+
+	/* The rest stay kept at destroy. */
 	sim_free(s);
 
 	return mem_clean();
@@ -2656,12 +2734,13 @@ int main(void)
 	rr_consensus_init();
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
-	         test_lagging_follower_reads_the_log() | test_catch_up_reads_once_per_tick() |
-	         test_log_floor_needs_snapshot() | test_snapshot_transfer() | test_snapshot_install() |
-	         test_snapshot_load_stops() | test_readd_replays_removal() |
-	         test_readd_reaches_lagging_follower() | test_seeded_voter_replays_its_add() |
-	         test_seed_floor_ends() | test_genuine_removal_stops() | test_committed_conflict() |
-	         test_committed_floor() | test_inflight_limit() | test_inflight_limit_changes() |
+	         test_lagging_follower_reads_the_log() | test_unwritten_entries_stay_until_written() |
+	         test_catch_up_reads_once_per_tick() | test_log_floor_needs_snapshot() |
+	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
+	         test_readd_replays_removal() | test_readd_reaches_lagging_follower() |
+	         test_seeded_voter_replays_its_add() | test_seed_floor_ends() |
+	         test_genuine_removal_stops() | test_committed_conflict() | test_committed_floor() |
+	         test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_voter_that_lost_its_log_is_sent_it_again() |
 	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |

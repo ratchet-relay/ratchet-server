@@ -21,7 +21,7 @@ static void wake_raft(apply_store_t *s)
 	}
 }
 
-/* The store waits for room in the notes ring, which the Raft thread makes. */
+/* The store waits for room in the notes ring, which the Raft thread makes, or for a stop. */
 static void wait_notes(apply_store_t *s, uint64_t head)
 {
 	wake_raft(s);
@@ -30,7 +30,8 @@ static void wait_notes(apply_store_t *s, uint64_t head)
 		return;
 	}
 
-	while (head - atomic_load_explicit(&s->note_tail, memory_order_acquire) >= APPLY_STORE_NOTES) {
+	while (!atomic_load(&s->stopping) &&
+	       head - atomic_load_explicit(&s->note_tail, memory_order_acquire) >= APPLY_STORE_NOTES) {
 		if (rr_cond_wait(&s->cv, &s->mu) != RR_OK) {
 			break;
 		}
@@ -46,7 +47,8 @@ void rr_apply_store_note(apply_store_t *s, const apply_note_t *n)
 	uint64_t head = atomic_load_explicit(&s->note_head, memory_order_relaxed);
 
 	while (head - atomic_load_explicit(&s->note_tail, memory_order_acquire) >= APPLY_STORE_NOTES) {
-		if (!s->manual) {
+		/* A stopping Raft thread waits in the join: the store takes the notes in for it. */
+		if (!s->manual && !atomic_load(&s->stopping)) {
 			wait_notes(s, head);
 		} else if (rr_apply_store_take_notes(s->owner) != RR_OK) {
 			RR_LOG_WARN("a topic op failed while the store waited for room (group = %u)",

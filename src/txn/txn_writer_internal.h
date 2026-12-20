@@ -86,13 +86,6 @@ typedef struct apply_wreport {
 	rr_status_t status;
 } apply_wreport_t;
 
-/* A run or barrier that waits on the apply thread, in order, for a stalled or busy writer. */
-typedef struct apply_wspill {
-	apply_wrun_t item;   /* slot_at is set when it moves into the ring */
-	apply_slot_t *slots; /* item.run.count slots, owned */
-	uint64_t bytes;      /* counted in backlog_used until it moves, 0 for none */
-} apply_wspill_t;
-
 /*
  * One writer of a group. The writer thread owns its table (parts, defs), the handles in it and its
  * scratch; table items in the ring change the table. The apply thread owns the fields marked so;
@@ -104,18 +97,12 @@ struct apply_writer {
 	uint8_t pad_head[RR_CACHELINE];
 	_Atomic uint64_t run_done; /* runs reported: the writer stores, release */
 	uint8_t pad_done[RR_CACHELINE];
-	uint64_t run_next;       /* apply thread: runs queued */
-	uint64_t run_taken;      /* apply thread: reports taken */
-	uint64_t slot_next;      /* apply thread: slots used */
-	uint64_t slot_free;      /* apply thread: slots below are free */
-	uint64_t full_waits;     /* apply thread: waits on a full ring */
-	uint64_t full_logged_us; /* apply thread */
-	bool parking;            /* apply thread: runs wait in the spill for a busy writer */
-	bool at_limit;           /* apply thread: a wait at backlog_limit was logged */
-	apply_wspill_t *spill;   /* apply thread: spill[spill_head .. spill_count) wait for the ring */
-	size_t spill_head;
-	size_t spill_count;
-	size_t spill_cap;
+	uint64_t run_next;        /* apply thread: runs queued */
+	uint64_t run_taken;       /* apply thread: reports taken */
+	uint64_t slot_next;       /* apply thread: slots used */
+	uint64_t slot_free;       /* apply thread: slots below are free */
+	uint64_t full_waits;      /* apply thread: waits on a full ring */
+	uint64_t full_logged_us;  /* apply thread */
 	apply_wrun_t *runs;       /* APPLY_WRITER_RUNS */
 	apply_wreport_t *reports; /* APPLY_WRITER_RUNS, one per run */
 	apply_slot_t *slots;      /* APPLY_WRITER_SLOTS */
@@ -147,9 +134,10 @@ struct apply_writer {
 
 /*
  * Queue a run whose slots are slots[0 .. run->count) on its writer, or write it here when there are
- * no writers. While the writer's rings are full the run waits on the apply thread if the backlog
- * has room, else the call waits, taking the writer's reports. shared: the payload is that buffer,
- * which a queued run takes a reference of; NULL: it outlives the run. Apply thread only.
+ * no writers. While the writer's rings are full the call waits, taking the writer's reports; a
+ * store thread gives the entry up there when it stops (apply_store_t.gave_up). shared: the payload
+ * is that buffer, which a queued run takes a reference of; NULL: it outlives the run. Apply thread
+ * only.
  */
 rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
                                  const apply_slot_t *slots, apply_prepared_buf_t *shared);

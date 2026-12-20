@@ -239,6 +239,7 @@ typedef struct apply_store {
 	uint32_t group_id;
 	uint8_t role; /* RR_EXT_ROLE_* of this node in group_id, for the after_roll hook */
 	bool failed;  /* a run or a table change failed: nothing more is stored */
+	bool gave_up; /* the store thread: told to stop, it left the entry after the stored one */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
 	size_t scratch_cap;               /* messages that slots and views can hold */
@@ -246,8 +247,6 @@ typedef struct apply_store {
 	uint8_t *own_segment_buf;         /* the store thread's, NULL for none */
 	_Atomic uint64_t writeback_bytes; /* 0 is off. Any thread stores, release */
 	apply_writer_t *writers;          /* NULL: runs are written inline */
-	_Atomic uint64_t *backlog_used;   /* NULL: a full writer is waited on */
-	uint64_t backlog_limit;
 	uint32_t writer_count;
 	apply_detach_t **detaches; /* oldest first */
 	size_t detach_count;
@@ -355,6 +354,9 @@ void rr_apply_store_run(apply_store_t *s, bool wait);
 
 /* Wake the store thread: work for it, or room in the notes ring. Any thread. */
 void rr_apply_store_kick(apply_store_t *s);
+
+/* The store thread, waiting on a stalled writer inside an entry: answer a pending drain with st. */
+void rr_apply_store_answer_stalled(apply_store_t *s, rr_status_t st);
 
 /* The Raft thread takes the notes in: the first failure of a callback is returned. */
 rr_status_t rr_apply_store_take_notes(rr_apply_t *a);

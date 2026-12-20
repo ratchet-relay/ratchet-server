@@ -383,8 +383,6 @@ struct rr_server {
 	uint8_t *lease_buf; /* one lease frame or entry */
 	uint32_t read_cap;
 	uint8_t *segment_buf; /* RR_SEGMENT_BUF_BYTES. Raft thread, for every group */
-	_Atomic uint64_t
-	    writer_backlog_used; /* bytes of the runs that wait for a writer, every group */
 
 	uint64_t last_checkpoint_us; /* Raft thread: start of the last round. 0 until the first tick */
 	uint64_t checkpoint_pos;     /* Raft thread: 0 between rounds, else 1 + the next group id */

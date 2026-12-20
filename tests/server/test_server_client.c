@@ -4914,8 +4914,8 @@ static int test_consume_across_rolls(void)
 #ifdef RR_TEST_HOOKS
 #define GROUP1_DIR ROOT "/n1/txlog/1"
 
-/* Above the 4096 runs that the ring of a writer holds. */
-#define FULL_WRITER_PUBLISHES 4500u
+/* Below the 4096 runs that the ring of a writer holds. */
+#define HELD_WRITER_PUBLISHES 2000u
 
 /* The applied index of the checkpoint that node 1 saved for the default group. */
 static uint64_t saved_index(void)
@@ -5122,10 +5122,10 @@ static int publish_many(rrt_client_t *c, uint32_t first, uint32_t last)
 }
 
 /*
- * More publishes than a held writer's ring takes are all answered, and none is written meanwhile:
- * the checkpoint waits. They are readable once the writer runs.
+ * Publishes that a held writer's ring takes are all answered, and none is written meanwhile: the
+ * checkpoint waits. They are readable once the writer runs.
  */
-static int test_publishes_answered_past_a_full_writer(void)
+static int test_publishes_answered_while_a_writer_is_held(void)
 {
 	rr_net_subscribe_ok_t ok;
 	rrt_client_t admin;
@@ -5156,14 +5156,14 @@ static int test_publishes_answered_past_a_full_writer(void)
 
 	CHECK(first != 0 && saved_index() == first);
 	rr_server_test_writer_hold(srv[0], true);
-	CHECK(publish_many(&user, 21, 20 + FULL_WRITER_PUBLISHES) == 0);
+	CHECK(publish_many(&user, 21, 20 + HELD_WRITER_PUBLISHES) == 0);
 	sleep_ms(300);
 	CHECK(saved_index() == first);
 	rr_server_test_writer_hold(srv[0], false);
 	CHECK(wait_saved(first + 1) == 0);
 	CHECK(subscribe_ok(&user, 100000, RR_NET_SUB_BATCH, "app", &ok) == 0);
-	CHECK(consume_to(&user, &ok, 20 + FULL_WRITER_PUBLISHES, &acked) == 0);
-	CHECK(acked == 20 + FULL_WRITER_PUBLISHES);
+	CHECK(consume_to(&user, &ok, 20 + HELD_WRITER_PUBLISHES, &acked) == 0);
+	CHECK(acked == 20 + HELD_WRITER_PUBLISHES);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	stop_nodes(1);
@@ -11351,7 +11351,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(index_job_restart_writers_1),
     RRT_HOOK_CASE(after_apply_waits_for_the_write),
     RRT_HOOK_CASE(checkpoint_waits_for_writers),
-    RRT_HOOK_CASE(publishes_answered_past_a_full_writer),
+    RRT_HOOK_CASE(publishes_answered_while_a_writer_is_held),
     RRT_HOOK_CASE(retention_while_checkpoint_waits),
     RRT_HOOK_CASE(topic_drop_held),
     RRT_HOOK_CASE(index_job_held),

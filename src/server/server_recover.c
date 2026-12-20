@@ -229,11 +229,6 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 			                                  .ctx = srv,
 			                                  .now = rr_srvclock_us};
 
-			if (srv->cfg.global.max_writer_backlog_memory != 0) {
-				wcfg.backlog_used = &srv->writer_backlog_used;
-				wcfg.backlog_limit = srv->cfg.global.max_writer_backlog_memory;
-			}
-
 			rr_apply_store_config_t scfg = {.wake = wake_server, .ctx = srv};
 
 #ifdef RR_TEST_HOOKS

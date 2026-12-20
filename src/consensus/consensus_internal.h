@@ -29,6 +29,21 @@ typedef struct rr_cons_window {
 	uint64_t bytes; /* payload bytes held */
 } rr_cons_window_t;
 
+/* An applied entry that something outside the library still reads, and its index. */
+typedef struct rr_cons_pin {
+	raft_entry_t *e;
+	uint64_t index;
+} rr_cons_pin_t;
+
+/* A ring of pins in index order, kept until the written index passes them. Owner thread only. */
+typedef struct rr_cons_pins {
+	rr_cons_pin_t *slots;
+	size_t cap; /* a power of two, or 0 before the first push */
+	size_t head;
+	size_t count;
+	uint64_t bytes; /* payload bytes pinned */
+} rr_cons_pins_t;
+
 /* Msg ids of the AppendEntries with entries that a follower has not answered. A ring. */
 typedef struct rr_cons_inflight {
 	uint64_t *ids; /* RR_CONSENSUS_INFLIGHT_MAX slots, NULL until a peer uses the ring */
@@ -66,6 +81,7 @@ struct rr_consensus {
 	raft_server_t *raft;
 	rr_consensus_ops_t ops;
 	rr_cons_window_t win;
+	rr_cons_pins_t pins;
 	bool failed;
 	bool in_append;           /* inside raft_recv_appendentries: the log must not wait for fsync */
 	bool send_deferred;       /* a peer waits for the next tick to have its entries read */
@@ -217,6 +233,17 @@ void rr_cons_window_pop_from(rr_cons_window_t *w, uint64_t from);
 
 /* Release entries at or below upto. The youngest stays: the library reads its term. */
 void rr_cons_window_trim(rr_cons_window_t *w, uint64_t upto);
+
+void rr_cons_pins_init(rr_cons_pins_t *p);
+
+/* Release every pin. */
+void rr_cons_pins_free(rr_cons_pins_t *p);
+
+/* Holds a second reference to e, the applied entry at index. Pushed in index order. */
+rr_status_t rr_cons_pin_push(rr_cons_pins_t *p, raft_entry_t *e, uint64_t index);
+
+/* Release the pins at or below index. */
+void rr_cons_pins_release_upto(rr_cons_pins_t *p, uint64_t index);
 
 /* Map a library entry to a log entry. False for a type that has no kind. */
 bool rr_cons_entry_view(const raft_entry_t *e, uint64_t index, rr_consensus_entry_t *out);

@@ -23,18 +23,6 @@ static rr_status_t stall_of(const apply_writer_t *w)
 	return (rr_status_t) atomic_load_explicit(&w->stall_st, memory_order_acquire);
 }
 
-static void backlog_release(apply_store_t *s, uint64_t bytes)
-{
-	if (bytes != 0) {
-		atomic_fetch_sub_explicit(s->backlog_used, bytes, memory_order_relaxed);
-	}
-}
-
-static bool spilled(const apply_writer_t *w)
-{
-	return w->spill_head < w->spill_count;
-}
-
 static uint32_t writer_of(const apply_store_t *s, uint32_t topic_id, uint32_t part)
 {
 	return (uint32_t) (((uint64_t) topic_id * 31u + part) % s->writer_count);
@@ -702,72 +690,6 @@ static void enqueue(apply_writer_t *w, apply_wrun_t *item, size_t n)
 	atomic_store_explicit(&w->run_head, w->run_next, memory_order_release);
 }
 
-/* Move the runs that wait on the apply thread into the ring of w while it has room, in order. */
-static rr_status_t hand_spill(apply_store_t *s, apply_writer_t *w)
-{
-	bool moved = false;
-
-	while (spilled(w)) {
-		apply_wspill_t *sp = &w->spill[w->spill_head];
-		size_t n = sp->item.run.count;
-
-		if (!reserve(w, n)) {
-			break;
-		}
-
-		if (n > 0) {
-			memcpy(&w->slots[w->slot_next % APPLY_WRITER_SLOTS], sp->slots, n * sizeof(*sp->slots));
-		}
-
-		rr_free(sp->slots);
-		backlog_release(s, sp->bytes);
-		enqueue(w, &sp->item, n);
-		w->spill_head++;
-		moved = true;
-	}
-
-	if (!spilled(w)) {
-		w->spill_head = 0;
-		w->spill_count = 0;
-
-		if (w->parking) {
-			w->parking = false;
-			RR_LOG_INFO("no run waits for a busy writer any more (group = %u)",
-			            (unsigned) w->env.group_id);
-		}
-	}
-
-	return moved ? wake_writer(w) : RR_OK;
-}
-
-/* The bytes that a waiting item of n slots holds: its slots here and its messages in the entry. */
-static uint64_t backlog_bytes(const apply_slot_t *slots, size_t n)
-{
-	uint64_t bytes = sizeof(apply_wspill_t) + (uint64_t) n * sizeof(*slots);
-
-	for (size_t i = 0; i < n; i++) {
-		bytes += RR_TXN_MSG_PREFIX_BYTES + slots[i].rec_bytes;
-	}
-
-	return bytes;
-}
-
-static bool backlog_take(apply_store_t *s, uint64_t bytes)
-{
-	if (s->backlog_used == NULL) {
-		return false;
-	}
-
-	uint64_t used = atomic_fetch_add_explicit(s->backlog_used, bytes, memory_order_relaxed);
-
-	if (used + bytes > s->backlog_limit) {
-		atomic_fetch_sub_explicit(s->backlog_used, bytes, memory_order_relaxed);
-		return false;
-	}
-
-	return true;
-}
-
 /* Log the wait on the full writer w, once per FULL_LOG_US. */
 static void log_full(const apply_store_t *s, apply_writer_t *w)
 {
@@ -780,83 +702,69 @@ static void log_full(const apply_store_t *s, apply_writer_t *w)
 	}
 
 	w->full_logged_us = now;
-
-	if (s->backlog_used == NULL) {
-		RR_LOG_DEBUG("the apply waits on a full writer (group = %u, waits = %llu)",
-		             (unsigned) w->env.group_id, (unsigned long long) w->full_waits);
-		return;
-	}
-
-	w->at_limit = true;
-	RR_LOG_ERROR("the group answers nothing while the apply waits on a busy writer: the runs that "
-	             "wait for writers are at the limit (max_writer_backlog_memory = %llu, group = %u, "
-	             "waits = %llu)",
-	             (unsigned long long) s->backlog_limit, (unsigned) w->env.group_id,
-	             (unsigned long long) w->full_waits);
+	RR_LOG_DEBUG("the store waits on a full writer (group = %u, waits = %llu)",
+	             (unsigned) s->group_id, (unsigned long long) w->full_waits);
 }
 
 /*
- * Find the place of an item of n slots that holds bytes while it waits. *park false: the ring of w
- * has room and slot_next is its start. *park true: it goes to the spill, behind a stalled writer,
- * or behind a busy one with *taken bytes of the backlog. A busy writer with no backlog left is
- * waited on, taking its reports.
+ * Wait up to the retry interval for a report of the full writer w. A store thread answers a drain
+ * from here while w is stalled and gives the entry up when it is told to stop.
  */
-static rr_status_t place(apply_store_t *s, apply_writer_t *w, size_t n, uint64_t bytes, bool *park,
-                         uint64_t *taken)
+static rr_status_t wait_writer(apply_store_t *s, apply_writer_t *w)
 {
-	*park = false;
-	*taken = 0;
+	log_full(s, w);
 
+	if (w->manual) {
+		exec_queued(w);
+		return RR_OK;
+	}
+
+	rr_status_t stall = stall_of(w);
+
+	if (s->running && atomic_load(&s->stopping)) {
+		s->gave_up = true;
+		return stall != RR_OK ? stall : RR_ERR_TIMEOUT;
+	}
+
+	if (s->running && stall != RR_OK) {
+		rr_apply_store_answer_stalled(s, stall);
+	}
+
+	if (rr_mutex_lock(&w->mu) != RR_OK) {
+		return RR_ERR_IO;
+	}
+
+	rr_status_t st = RR_OK;
+
+	if (atomic_load_explicit(&w->run_done, memory_order_acquire) == w->run_taken) {
+		st = rr_cond_timedwait(&w->cv, &w->mu, RR_APPLY_WRITER_RETRY_MS);
+	}
+
+	rr_status_t un = rr_mutex_unlock(&w->mu);
+
+	return st != RR_OK && st != RR_ERR_TIMEOUT ? st : un;
+}
+
+/* Make room for an item of n slots in the ring of w: slot_next is its start. Waits on w if full. */
+static rr_status_t place(apply_store_t *s, apply_writer_t *w, size_t n)
+{
 	for (;;) {
 		rr_status_t st = take_reports(s, w);
-
-		if (st == RR_OK && spilled(w)) {
-			st = hand_spill(s, w);
-		}
 
 		if (st != RR_OK) {
 			return st;
 		}
 
-		if (!spilled(w) && reserve(w, n)) {
-			break;
+		if (reserve(w, n)) {
+			return RR_OK;
 		}
 
-		/* Without a backlog a spill is the one of a stall, and it has no limit. */
-		if (stall_of(w) != RR_OK || (spilled(w) && s->backlog_used == NULL)) {
-			*park = true;
-			break;
-		}
+		st = wait_writer(s, w);
 
-		if (backlog_take(s, bytes)) {
-			if (!w->parking) {
-				w->parking = true;
-				RR_LOG_WARN("runs wait for a busy writer: messages are answered before they can "
-				            "be read (group = %u, max_writer_backlog_memory = %llu)",
-				            (unsigned) w->env.group_id, (unsigned long long) s->backlog_limit);
-			}
-
-			*park = true;
-			*taken = bytes;
-			break;
-		}
-
-		log_full(s, w);
-
-		if (w->manual) {
-			exec_queued(w);
-		} else {
-			wait_report(w);
+		if (st != RR_OK) {
+			return st;
 		}
 	}
-
-	if (w->at_limit) {
-		w->at_limit = false;
-		RR_LOG_INFO("the apply waits on a busy writer no more (group = %u)",
-		            (unsigned) w->env.group_id);
-	}
-
-	return RR_OK;
 }
 
 /*
@@ -875,10 +783,8 @@ static rr_status_t drain_one(apply_store_t *s, apply_writer_t *w)
 		rr_status_t st = take_reports(s, w);
 
 		first = first == RR_OK ? st : first;
-		st = hand_spill(s, w);
-		first = first == RR_OK ? st : first;
 
-		if (w->run_taken == w->run_next && !spilled(w)) {
+		if (w->run_taken == w->run_next) {
 			return first;
 		}
 
@@ -892,43 +798,6 @@ static rr_status_t drain_one(apply_store_t *s, apply_writer_t *w)
 			wait_report(w);
 		}
 	}
-}
-
-/* Keep item and its slots on the apply thread until w has room again; bytes: its backlog. */
-static rr_status_t spill_add(apply_writer_t *w, apply_wrun_t *item, const apply_slot_t *slots,
-                             uint64_t bytes)
-{
-	if (w->spill_count == w->spill_cap) {
-		size_t cap = w->spill_cap == 0 ? 8u : w->spill_cap * 2;
-		apply_wspill_t *grown = rr_realloc(RR_MEM_TXN, w->spill, cap * sizeof(*grown));
-
-		if (grown == NULL) {
-			return RR_ERR_NOMEM;
-		}
-
-		w->spill = grown;
-		w->spill_cap = cap;
-	}
-
-	apply_slot_t *own = NULL;
-	size_t n = item->run.count;
-
-	if (n > 0 && slots != NULL) {
-		own = rr_alloc(RR_MEM_TXN, n * sizeof(*own));
-
-		if (own == NULL) {
-			return RR_ERR_NOMEM;
-		}
-
-		memcpy(own, slots, n * sizeof(*own));
-	}
-
-	if (item->kind == APPLY_WRUN_RUN && item->own.shared != NULL) {
-		item->own.shared->refs++;
-	}
-
-	w->spill[w->spill_count++] = (apply_wspill_t) {.item = *item, .slots = own, .bytes = bytes};
-	return RR_OK;
 }
 
 rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
@@ -972,21 +841,9 @@ rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
 		return take_report(s, &rep);
 	}
 
-	bool park = false;
-	uint64_t taken = 0;
-	rr_status_t st = place(s, w, run->count, backlog_bytes(slots, run->count), &park, &taken);
+	rr_status_t st = place(s, w, run->count);
 
 	if (st != RR_OK) {
-		return st;
-	}
-
-	if (park) {
-		st = spill_add(w, &item, slots, taken);
-
-		if (st != RR_OK) {
-			backlog_release(s, taken);
-		}
-
 		return st;
 	}
 
@@ -1025,29 +882,18 @@ static size_t mine_of(const apply_store_t *s, const apply_store_topic_t *t, uint
 	return mine;
 }
 
-/* Queue the barrier or table item behind the runs of w, or spill it. It owns item's payload. */
+/* Queue the barrier or table item behind the runs of w. It owns item's payload. */
 static rr_status_t post_one(apply_store_t *s, apply_writer_t *w, apply_wrun_t *item)
 {
-	bool park = false;
-	uint64_t taken = 0;
-	rr_status_t st = place(s, w, 0, backlog_bytes(NULL, 0), &park, &taken);
-
-	if (st == RR_OK && park) {
-		st = spill_add(w, item, NULL, taken);
-
-		if (st != RR_OK) {
-			backlog_release(s, taken);
-		}
-	} else if (st == RR_OK) {
-		enqueue(w, item, 0);
-		return wake_writer(w);
-	}
+	rr_status_t st = place(s, w, 0);
 
 	if (st != RR_OK) {
 		free_own(item);
+		return st;
 	}
 
-	return st;
+	enqueue(w, item, 0);
+	return wake_writer(w);
 }
 
 /* The partitions of every topic on writer wi. */
@@ -1067,9 +913,8 @@ rr_status_t rr_apply_writer_post(apply_store_t *s, apply_wrun_kind_t kind, uint6
 	for (uint32_t i = 0; i < s->writer_count; i++) {
 		apply_writer_t *w = &s->writers[i];
 
-		/* A writeback is advice: a stalled writer skips it, so the spill holds one entry at most.
-		 */
-		if (kind == APPLY_WRUN_WRITEBACK && (stall_of(w) != RR_OK || spilled(w))) {
+		/* A writeback is advice: a stalled writer skips it. */
+		if (kind == APPLY_WRUN_WRITEBACK && stall_of(w) != RR_OK) {
 			continue;
 		}
 
@@ -1380,7 +1225,6 @@ static void writer_free(apply_writer_t *w)
 	rr_free(w->defs);
 	rr_free(w->segment_buf);
 	rr_free(w->views);
-	rr_free(w->spill);
 	rr_cond_destroy(&w->cv);
 	rr_mutex_destroy(&w->mu);
 }
@@ -1443,9 +1287,6 @@ rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_
 	if (s->writers != NULL) {
 		return RR_ERR_INVALID;
 	}
-
-	s->backlog_used = cfg->backlog_used;
-	s->backlog_limit = cfg->backlog_limit;
 
 	s->writers = rr_zalloc(RR_MEM_TXN, cfg->count, sizeof(*s->writers));
 
@@ -1526,8 +1367,6 @@ rr_status_t rr_apply_writer_poll(apply_store_t *s)
 		rr_status_t st = take_reports(s, &s->writers[i]);
 
 		first = first == RR_OK ? st : first;
-		st = hand_spill(s, &s->writers[i]);
-		first = first == RR_OK ? st : first;
 	}
 
 	return first;
@@ -1583,15 +1422,6 @@ static void drop_queued(apply_store_t *s, apply_writer_t *w)
 	for (; w->run_taken < w->run_next; w->run_taken++) {
 		free_own(&w->runs[w->run_taken & (APPLY_WRITER_RUNS - 1u)]);
 	}
-
-	for (size_t i = w->spill_head; i < w->spill_count; i++) {
-		rr_free(w->spill[i].slots);
-		backlog_release(s, w->spill[i].bytes);
-		free_own(&w->spill[i].item);
-	}
-
-	w->spill_head = 0;
-	w->spill_count = 0;
 }
 
 void rr_apply_writers_stop(rr_apply_t *a)
@@ -1670,8 +1500,6 @@ uint64_t rr_apply_writer_written(const apply_store_t *s)
 
 		if (done < w->run_next) {
 			index = w->runs[done & (APPLY_WRITER_RUNS - 1u)].index - 1u;
-		} else if (spilled(w)) {
-			index = w->spill[w->spill_head].item.index - 1u;
 		}
 
 		written = index < written ? index : written;

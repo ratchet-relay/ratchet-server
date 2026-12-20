@@ -19,6 +19,7 @@ static void log_free(void *log)
 	rr_consensus_t *c = log;
 
 	rr_cons_window_free(&c->win);
+	rr_cons_pins_free(&c->pins);
 }
 
 static void log_reset(void *log, raft_index_t first_idx, raft_term_t term)
@@ -27,6 +28,7 @@ static void log_reset(void *log, raft_index_t first_idx, raft_term_t term)
 
 	RR_UNUSED(term);
 	rr_cons_window_reset(&c->win, (uint64_t) first_idx - 1);
+	rr_cons_pins_free(&c->pins);
 	c->unwritten_from = 0;
 }
 

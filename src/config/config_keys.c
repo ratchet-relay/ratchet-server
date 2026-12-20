@@ -57,7 +57,6 @@ static const rr_config_key_t keys[] = {
     G("resources", "node_connection_threads", RR_CFG_U32, node_connection_threads),
     G("resources", "client_worker_threads", RR_CFG_U32, client_worker_threads),
     G("resources", "writer_threads", RR_CFG_U32, writer_threads),
-    G("resources", "max_writer_backlog_memory", RR_CFG_SIZE, max_writer_backlog_memory),
     G("storage", "data_dir", RR_CFG_STR, data_dir),
     G("storage", "txlog_dir", RR_CFG_STR, txlog_dir),
     G("storage", "flusher_idle_poll_ms", RR_CFG_U32, flusher_idle_poll_ms),
