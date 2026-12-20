@@ -105,15 +105,6 @@ rr_status_t rr_apply_store_remove_topic(apply_store_t *s, uint32_t topic_id, uin
 		return st;
 	}
 
-	if (s->writer_count == 0 && s->topic_ops.drop_files != NULL) {
-		st = s->topic_ops.drop_files(s->topic_ops.ctx, &t->def, index);
-
-		if (st != RR_OK) {
-			RR_LOG_WARN("cannot take away the files of a dropped topic, status %d (topic_id = %u)",
-			            (int) st, (unsigned) topic_id);
-		}
-	}
-
 	free_topic(t);
 
 	for (size_t i = ti + 1; i < s->topic_count; i++) {
@@ -142,12 +133,25 @@ void rr_apply_store_free(apply_store_t *s)
 	rr_free(s->topics);
 	rr_free(s->slots);
 	rr_free(s->views);
-	rr_free(s->prepare_buf);
+
+	/* What a store thread made stays until here: a stalled writer may still wake it. */
+	if (s->notes != NULL) {
+		rr_free(s->ring);
+		rr_free(s->notes);
+		rr_free(s->dir_head);
+		rr_cond_destroy(&s->raft_cv);
+		rr_cond_destroy(&s->cv);
+		rr_mutex_destroy(&s->mu);
+		s->ring = NULL;
+		s->notes = NULL;
+		s->dir_head = NULL;
+	}
+
+	rr_free(s->own_segment_buf);
+	s->own_segment_buf = NULL;
 	s->topics = NULL;
 	s->slots = NULL;
 	s->views = NULL;
-	s->prepare_buf = NULL;
-	s->prepare_buf_cap = 0;
 	s->topic_count = 0;
 	s->scratch_cap = 0;
 }
@@ -264,13 +268,20 @@ static rr_status_t fill_slots(apply_store_t *s, rr_txn_reader_t r, const apply_v
 	return RR_OK;
 }
 
+void rr_apply_prepared_buf_release(apply_prepared_buf_t *b)
+{
+	if (b != NULL && --b->refs == 0) {
+		rr_free(b);
+	}
+}
+
 /*
- * Hand the messages of a payload that r has just opened to the writers, a run per partition. copy:
- * the payload does not outlive the call, so a queued run takes a copy of its messages.
+ * Hand the messages of a payload that r has just opened to the writers, a run per partition.
+ * shared: the payload is that buffer, see rr_apply_writer_push.
  */
 static rr_status_t store_messages(apply_store_t *s, const uint8_t *payload, size_t len,
                                   const rr_txn_reader_t *r, uint64_t commit_ts_us,
-                                  const apply_verdict_t *v, bool copy)
+                                  const apply_verdict_t *v, apply_prepared_buf_t *shared)
 {
 	size_t kept = 0;
 
@@ -288,6 +299,7 @@ static rr_status_t store_messages(apply_store_t *s, const uint8_t *payload, size
 		return st;
 	}
 
+	s->entry_messages = (uint32_t) kept;
 	qsort(s->slots, kept, sizeof(s->slots[0]), slot_cmp);
 
 	size_t first = 0;
@@ -314,7 +326,7 @@ static rr_status_t store_messages(apply_store_t *s, const uint8_t *payload, size
 		apply_run_t run;
 
 		rr_apply_run_make(s, payload, len, commit_ts_us, first, end, ticket, &run);
-		st = s->failed ? RR_ERR_IO : rr_apply_writer_push(s, &run, &s->slots[first], copy);
+		st = s->failed ? RR_ERR_IO : rr_apply_writer_push(s, &run, &s->slots[first], shared);
 
 		if (st != RR_OK) {
 			return st;
@@ -336,38 +348,37 @@ static rr_status_t store_commit(apply_store_t *s, const rr_txlog_entry_t *e,
 	}
 
 	if (!r.decision) {
-		return store_messages(s, e->payload, e->payload_len, &r, r.commit_ts_us, v, false);
+		return store_messages(s, e->payload, e->payload_len, &r, r.commit_ts_us, v, NULL);
 	}
 
 	if (s->log_ops.read_prepare == NULL) {
 		return RR_ERR_UNIMPL;
 	}
 
-	if (s->prepare_buf_cap < v->prepare_len) {
-		uint8_t *buf = rr_realloc(RR_MEM_TXN, s->prepare_buf, v->prepare_len);
+	apply_prepared_buf_t *buf = rr_alloc(RR_MEM_TXN, sizeof(*buf) + v->prepare_len);
 
-		if (buf == NULL) {
-			return RR_ERR_NOMEM;
-		}
-
-		s->prepare_buf = buf;
-		s->prepare_buf_cap = v->prepare_len;
+	if (buf == NULL) {
+		return RR_ERR_NOMEM;
 	}
+
+	buf->refs = 1;
 
 	rr_txn_reader_t p;
 	rr_status_t st =
-	    s->log_ops.read_prepare(s->log_ops.ctx, r.prepare_index, s->prepare_buf, v->prepare_len);
+	    s->log_ops.read_prepare(s->log_ops.ctx, r.prepare_index, buf->data, v->prepare_len);
 
-	if (st != RR_OK) {
-		return st;
+	if (st == RR_OK && (rr_txn_reader_open(buf->data, v->prepare_len, &p) != RR_OK || p.decision ||
+	                    p.owner == NULL)) {
+		st = RR_ERR_CORRUPT;
 	}
 
-	if (rr_txn_reader_open(s->prepare_buf, v->prepare_len, &p) != RR_OK || p.decision ||
-	    p.owner == NULL) {
-		return RR_ERR_CORRUPT;
+	if (st == RR_OK) {
+		st = store_messages(s, buf->data, v->prepare_len, &p, r.commit_ts_us, v, buf);
+		s->entry_messages = 0;
 	}
 
-	return store_messages(s, s->prepare_buf, v->prepare_len, &p, r.commit_ts_us, v, true);
+	rr_apply_prepared_buf_release(buf);
+	return st;
 }
 
 /* A TOPIC_CREATE, or a TOPIC_ATTACH of a topic or of its settings. */
@@ -452,6 +463,12 @@ static rr_status_t store_detach(apply_store_t *s, const rr_txlog_entry_t *e)
 	}
 
 	if (!s->topics[ti].has_def || s->topic_ops.detach == NULL) {
+		if (s->running) {
+			apply_note_t n = {.kind = (uint8_t) APPLY_NOTE_DETACH};
+
+			rr_apply_store_note(s, &n);
+		}
+
 		return RR_OK;
 	}
 
@@ -572,6 +589,8 @@ rr_status_t rr_apply_store_entry(apply_store_t *s, const rr_txlog_entry_t *e,
 	if (e->index != s->applied_index + 1u || v->index != e->index) {
 		return RR_ERR_INVALID;
 	}
+
+	s->entry_messages = 0;
 
 	rr_status_t st = store_kind(s, e, v);
 

@@ -388,7 +388,7 @@ rr_status_t rr_srvtomb_settle(rr_server_group_t *g, const char *name)
 	}
 
 	uint32_t topic_id = g->tombs[i].topic_id;
-	rr_status_t st = rr_apply_writers_drain(g->replay.apply);
+	rr_status_t st = rr_apply_store_drain(g->replay.apply);
 
 	if (st == RR_OK) {
 		st = rr_server_save_checkpoint(g);

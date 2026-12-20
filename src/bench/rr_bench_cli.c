@@ -40,6 +40,7 @@ enum {
 	OPT_BATCH_BYTES,
 	OPT_IDLE,
 	OPT_WRITERS,
+	OPT_STORE,
 	OPT_CLIENT
 };
 
@@ -263,6 +264,9 @@ static void apply_usage(FILE *out)
 	             "                           (default 0: the apply thread writes them). Time,\n"
 	             "                           CPU and allocs leave out the log reads, and with\n"
 	             "                           them what the writers did during a read\n"
+	             "      --store=on|off       store the decided entries on their own thread, as\n"
+	             "                           a server does (default off: the apply thread\n"
+	             "                           stores them)\n"
 	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
 	             "                           read-bytes, writes, write-bytes or syncs, with\n"
@@ -881,6 +885,8 @@ static int take_apply(bench_apply_t *a, int code, const char *arg)
 			return cli_parse_u64(arg, &a->count) != 0 || a->count == 0 ? -1 : 0;
 		case OPT_WRITERS:
 			return take_u32(cli_parse_u64, arg, &a->writers) != 0 || a->writers > 64u ? -1 : 0;
+		case OPT_STORE:
+			return on_off(arg, &a->store);
 		default:
 			return -1;
 	}
@@ -1235,6 +1241,7 @@ int bench_apply(int argc, char **argv)
 	                                         {"count", required_argument, NULL, 'n'},
 	                                         {"output", required_argument, NULL, 'o'},
 	                                         {"writers", required_argument, NULL, OPT_WRITERS},
+	                                         {"store", required_argument, NULL, OPT_STORE},
 	                                         {"budget", required_argument, NULL, OPT_BUDGET},
 	                                         {NULL, 0, NULL, 0}};
 	static apply_opts_t o;

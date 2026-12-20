@@ -134,7 +134,7 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 	rr_status_t st = checkpoint_begin(g);
 
 	if (st == RR_OK) {
-		st = rr_apply_writers_drain(g->replay.apply);
+		st = rr_apply_store_drain(g->replay.apply);
 	}
 
 	st = checkpoint_finish(g, st, &done);
@@ -467,6 +467,11 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold)
 {
 	atomic_store(&srv->test_writer_hold, hold);
+}
+
+void rr_server_test_real_threads(rr_server_t *srv, bool real)
+{
+	srv->test_real_threads = real;
 }
 
 void rr_server_test_writer_fail(rr_server_t *srv, uint32_t runs, rr_status_t st)

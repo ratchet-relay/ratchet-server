@@ -449,24 +449,24 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 		rr_srvsnap_recv_drop(&srv->cluster);
 	}
 
+	/* The store reads a PREPARE through the flusher; queued runs read the consensus window. */
+	rr_shutdown_step("storing the decided entries and writing the queued segment runs");
+
+	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_status_t st = g->replay.apply != NULL ? rr_apply_store_drain(g->replay.apply) : RR_OK;
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("a store or writer failed at shutdown, status %d (group = %u): the next "
+			             "start replays the log since the last checkpoint",
+			             (int) st, (unsigned) g->id);
+		}
+	}
+
 	rr_shutdown_step("stopping the log flushers (queued writes reach the disk first)");
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 		if (g->flusher != NULL) {
 			rr_flusher_stop(g->flusher);
-		}
-	}
-
-	/* Queued runs read their payload in the consensus window. */
-	rr_shutdown_step("writing the queued segment runs");
-
-	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-		rr_status_t st = g->replay.apply != NULL ? rr_apply_writers_drain(g->replay.apply) : RR_OK;
-
-		if (st != RR_OK) {
-			RR_LOG_ERROR("a writer failed at shutdown, status %d (group = %u): the next start "
-			             "replays the log since the last checkpoint",
-			             (int) st, (unsigned) g->id);
 		}
 	}
 
@@ -507,6 +507,7 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 	rr_shutdown_step("closing the topic segments and the log");
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
+		rr_apply_store_stop(g->replay.apply);
 		rr_apply_writers_stop(g->replay.apply);
 		rr_replay_result_free(&g->replay);
 		rr_server_close_segments(g);

@@ -65,7 +65,9 @@ void rr_apply_visible_done(apply_store_t *s, apply_store_topic_t *t, uint64_t ti
 	while (t->vis_count > 0 && t->vis[t->vis_head].runs == 0) {
 		atomic_store_explicit(&t->marks->visible, t->vis[t->vis_head].end_seq,
 		                      memory_order_release);
-		s->visible_epoch++;
+		atomic_store_explicit(&s->visible_epoch,
+		                      atomic_load_explicit(&s->visible_epoch, memory_order_relaxed) + 1u,
+		                      memory_order_release);
 		t->vis_head = (t->vis_head + 1u) % t->vis_cap;
 		t->vis_count--;
 		t->vis_ticket++;

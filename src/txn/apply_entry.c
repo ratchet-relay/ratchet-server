@@ -247,6 +247,41 @@ static void check_sequences(const rr_apply_t *a)
 }
 #endif
 
+static void after_apply(const rr_apply_t *a, const rr_txlog_entry_t *e, uint32_t messages,
+                        uint64_t start_us, rr_status_t st)
+{
+	rr_ext_apply_event_t ev = {0};
+
+	ev.size = (uint32_t) sizeof(ev);
+	ev.kind = (uint32_t) e->kind;
+	ev.messages = messages;
+	ev.payload_bytes = (uint32_t) e->payload_len;
+	ev.index = e->index;
+	ev.term = e->term;
+	ev.start_us = start_us;
+	ev.group_id = a->ext_group_id;
+	ev.group_role = a->ext_role;
+	rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
+}
+
+/* Hand a decided entry to the store thread, which fires its after_apply once it is written. */
+static rr_status_t pass_on(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
+                           uint64_t start_us)
+{
+	bool detach = e->kind == RR_TXLOG_DETACH && (v->flags & APPLY_VERDICT_IGNORED) == 0;
+	rr_status_t st = rr_apply_store_push(&a->store, e, v, start_us, a->ext_role);
+
+	if (st == RR_OK && detach) {
+		a->detach_wait++;
+	}
+
+	if (st != RR_OK && start_us != 0) {
+		after_apply(a, e, 0, start_us, st);
+	}
+
+	return st;
+}
+
 rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
 	if (rr_apply_stopped(a)) {
@@ -279,25 +314,19 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	rr_status_t st = decide_entry(a, e, &v, &messages);
 	bool decided = st == RR_OK;
 
-	if (decided) {
-		st = rr_apply_store_entry(&a->store, e, &v);
-	}
+	if (decided && a->store.running) {
+		st = pass_on(a, e, &v, start_us);
+		decided = st == RR_OK;
+	} else {
+		if (decided) {
+			st = rr_apply_store_entry(&a->store, e, &v);
+		}
 
-	rr_apply_verdict_free(&v);
+		rr_apply_verdict_free(&v);
 
-	if (start_us != 0) {
-		rr_ext_apply_event_t ev = {0};
-
-		ev.size = (uint32_t) sizeof(ev);
-		ev.kind = (uint32_t) e->kind;
-		ev.messages = messages;
-		ev.payload_bytes = (uint32_t) e->payload_len;
-		ev.index = e->index;
-		ev.term = e->term;
-		ev.start_us = start_us;
-		ev.group_id = a->ext_group_id;
-		ev.group_role = a->ext_role;
-		rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
+		if (start_us != 0) {
+			after_apply(a, e, messages, start_us, st);
+		}
 	}
 
 	if (st == RR_OK && hooks &&
@@ -327,7 +356,7 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 #ifdef RR_TEST_HOOKS
-	if (e->kind == RR_TXLOG_COMMIT) {
+	if (e->kind == RR_TXLOG_COMMIT && !a->store.running) {
 		check_sequences(a);
 	}
 #endif
@@ -350,6 +379,10 @@ void rr_apply_watch(rr_apply_t *a, uint64_t index)
 
 bool rr_apply_stopped(const rr_apply_t *a)
 {
+	if (a->store.running) {
+		return a->broken || atomic_load_explicit(&a->store.fail_st, memory_order_acquire) != RR_OK;
+	}
+
 	return a->broken || a->store.failed;
 }
 

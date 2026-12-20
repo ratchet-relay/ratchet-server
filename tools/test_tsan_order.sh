@@ -5,7 +5,7 @@
 # Run it on Linux: TSan on macOS reports none of them.
 set -u
 
-VERSION=5
+VERSION=6
 
 usage() {
 	cat <<'USAGE'
@@ -154,6 +154,31 @@ check src/txn/apply_writer.c test_apply_writers tests/txn/test_apply_writers \
 	rr_status_t first" \
 	"uint64_t done = atomic_load_explicit(&w->run_done, memory_order_relaxed);
 	rr_status_t first"
+
+check src/txn/apply_store_queue.c test_apply_store tests/txn/test_apply_store \
+	"an entry is handed to the store relaxed" \
+	"atomic_store_explicit(&s->pushed, e->index, memory_order_release);" \
+	"atomic_store_explicit(&s->pushed, e->index, memory_order_relaxed);" \
+	"a directive is linked relaxed" \
+	"atomic_store_explicit(&s->dir_tail->next, d, memory_order_release);" \
+	"atomic_store_explicit(&s->dir_tail->next, d, memory_order_relaxed);"
+
+check src/txn/apply_store_thread.c test_apply_store tests/txn/test_apply_store \
+	"the store publishes the stored index relaxed" \
+	"atomic_store_explicit(&s->stored, index, memory_order_release);" \
+	"atomic_store_explicit(&s->stored, index, memory_order_relaxed);" \
+	"the store publishes the written index relaxed" \
+	"atomic_store_explicit(&s->written, written, memory_order_release);" \
+	"atomic_store_explicit(&s->written, written, memory_order_relaxed);" \
+	"the store frees a ring slot before it read the entry" \
+	"	rr_txlog_entry_t te = {.index = index," \
+	"	atomic_store_explicit(&s->stored, index, memory_order_release);
+	rr_txlog_entry_t te = {.index = index,"
+
+check src/txn/apply_store_note.c test_apply_store tests/txn/test_apply_store \
+	"the store posts a note relaxed" \
+	"atomic_store_explicit(&s->note_head, head + 1u, memory_order_release);" \
+	"atomic_store_explicit(&s->note_head, head + 1u, memory_order_relaxed);"
 
 if [ "$FAILS" -ne 0 ]; then
 	echo "$FAILS checks failed" >&2

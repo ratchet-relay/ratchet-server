@@ -71,10 +71,11 @@ void rr_server_destroy(rr_server_t *srv);
 
 /*
  * group_id, outside the rr_server_test_ functions, names a data group that is open on this node.
- * rr_server_is_leader, rr_server_term, rr_server_applied_index, rr_server_checkpoint_index,
- * rr_server_log_floor, rr_server_snapshot_index and rr_server_group_members also take 0, the
- * cluster group. For another id a function returns RR_ERR_NOT_FOUND, or 0 when it returns no
- * status (rr_server_cursor_get gives generation 0 and value 0), and a void function does nothing.
+ * rr_server_is_leader, rr_server_term, rr_server_applied_index, rr_server_written_index,
+ * rr_server_checkpoint_index, rr_server_log_floor, rr_server_snapshot_index and
+ * rr_server_group_members also take 0, the cluster group. For another id a function returns
+ * RR_ERR_NOT_FOUND, or 0 when it returns no status (rr_server_cursor_get gives generation 0 and
+ * value 0), and a void function does nothing.
  */
 
 /*
@@ -188,6 +189,14 @@ void rr_server_test_index_fail(rr_server_t *srv, uint32_t jobs);
  * drop, a shutdown or a waiting checkpoint makes still writes. Any thread.
  */
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold);
+
+/*
+ * Tests only: groups opened after the call run their store and writers on threads, as production
+ * does, not on the tick; a group that is already open keeps what it has. After rr_server_create,
+ * before rr_server_run, on the thread that made the server.
+ */
+void rr_server_test_real_threads(rr_server_t *srv, bool real);
+
 /*
  * Tests only: the next runs of the writers of every group of this node fail with st before they
  * write; with writer_threads 0, the runs written inline. Any thread.
@@ -672,6 +681,13 @@ int rr_server_is_leader(const rr_server_t *srv, uint32_t group_id);
 bool rr_server_founded(const rr_server_t *srv);
 uint64_t rr_server_term(const rr_server_t *srv, uint32_t group_id);
 uint64_t rr_server_applied_index(const rr_server_t *srv, uint32_t group_id);
+
+/*
+ * The last log index whose messages are in the topic segment files: at or below the applied index,
+ * which it reaches once the store thread and the writers of the group have caught up. Raft thread.
+ */
+uint64_t rr_server_written_index(const rr_server_t *srv, uint32_t group_id);
+
 /* The applied index of the last saved checkpoint. Old log files below it may be deleted. */
 uint64_t rr_server_checkpoint_index(const rr_server_t *srv, uint32_t group_id);
 

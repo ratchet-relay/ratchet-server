@@ -104,7 +104,7 @@ Fix planned: yes. The per-group member commands of V5-5 repair one group without
 
 What happens: a write of the topic segments that finds the disk full or no memory is kept and
 tried again every second, and the group resumes by itself (see above). One case is not: an entry
-with more than 32,768 messages for one partition is written on the Raft thread, not through the
+with more than 32,768 messages for one partition is written on the store thread, not through the
 partition's writer, so it cannot wait there. If that write finds the disk full or no memory, the
 group is held out on the node until rrd restarts, with an ERROR that names the group.
 

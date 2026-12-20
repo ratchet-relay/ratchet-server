@@ -263,6 +263,39 @@ static rr_status_t noop_visit(const char *name, void *ctx)
 	return RR_OK;
 }
 
+/* Tick until the store and the writers have every applied entry in the files. */
+static int run_written(rr_server_t *srv)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_written_index(srv, RR_GROUP_DEFAULT_ID) <
+	       rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID)) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
+	}
+
+	return 0;
+}
+
+/* Tick until the folder of the dropped topic is gone: its files go after the entry is written. */
+static int run_gone(rr_server_t *srv)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_dir_list(TOPIC_DIR, noop_visit, NULL) == RR_OK) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
+	}
+
+	return 0;
+}
+
 /* Restart after the kill. The drop is whole or absent. A node that holds the topic drops it. */
 static int verify(int *dropped)
 {
@@ -274,10 +307,11 @@ static int verify(int *dropped)
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
 	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+	CHECK(run_written(srv) == 0);
 	found = rr_server_topic_find(srv, TOPIC_NAME, &topic_id);
 
 	if (found == RR_ERR_NOT_FOUND) {
-		CHECK(rr_dir_list(TOPIC_DIR, noop_visit, NULL) != RR_OK);
+		CHECK(run_gone(srv) == 0);
 		*dropped = 1;
 	} else {
 		count_ctx_t c = {0};
@@ -292,7 +326,7 @@ static int verify(int *dropped)
 		CHECK(found == RR_OK || found == RR_ERR_NOT_FOUND);
 		CHECK(run_topic(srv, index, topic_id) == 0);
 		CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_ERR_NOT_FOUND);
-		CHECK(rr_dir_list(TOPIC_DIR, noop_visit, NULL) != RR_OK);
+		CHECK(run_gone(srv) == 0);
 		*dropped = 0;
 	}
 

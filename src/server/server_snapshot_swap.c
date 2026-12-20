@@ -79,6 +79,7 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 	ic.staging = staging;
 
 	/* From here the old state is gone: a failure leaves a node that cannot run. */
+	rr_apply_store_stop(g->replay.apply);
 	rr_flusher_stop(g->flusher);
 	g->flusher = NULL;
 	rr_server_checkpoint_abandon(g);

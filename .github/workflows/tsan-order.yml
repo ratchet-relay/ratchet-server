@@ -19,6 +19,10 @@ on:
       - "tests/platform/test_tsan_canary.c"
       - "src/txn/apply_writer.c"
       - "tests/txn/test_apply_writers.c"
+      - "src/txn/apply_store_queue.c"
+      - "src/txn/apply_store_thread.c"
+      - "src/txn/apply_store_note.c"
+      - "tests/txn/test_apply_store.c"
       - "tools/test_tsan_order.sh"
       - ".github/workflows/tsan-order.yml"
 

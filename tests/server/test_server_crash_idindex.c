@@ -99,7 +99,9 @@ static int run_to(rr_server_t *srv, uint64_t index)
 
 	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
 
-	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index) {
+	/* The files are read next: the store and the writers have the entry in them. */
+	while (rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) < index ||
+	       rr_server_written_index(srv, RR_GROUP_DEFAULT_ID) < index) {
 		CHECK(rr_server_tick(srv) == RR_OK);
 		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
 	}

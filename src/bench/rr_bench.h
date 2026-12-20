@@ -266,6 +266,7 @@ typedef struct bench_apply {
 	const char *dir;  /* work folder: missing or empty */
 	uint64_t count;   /* messages; 0 means all of the fixture */
 	uint32_t writers; /* writer threads of the apply; 0 writes on the apply thread */
+	bool store;       /* the store half of the apply runs on its own thread */
 } bench_apply_t;
 
 /*

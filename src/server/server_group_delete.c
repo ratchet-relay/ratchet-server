@@ -85,6 +85,9 @@ static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
 	if (g != NULL) {
 		g->deleting = true;
 
+		/* A topic removal changes the store's table from this thread. */
+		rr_apply_store_stop(g->replay.apply);
+
 		/* The extensions hear of each topic: its TOPIC_DETACH entry may never come. */
 		while (rr_apply_topic_count(g->replay.apply) > 0) {
 			size_t left = rr_apply_topic_count(g->replay.apply);

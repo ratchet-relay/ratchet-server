@@ -379,10 +379,14 @@ rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_
  * Wait until every queued run is written and reported, and take the reports (manual mode writes
  * them here). The first failed report is returned: the apply is broken then. A stalled writer is
  * not waited on: its status is returned and the apply is not broken. Apply thread only.
+ * RR_ERR_INVALID while a store runs: see rr_apply_store_drain.
  */
 rr_status_t rr_apply_writers_drain(rr_apply_t *a);
 
-/* Take the reports that are in, without waiting. A failed report is returned as drain does. */
+/*
+ * Take the reports that are in, without waiting. A failed report is returned as drain does.
+ * RR_ERR_INVALID while a store runs: see rr_apply_store_poll.
+ */
 rr_status_t rr_apply_writers_poll(rr_apply_t *a);
 
 /*
@@ -402,9 +406,53 @@ bool rr_apply_detach_pending(const rr_apply_t *a);
 
 /*
  * The last log index whose payload no queued run reads: the applied index when nothing is queued.
- * Apply thread only.
+ * With a store thread, the value it published. Apply thread only.
  */
 uint64_t rr_apply_written_index(const rr_apply_t *a);
+
+/*
+ * The store thread of a data group: the apply thread decides each entry (sequences, tables, the
+ * outcome for the client) and hands it over in a ring; the store thread stores it (runs to the
+ * writers, or written inline with no writers), publishes visible and the written index, and fires
+ * after_apply once the written index passes the entry. What the store finds for the apply thread
+ * (a rolled file, a DETACH or a drop the writers passed, the store half of a checkpoint) comes back
+ * as a note that rr_apply_store_poll or _drain runs on the apply thread, with the topic ops. The
+ * payload of an entry stays in the consensus window until the written index passes it. A store
+ * failure holds every later entry: poll returns it and rr_apply_entry refuses.
+ */
+typedef struct rr_apply_store_config {
+	bool manual;             /* no thread: poll and drain run the store on the caller */
+	uint32_t ring_entries;   /* a power of two, 2 or more; 0 for the default */
+	void (*wake)(void *ctx); /* the store moved something for the apply thread. Store thread */
+	void *ctx;
+} rr_apply_store_config_t;
+
+/*
+ * Start after the replay and after rr_apply_writers_start. An apply with definitions only starts
+ * nothing. RR_ERR_INVALID for a bad ring size or a store that runs. Apply thread only.
+ */
+rr_status_t rr_apply_store_start(rr_apply_t *a, const rr_apply_store_config_t *cfg);
+
+/*
+ * Store every decided entry, stop and join the store; the apply then stores inline again. Before
+ * rr_apply_writers_stop. No store is a no-op. Apply thread only.
+ */
+void rr_apply_store_stop(rr_apply_t *a);
+
+/*
+ * Run what the store sent back, without waiting. The first failure of the store, of a writer or of
+ * a topic op is returned. Without a store: rr_apply_writers_poll. Apply thread only.
+ */
+rr_status_t rr_apply_store_poll(rr_apply_t *a);
+
+/*
+ * Wait until every decided entry is stored and written, then poll. A stalled writer is not waited
+ * on: its status is returned. Without a store: rr_apply_writers_drain. Apply thread only.
+ */
+rr_status_t rr_apply_store_drain(rr_apply_t *a);
+
+/* The last entry the store stored: the applied index without a store. Apply thread only. */
+uint64_t rr_apply_store_index(const rr_apply_t *a);
 
 /* RR_ERR_INVALID for a bad description or a topic id that is already added. */
 rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t);
@@ -424,7 +472,8 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
 
 /*
  * Sync every segment. *synced_index is the applied index from before the sync: every entry up to
- * it is durable in the segments. This is the value for the checkpoint.
+ * it is durable in the segments. This is the value for the checkpoint. RR_ERR_INVALID while a
+ * store runs.
  */
 rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index);
 

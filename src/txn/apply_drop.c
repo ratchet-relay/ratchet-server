@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/drop_payload.h"
@@ -42,6 +43,8 @@ static void remove_row(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 
 void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 {
+	RR_ASSERT(!a->store.running);
+
 	size_t ti = rr_apply_find_topic(a, topic_id);
 
 	if (ti == SIZE_MAX || !a->topics[ti].has_def) {

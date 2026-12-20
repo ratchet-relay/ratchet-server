@@ -118,6 +118,8 @@ struct rr_apply {
 	size_t result_cap;
 	uint8_t *prepare_buf; /* reused to read a PREPARE payload */
 	size_t prepare_buf_cap;
+	apply_ckpt_t *ckpt;   /* the pending checkpoint, NULL for none */
+	uint64_t detach_wait; /* with a store: DETACH entries whose note has not come */
 	apply_store_t store;
 };
 

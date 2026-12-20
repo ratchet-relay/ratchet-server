@@ -67,10 +67,10 @@ typedef struct apply_wrun {
 	uint64_t generation; /* a SYNC: the checkpoint it belongs to */
 	uint64_t slot_at;    /* its first slot, counted from the start; contiguous in the ring */
 	union {
-		uint8_t *copy;         /* a RUN: the payload when it is a copy */
-		apply_wtable_t *table; /* a TABLE_ADD or TABLE_DEF */
-		apply_wsizes_t *sizes; /* a SYNC: the writer fills it */
-	} own;                     /* freed by the apply thread at the report */
+		apply_prepared_buf_t *shared; /* a RUN: the decision's payload, a reference */
+		apply_wtable_t *table;        /* a TABLE_ADD or TABLE_DEF */
+		apply_wsizes_t *sizes;        /* a SYNC: the writer fills it */
+	} own;                            /* freed by the apply thread at the report */
 	uint32_t topic_id;
 	uint8_t kind; /* apply_wrun_kind_t */
 } apply_wrun_t;
@@ -83,7 +83,6 @@ typedef struct apply_wreport {
 	uint64_t first_seq;
 	rr_segment_t *sealed; /* the file a roll closed, NULL for none */
 	rr_segment_t *fresh;  /* the file the roll made */
-	uint8_t *copy;
 	rr_status_t status;
 } apply_wreport_t;
 
@@ -149,11 +148,20 @@ struct apply_writer {
 /*
  * Queue a run whose slots are slots[0 .. run->count) on its writer, or write it here when there are
  * no writers. While the writer's rings are full the run waits on the apply thread if the backlog
- * has room, else the call waits, taking the writer's reports. copy: the payload does not outlive
- * the call. Apply thread only.
+ * has room, else the call waits, taking the writer's reports. shared: the payload is that buffer,
+ * which a queued run takes a reference of; NULL: it outlives the run. Apply thread only.
  */
 rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
-                                 const apply_slot_t *slots, bool copy);
+                                 const apply_slot_t *slots, apply_prepared_buf_t *shared);
+
+/* rr_apply_writers_poll on the thread that stores. */
+rr_status_t rr_apply_writer_poll(apply_store_t *s);
+
+/* rr_apply_writers_drain on the thread that stores. */
+rr_status_t rr_apply_writer_drain(apply_store_t *s);
+
+/* rr_apply_written_index as the thread that stores computes it. */
+uint64_t rr_apply_writer_written(const apply_store_t *s);
 
 /* Write one run on the writer w and fill its report. The writer thread, or the caller drained. */
 void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_slot_t *slots,
@@ -161,9 +169,13 @@ void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_
 
 /*
  * Queue a SYNC or WRITEBACK behind every queued run of each writer; a SYNC belongs to the
- * checkpoint generation. Waits while a ring is full. Apply thread only.
+ * checkpoint generation and counts an ack of s->ckpt per writer. Waits while a ring is full. Apply
+ * thread only.
  */
 rr_status_t rr_apply_writer_post(apply_store_t *s, apply_wrun_kind_t kind, uint64_t generation);
+
+/* Start the writeback of every partition: on the writers, or here with none. */
+rr_status_t rr_apply_store_writeback(apply_store_t *s);
 
 /* Queue a new topic to its writers' tables, behind their queued runs. Apply thread only. */
 rr_status_t rr_apply_writer_table_add(apply_store_t *s, const apply_store_topic_t *t);
