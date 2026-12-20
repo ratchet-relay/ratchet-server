@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/abi/ext.h"
+#include "ratchet/abi/hooks.h"
 #include "ratchet/core/endian.h"
 #include "ratchet/core/limits.h"
 #include "ratchet/core/macros.h"
@@ -15,6 +17,7 @@
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "ratchet/platform/dir.h"
+#include "ratchet/platform/dl.h"
 #include "ratchet/platform/fd_limit.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/storage/metafile.h"
@@ -1047,6 +1050,87 @@ static int test_store_failure(void)
 
 	return 0;
 }
+
+typedef int (*hook_count_fn)(int which);
+
+/* Counter which of the test extension: 19 counts after_apply, 23 is the last kind (-1: failed). */
+static int hook_count(const rr_dl_t *dl, int which)
+{
+	rr_dl_fn_t fn = NULL;
+
+	return rr_dl_sym(dl, "rr_test_ext_hook_count", &fn) == RR_OK ? ((hook_count_fn) fn)(which)
+	                                                             : -1000;
+}
+
+/*
+ * A stop behind a stalled writer fires each pending after_apply once: the written entries with
+ * result 0 before the stop, the entries the writer never wrote with result 1 at the stop.
+ */
+static int test_stop_fires_pending_events(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_ext_spec_t spec = {.path = EXT_GOOD};
+	rr_dl_t dl;
+	int failed = 0;
+
+	CHECK(rr_dl_open(EXT_GOOD, &dl) == RR_OK);
+
+	if (rr_ext_load(&spec, 1, NULL, &m) != RR_OK) {
+		rr_dl_close(&dl);
+		CHECK(false);
+	}
+
+	for (size_t mi = 1; mi < MODE_COUNT; mi += 2) {
+		rr_topic_def_t d = make_def(2, 64u * MB);
+		rr_apply_t *w;
+		rr_txlog_entry_t e;
+
+		if (setup() != 0 || new_apply(&app, app_buf, &modes[mi], &d, &w) != 0) {
+			failed = 1;
+			break;
+		}
+
+		int base = hook_count(&dl, 19);
+
+		if (make_commit(w, 2, 20, KB, &e) != 0 || rr_apply_entry(w, &e) != RR_OK ||
+		    rr_apply_store_drain(w) != RR_OK || hook_count(&dl, 19) != base + 1 ||
+		    hook_count(&dl, 23) != RR_EXT_ENTRY_COMMIT) {
+			fprintf(stderr, "FAIL %s:%d mode %zu: written entry\n", __FILE__, __LINE__, mi);
+			rr_apply_destroy(w);
+			clean();
+			failed = 1;
+			continue;
+		}
+
+		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 1000000u);
+
+		bool ok = true;
+
+		for (uint64_t n = 3; n < 6 && ok; n++) {
+			ok = make_commit(w, n, 20, KB, &e) == 0 && rr_apply_entry(w, &e) == RR_OK;
+		}
+
+		ok = ok && rr_apply_store_drain(w) == RR_ERR_NOSPACE && rr_apply_written_index(w) == 2 &&
+		     hook_count(&dl, 19) == base + 1;
+		rr_apply_store_stop(w);
+		ok = ok && hook_count(&dl, 19) == base + 4 && hook_count(&dl, 23) == -1;
+		atomic_store(&fail_runs, 0u);
+		rr_apply_destroy(w);
+		clean();
+
+		if (!ok) {
+			fprintf(stderr, "FAIL %s:%d mode %zu: count %d, last %d\n", __FILE__, __LINE__, mi,
+			        hook_count(&dl, 19) - base, hook_count(&dl, 23));
+			failed = 1;
+		}
+	}
+
+	atomic_store(&fail_runs, 0u);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	return failed;
+}
 #endif
 
 int main(void)
@@ -1079,6 +1163,7 @@ int main(void)
 	failed |= test_written_follows_the_runs();
 #ifdef RR_TEST_HOOKS
 	failed |= test_store_failure();
+	failed |= test_stop_fires_pending_events();
 #endif
 
 	rr_free(values);
