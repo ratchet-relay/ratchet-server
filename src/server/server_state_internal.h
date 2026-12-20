@@ -312,6 +312,7 @@ struct rr_server {
 	_Atomic uint32_t test_fail;  /* the data group whose next consensus tick fails, 0 for none */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 	_Atomic bool test_writer_hold;           /* the tick writes no queued run in manual mode */
+	bool test_real_threads;                  /* groups start a store thread and writer threads */
 	_Atomic uint32_t test_writer_fail;       /* runs that fail with test_writer_st before a write */
 	_Atomic int test_writer_st;
 	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */

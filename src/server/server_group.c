@@ -164,6 +164,9 @@ static void discard(rr_server_group_t *g)
 	rr_srvsnap_release(g);
 	rr_srvsnap_recv_drop(g);
 
+	/* The store reads a PREPARE through the flusher. */
+	rr_apply_store_stop(g->replay.apply);
+
 	if (g->flusher != NULL) {
 		rr_flusher_stop(g->flusher);
 	}

@@ -206,6 +206,8 @@ static uint64_t limit_owner_ms;           /* [consume] owner_timeout */
 static uint64_t create_retention_ms;  /* retention_ms that create() asks for. Zero: the default */
 static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Zero: the default */
 static uint32_t writer_threads;       /* [resources] writer_threads */
+static bool real_threads;             /* groups opened after the start store on their threads */
+static const char *create_group;      /* when set, create() makes the topic in this new group */
 
 /* nodes is 1 for a single node, or NODES for a group. */
 /* Nonzero: the nodes of the test use these connection counts. */
@@ -365,6 +367,9 @@ static int start_nodes(int nodes, const char *admin)
 		CHECK(rr_dir_create_all(cfgs[i].global.txlog_dir) == RR_OK);
 		CHECK(rr_dir_create_all(cfgs[i].global.data_dir) == RR_OK);
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+#ifdef RR_TEST_HOOKS
+		rr_server_test_real_threads(srv[i], real_threads);
+#endif
 	}
 
 	for (int i = 0; i < nodes; i++) {
@@ -449,6 +454,12 @@ static int create(rrt_client_t *c, uint32_t rid, const char *name, uint32_t part
 	m.segment_bytes = create_segment_bytes;
 	m.retention_ms = create_retention_ms;
 	snprintf(m.name, sizeof(m.name), "%s", name);
+
+	if (create_group != NULL) {
+		snprintf(m.group, sizeof(m.group), "%s", create_group);
+		m.new_group = true;
+	}
+
 	CHECK(rr_net_topic_create_encode(&m, body, &len) == RR_OK);
 	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_TOPIC_CREATE, body, len) == 0);
 	CHECK(rrt_client_recv_frame(c, &r->type, r->body, sizeof(r->body), &r->len) == 0);
@@ -4955,6 +4966,51 @@ static int saved_size_is_last_file(void)
 	CHECK(rr_file_size(&f, &size) == RR_OK);
 	rr_file_close(&f);
 	CHECK(active == size);
+	return 0;
+}
+
+/*
+ * after_apply comes once the messages of the entry are in the segment files: a commit answered
+ * while its writer is held is not reported, and is when the writer wrote it.
+ */
+static int test_after_apply_waits_for_the_write(void)
+{
+	rr_ext_manager_t *m = NULL;
+	rr_dl_t dl;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t topic = 0;
+
+	clean_nodes();
+	writer_threads = 1;
+	CHECK(rr_dl_open(EXT_VETO, &dl) == RR_OK);
+	CHECK(load_veto(&m) == 0);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "hk", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(publish(&user, 3, RR_NET_PUBLISH_ALONE, "hk", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 3, 1, RR_NET_MSG_OK, 0));
+	CHECK(wait_hook(&dl, 24, 1, 10000) == 0);
+	rr_server_test_writer_hold(srv[0], true);
+	CHECK(begin_on(&user, 4, "hk", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_two(&user, 5, "hk", 20, 21, &r) == 0);
+	CHECK(is_publish_ok(&r, 5, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 6, &r) == 0 && is_commit_ok(&r, 6));
+	sleep_ms(300);
+	CHECK(hook_count(&dl, 24) != 2);
+	rr_server_test_writer_hold(srv[0], false);
+	CHECK(wait_hook(&dl, 24, 2, 10000) == 0);
+	CHECK(hook_count(&dl, 23) == RR_EXT_ENTRY_COMMIT);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	rr_ext_unload(m);
+	rr_dl_close(&dl);
+	writer_threads = 0;
 	return 0;
 }
 
@@ -10939,6 +10995,222 @@ static int test_index_job_restart_writers_1(void)
 }
 #endif
 
+#ifdef RR_TEST_HOOKS
+/*
+ * The topic is in a new group, opened after the start: its store and its 2 writers run on threads,
+ * as in production. Rolls every few messages.
+ */
+static int real_start(rrt_client_t *admin, rrt_client_t *user, uint32_t parts)
+{
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	real_threads = true;
+	writer_threads = 2;
+	create_group = "store";
+	create_segment_bytes = 256;
+	limit_window = 16;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(admin, ports[0], "admin") == 0);
+	CHECK(connect_as(user, ports[0], "user") == 0);
+	CHECK(create(admin, 1, "events", parts, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	return 0;
+}
+
+static void real_end(void)
+{
+	stop_nodes(1);
+	real_threads = false;
+	writer_threads = 0;
+	create_group = NULL;
+	create_segment_bytes = 0;
+	limit_window = 0;
+	limit_batch = 0;
+}
+
+/* Publish messages first .. last, 16 frames in flight at a time; each one is committed. */
+static int publish_window(rrt_client_t *user, uint32_t first, uint32_t last, size_t value_len)
+{
+	for (uint32_t i = first; i <= last; i += 16u) {
+		uint32_t end = i + 15u < last ? i + 15u : last;
+
+		for (uint32_t k = i; k <= end; k++) {
+			CHECK(send_publish(user, 1000u + k, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events",
+			                   (uint8_t) k, value_len) == 0);
+		}
+
+		for (uint32_t k = i; k <= end; k++) {
+			reply_t r;
+
+			CHECK(recv_reply(user, &r) == 0 && is_publish_ok(&r, 1000u + k, 1, RR_NET_MSG_OK, 0));
+		}
+	}
+
+	return 0;
+}
+
+/* Read the topic from the start: every message in order, with no gap, up to want. */
+static int consume_all(const char *app, uint64_t want)
+{
+	rr_net_subscribe_ok_t ok;
+	rrt_client_t c;
+	uint64_t acked = 0;
+
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c, 30, RR_NET_SUB_BATCH, app, &ok) == 0 && ok.cursor == 0);
+	CHECK(consume_to(&c, &ok, want, &acked) == 0 && acked == want);
+	rrt_client_close(&c);
+	return 0;
+}
+
+/* Publish and consume across rolls while the store and the writers run on their own threads. */
+static int test_real_threads_publish_consume(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+
+	CHECK(real_start(&admin, &user, 3) == 0);
+	CHECK(publish_window(&user, 1, 120, 100) == 0);
+	CHECK(consume_all("app1", 120) == 0);
+	CHECK(publish_window(&user, 121, 200, 100) == 0);
+	CHECK(consume_all("app2", 200) == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	real_end();
+	return 0;
+}
+
+/* A stop right after the last COMMIT_OK stores and writes what was queued: a restart has it all. */
+static int test_real_threads_stop_with_queued(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+
+	CHECK(real_start(&admin, &user, 3) == 0);
+	CHECK(publish_window(&user, 1, 200, 4000) == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(consume_all("app2", 200) == 0);
+	real_end();
+	return 0;
+}
+
+/* The last topic of a group is dropped while publishes to it are in flight: the group goes. */
+static int test_real_threads_group_delete(void)
+{
+	static const char *const dirs[3] = {ROOT "/n1/txlog/2", ROOT "/n1/topics/2",
+	                                    ROOT "/n1/groups/2"};
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	bool gone = false;
+	bool ended = false;
+
+	CHECK(real_start(&admin, &user, 3) == 0);
+	CHECK(publish_window(&user, 1, 64, 4000) == 0);
+
+	for (uint32_t k = 65; k <= 80; k++) {
+		CHECK(send_publish(&user, 1000u + k, RR_NET_PUBLISH_ALONE, RR_NET_ACK_COMMIT, "events",
+		                   (uint8_t) k, 4000) == 0);
+	}
+
+	CHECK(drop_for(&admin, 10, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
+
+	/* A publish the group logged and never applied has no known outcome: its connection ends. */
+	for (uint32_t k = 65; k <= 80 && !ended; k++) {
+		if (rrt_client_recv_frame(&user, &r.type, r.body, sizeof(r.body), &r.len) != 0) {
+			ended = true;
+		} else {
+			CHECK(is_publish_ok(&r, 1000u + k, 1, RR_NET_MSG_OK, 0) ||
+			      is_error(&r, 1000u + k, RR_NET_ERR_UNKNOWN_TOPIC));
+		}
+	}
+
+	if (ended) {
+		rrt_client_close(&user);
+		CHECK(connect_as(&user, ports[0], "user") == 0);
+	}
+
+	for (int t = 0; t < 400 && !gone; t++) {
+		rr_path_kind_t kind;
+
+		gone = true;
+
+		for (int i = 0; i < 3; i++) {
+			gone = gone && rr_path_kind(dirs[i], &kind) == RR_ERR_NOT_FOUND;
+		}
+
+		if (!gone) {
+			sleep_ms(25);
+		}
+	}
+
+	CHECK(gone);
+	CHECK(publish(&user, 200, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_error(&r, 200, RR_NET_ERR_UNKNOWN_TOPIC));
+
+	/* The node keeps serving its other groups. */
+	create_group = NULL;
+	CHECK(create(&admin, 11, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 11, &id));
+	CHECK(publish(&user, 201, RR_NET_PUBLISH_ALONE, "events", 2, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 201, 1, RR_NET_MSG_OK, 0));
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	real_end();
+	return 0;
+}
+
+/* A prepared transaction over 3 partitions, decided on the store thread: COMMIT, then ROLLBACK. */
+static int test_real_threads_decision(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint8_t txn[RR_NET_TXN_ID_BYTES];
+
+	CHECK(real_start(&admin, &user, 3) == 0);
+
+	for (uint32_t round = 0; round < 2; round++) {
+		uint32_t rid = 100u * (round + 1u);
+
+		CHECK(begin_on(&user, rid, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+
+		for (uint32_t k = 1; k <= 30; k++) {
+			CHECK(publish(&user, rid + k, RR_NET_PUBLISH_IN_TXN, "events",
+			              (uint8_t) (round * 30u + k), 500, &r) == 0);
+			CHECK(is_publish_ok(&r, rid + k, 1, RR_NET_MSG_OK, 0));
+		}
+
+		CHECK(prepare(&user, rid + 50u, &r) == 0 && is_prepare_ok(&r, rid + 50u, txn));
+
+		if (round == 0) {
+			CHECK(decide(&user, RR_NET_FRAME_COMMIT, rid + 51u, txn, &r) == 0);
+			CHECK(is_commit_ok(&r, rid + 51u));
+		} else {
+			CHECK(decide(&user, RR_NET_FRAME_ROLLBACK, rid + 51u, txn, &r) == 0);
+			CHECK(is_simple_ok(&r, RR_NET_FRAME_ROLLBACK_OK, rid + 51u));
+		}
+	}
+
+	/* The rolled back messages took no sequence: the next one follows the committed 30. */
+	CHECK(publish(&user, 300, RR_NET_PUBLISH_ALONE, "events", 99, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 300, 1, RR_NET_MSG_OK, 0));
+	CHECK(consume_all("app1", 31) == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	real_end();
+	return 0;
+}
+#endif
+
 static const rrt_case_t cases[] = {
     RRT_CASE(single_node),
     RRT_CASE(newer_client),
@@ -11007,7 +11279,12 @@ static const rrt_case_t cases[] = {
     RRT_CASE(prepare_writers_3),
     RRT_CASE(retention_writers_3),
     RRT_CASE(topic_drop_writers_3),
+    RRT_HOOK_CASE(real_threads_publish_consume),
+    RRT_HOOK_CASE(real_threads_stop_with_queued),
+    RRT_HOOK_CASE(real_threads_group_delete),
+    RRT_HOOK_CASE(real_threads_decision),
     RRT_HOOK_CASE(index_job_restart_writers_1),
+    RRT_HOOK_CASE(after_apply_waits_for_the_write),
     RRT_HOOK_CASE(checkpoint_waits_for_writers),
     RRT_HOOK_CASE(publishes_answered_past_a_full_writer),
     RRT_HOOK_CASE(retention_while_checkpoint_waits),

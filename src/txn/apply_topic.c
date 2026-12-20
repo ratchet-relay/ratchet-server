@@ -17,8 +17,12 @@ void rr_apply_set_ext_role(rr_apply_t *a, uint32_t group_id, uint32_t role)
 {
 	a->ext_group_id = group_id;
 	a->ext_role = (uint8_t) role;
-	a->store.group_id = group_id;
-	a->store.role = (uint8_t) role;
+
+	/* A running store takes the role from each entry. */
+	if (!a->store.running) {
+		a->store.group_id = group_id;
+		a->store.role = (uint8_t) role;
+	}
 }
 
 rr_status_t rr_apply_find_topic_name(const rr_apply_t *a, const char *name, uint32_t *id)

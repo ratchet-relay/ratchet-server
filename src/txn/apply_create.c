@@ -49,6 +49,7 @@ void rr_apply_destroy(rr_apply_t *a)
 		return;
 	}
 
+	rr_apply_store_stop(a);
 	rr_apply_writers_stop(a);
 	rr_apply_checkpoint_abandon(a);
 
@@ -225,6 +226,11 @@ static void remove_row(rr_apply_t *a, uint32_t topic_id, uint32_t hwm)
 rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t)
 {
 	apply_store_t *s = &a->store;
+
+	if (s->running) {
+		return RR_ERR_INVALID;
+	}
+
 	rr_topic_marks_t *marks = NULL;
 	uint32_t hwm = a->topic_id_hwm;
 	rr_status_t st = rr_apply_topic_add_row(a, t, &marks);
@@ -262,7 +268,7 @@ rr_status_t rr_apply_topic_next_seq(const rr_apply_t *a, uint32_t topic_id, uint
 
 uint64_t rr_apply_visible_epoch(const rr_apply_t *a)
 {
-	return a->visible_epoch + a->store.visible_epoch;
+	return a->visible_epoch + atomic_load_explicit(&a->store.visible_epoch, memory_order_acquire);
 }
 
 const _Atomic uint64_t *rr_apply_topic_visible(const rr_apply_t *a, uint32_t topic_id)

@@ -11,7 +11,7 @@
 #include "ratchet/txn/apply.h"
 #include "rr_bench.h"
 
-/* Entries a run reads ahead with writers: each buffer stays until the writers pass its entry. */
+/* Entries a run reads ahead with writers or a store: a buffer stays until they pass its entry. */
 #define APPLY_BUFS 64u
 
 typedef struct apply_run {
@@ -185,9 +185,9 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, u
 	for (uint64_t i = start; st == RR_OK && i <= last && messages < count; i++) {
 		rr_txlog_entry_t e;
 
-		/* The writers may still read the entry that last used this buffer. */
+		/* The store or the writers may still read the entry that last used this buffer. */
 		if (i - start >= bufs && rr_apply_written_index(run->apply) < i - bufs) {
-			st = rr_apply_writers_drain(run->apply);
+			st = rr_apply_store_drain(run->apply);
 		}
 
 		/* Its time, CPU, reads and allocs leave the span: only the bench reads the log. */
@@ -221,7 +221,7 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, u
 		}
 
 		if (st == RR_OK) {
-			st = rr_apply_writers_poll(run->apply);
+			st = rr_apply_store_poll(run->apply);
 		}
 
 		rr_txn_reader_t reader;
@@ -237,6 +237,11 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, u
 	}
 
 	if (st == RR_OK) {
+		st = rr_apply_store_drain(run->apply);
+	}
+
+	if (st == RR_OK) {
+		rr_apply_store_stop(run->apply);
 		st = rr_apply_sync(run->apply, &synced);
 	}
 
@@ -325,9 +330,15 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 		st = rr_apply_writers_start(run->apply, &wc);
 	}
 
+	if (st == RR_OK && a->store) {
+		rr_apply_store_config_t sc = {0};
+
+		st = rr_apply_store_start(run->apply, &sc);
+	}
+
 	if (st == RR_OK) {
 		st = apply_all(run, start, a->count == 0 ? UINT64_MAX : a->count,
-		               a->writers == 0 ? 1u : APPLY_BUFS, r);
+		               a->writers == 0 && !a->store ? 1u : APPLY_BUFS, r);
 	}
 
 	rr_apply_destroy(run->apply);

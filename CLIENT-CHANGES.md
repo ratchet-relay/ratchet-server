@@ -38,6 +38,16 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-19 · PR 403 · Server behavior: COMMIT_OK no longer waits for the segment write
+
+- Server behavior: a publish or a transaction COMMIT is answered once its log entry is durable and
+  the node decided it. The messages are written to the topic segments after that, on the store
+  thread of the group or on a writer thread. Before, a node with `writer_threads = 0` (the
+  default) wrote them first. A consumer gets a message once it is written, so it may get it a
+  moment after the publisher has its `COMMIT_OK` or `PUBLISH_OK`.
+- Impact: none. No frame, error code or limit changes. A test that reads right after a publish
+  waits for the delivery; it does not assume the message is there at the answer.
+
 ### 2026-12-19 · PR 390 · Protocol, C API and server behavior: REDIRECT names the group and the role, max_redirects 0 does not follow
 
 - Protocol: `REDIRECT` is request id (4), term (8), group id (4), port (2), role (1), host length

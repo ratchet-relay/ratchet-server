@@ -8,7 +8,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/macros.h"
 #include "ratchet/format/txn_payload.h"
+#include "ratchet/platform/cond.h"
+#include "ratchet/platform/mutex.h"
+#include "ratchet/platform/thread.h"
 #include "ratchet/txn/apply.h"
 #include "ratchet/txn/topic_marks.h"
 
@@ -83,15 +87,29 @@ typedef struct apply_wenv {
 
 typedef struct apply_writer apply_writer_t;
 
-/* A checkpoint whose SYNC barriers are out. Apply thread only. */
+/*
+ * A checkpoint: the decide half captures its state at index, the store half adds the next offsets
+ * and the synced sizes at the same index. With a store thread it goes to the store in a CHECKPOINT
+ * directive and comes back in a CKPT note; the Raft thread frees it.
+ */
 typedef struct apply_ckpt {
 	rr_meta_t cap;       /* the state at index; active bytes come from the acks */
 	uint64_t index;      /* the applied index at the begin */
-	uint64_t generation; /* counts begins: an ack of an earlier one is ignored */
+	uint64_t generation; /* the store's count of syncs: an ack of an earlier one is ignored */
 	uint32_t acks_left;
 	rr_status_t status; /* the first failed sync */
-	bool pending;
+	bool done;          /* the store half: every size is in */
+	bool returned;      /* the Raft thread: its CKPT note came */
 } apply_ckpt_t;
+
+/* The PREPARE payload of a COMMIT decision, shared by the runs that read it. */
+typedef struct apply_prepared_buf {
+	uint32_t refs; /* the store's own and one per queued run. Store thread only */
+	uint8_t data[];
+} apply_prepared_buf_t;
+
+/* Drop a reference of b. NULL is a no-op. */
+void rr_apply_prepared_buf_release(apply_prepared_buf_t *b);
 
 /* A DETACH whose files wait until each writer of a partition with a floor passed the entry. */
 typedef struct apply_detach {
@@ -138,6 +156,76 @@ bool rr_apply_verdict_dropped(const apply_verdict_t *v, uint32_t ordinal);
 /* Free what the verdict owns and clear it. */
 void rr_apply_verdict_free(apply_verdict_t *v);
 
+/* True when the verdict tells the store nothing: no directive is needed for its entry. */
+bool rr_apply_verdict_empty(const apply_verdict_t *v);
+
+/* A guess, not measured: entries the Raft thread may queue to the store, 40 B each. */
+#define APPLY_STORE_RING 4096u
+
+/* A guess, not measured: notes the store may queue to the Raft thread, 40 B each. */
+#define APPLY_STORE_NOTES 1024u
+
+_Static_assert((APPLY_STORE_NOTES & (APPLY_STORE_NOTES - 1u)) == 0, "a power of two");
+
+/* An entry the decide half passed to the store. */
+typedef struct apply_sentry {
+	uint64_t index;
+	uint64_t term;
+	const uint8_t *payload; /* in the consensus window until the written index passes it */
+	uint64_t start_us;      /* when its decide began, for after_apply; 0 for no event */
+	uint32_t payload_len;
+	uint8_t kind;
+	uint8_t group_role; /* RR_EXT_ROLE_* as of the decide */
+} apply_sentry_t;
+
+typedef enum apply_direct_kind {
+	APPLY_DIRECT_VERDICT,    /* the verdict of the entry at index */
+	APPLY_DIRECT_CHECKPOINT, /* the store half of ckpt, once the store stored index */
+	APPLY_DIRECT_WRITEBACK,  /* start the writeback of every partition, the same */
+} apply_direct_kind_t;
+
+/* What the Raft thread tells the store besides the entries, in log order. The store frees it. */
+typedef struct apply_directive {
+	_Atomic(struct apply_directive *) next; /* the Raft thread stores, release */
+	uint64_t index;
+	apply_verdict_t verdict; /* a VERDICT, owned */
+	apply_ckpt_t *ckpt;      /* a CHECKPOINT; the CKPT note gives it back */
+	uint8_t kind;            /* apply_direct_kind_t */
+} apply_directive_t;
+
+typedef enum apply_note_kind {
+	APPLY_NOTE_ROLLED, /* a partition rolled: rolled and seal ids on the Raft thread */
+	APPLY_NOTE_DETACH, /* the writers passed a DETACH entry: own is the apply_detach_t or NULL */
+	APPLY_NOTE_DROP,   /* the writers passed a drop: own is the apply_drop_t */
+	APPLY_NOTE_CKPT,   /* the store half of own, the apply_ckpt_t, is done */
+} apply_note_kind_t;
+
+/* What the store tells the Raft thread, in order. */
+typedef struct apply_note {
+	union {
+		struct {
+			rr_segment_t *sealed;
+			rr_segment_t *fresh;
+		} roll;
+		void *own; /* the Raft thread frees it */
+	} u;
+	uint64_t first_seq; /* a ROLLED: the first sequence of the fresh file */
+	uint32_t topic_id;
+	uint32_t part;
+	uint8_t kind; /* apply_note_kind_t */
+} apply_note_t;
+
+/* An after_apply event that waits until the written index passes its entry. */
+typedef struct apply_hook_pending {
+	uint64_t index;
+	uint64_t term;
+	uint64_t start_us;
+	uint32_t payload_bytes;
+	uint32_t messages;
+	uint8_t kind;
+	uint8_t group_role;
+} apply_hook_pending_t;
+
 /* The store half of an apply: the segment files of its topics, the runs and their writers. */
 typedef struct apply_store {
 	rr_apply_t *owner;           /* told of each sealed file, see rr_apply_note_sealed */
@@ -145,20 +233,20 @@ typedef struct apply_store {
 	size_t topic_count;
 	rr_apply_topic_ops_t topic_ops;
 	rr_apply_log_ops_t log_ops;
-	uint8_t *prepare_buf; /* reused to read the PREPARE payload of a COMMIT decision */
-	size_t prepare_buf_cap;
-	uint64_t applied_index; /* the last entry stored */
-	uint64_t visible_epoch; /* counts the publishes of a visible sequence */
+	uint64_t applied_index;         /* the last entry stored */
+	_Atomic uint64_t visible_epoch; /* counts the publishes of a visible sequence, release */
+	uint32_t entry_messages;        /* the messages of the last plain COMMIT stored */
 	uint32_t group_id;
 	uint8_t role; /* RR_EXT_ROLE_* of this node in group_id, for the after_roll hook */
 	bool failed;  /* a run or a table change failed: nothing more is stored */
 	apply_slot_t *slots;
 	rr_message_view_t *views;
-	size_t scratch_cap;             /* messages that slots and views can hold */
-	uint8_t *segment_buf;           /* not owned, see rr_apply_create */
-	uint64_t writeback_bytes;       /* 0 is off */
-	apply_writer_t *writers;        /* NULL: runs are written inline */
-	_Atomic uint64_t *backlog_used; /* NULL: a full writer is waited on */
+	size_t scratch_cap;               /* messages that slots and views can hold */
+	uint8_t *segment_buf;             /* see rr_apply_create; the store thread has its own */
+	uint8_t *own_segment_buf;         /* the store thread's, NULL for none */
+	_Atomic uint64_t writeback_bytes; /* 0 is off. Any thread stores, release */
+	apply_writer_t *writers;          /* NULL: runs are written inline */
+	_Atomic uint64_t *backlog_used;   /* NULL: a full writer is waited on */
 	uint64_t backlog_limit;
 	uint32_t writer_count;
 	apply_detach_t **detaches; /* oldest first */
@@ -171,7 +259,52 @@ typedef struct apply_store {
 	rr_status_t (*test_fail)(void *ctx); /* rr_apply_writers_config_t.test_fail, also inline */
 	void *test_ctx;
 #endif
-	apply_ckpt_t ckpt;
+	apply_ckpt_t *ckpt;  /* the checkpoint whose SYNC acks are out, NULL for none */
+	uint64_t ckpt_count; /* counts the checkpoints synced */
+
+	/*
+	 * The store thread (rr_apply_store_start). running and manual are set before it starts and
+	 * after it stops. The Raft thread owns pushed and dir_tail, the store the rest of the fields
+	 * that are not atomic; the rings hand entries and notes over.
+	 */
+	bool running;
+	bool manual; /* no thread: the Raft thread runs the store step */
+	_Atomic bool stopping;
+	uint32_t ring_mask;
+	apply_sentry_t *ring;
+	uint8_t pad_pushed[RR_CACHELINE];
+	_Atomic uint64_t pushed; /* the last entry in the ring: Raft stores, release */
+	uint8_t pad_stored[RR_CACHELINE];
+	_Atomic uint64_t stored;    /* the last entry stored: the store stores, release */
+	_Atomic uint64_t written;   /* the last entry whose runs are written: the store, release */
+	_Atomic int fail_st;        /* RR_OK until the store failed: the store, release */
+	_Atomic uint64_t kicks;     /* counts the wakes of the store; changed under mu */
+	_Atomic uint64_t drain_req; /* counts the drains asked: Raft stores */
+	_Atomic uint64_t drained;   /* the last drain done: the store stores, release */
+	uint8_t pad_notes[RR_CACHELINE];
+	_Atomic uint64_t note_head; /* notes posted: the store stores, release */
+	uint8_t pad_note_tail[RR_CACHELINE];
+	_Atomic uint64_t note_tail; /* notes taken: the Raft thread stores, release */
+	uint8_t pad_end[RR_CACHELINE];
+	rr_status_t drain_st;        /* the drain's status, read after drained */
+	rr_status_t fail_first;      /* the store: the first failure */
+	apply_note_t *notes;         /* APPLY_STORE_NOTES */
+	apply_directive_t *dir_head; /* the store: the last directive taken, a stub */
+	apply_directive_t *dir_tail; /* the Raft thread: the last directive appended */
+	apply_hook_pending_t *hooks; /* the store: a ring of hook_cap */
+	size_t hook_head;
+	size_t hook_count;
+	size_t hook_cap;
+	uint64_t woke_epoch;     /* the store: the visible epoch when it last woke the server */
+	bool woke_notes;         /* the store: notes were posted since it last woke the server */
+	void (*wake)(void *ctx); /* rr_apply_store_config_t.wake */
+	void *wake_ctx;
+	void (*writer_wake)(void *ctx); /* the writers' wake before the store started */
+	void *writer_wake_ctx;
+	rr_mutex_t mu;
+	rr_cond_t cv;      /* the store waits: kicks moved or stopping */
+	rr_cond_t raft_cv; /* the Raft thread waits: the store stored, drained, failed or needs room */
+	rr_thread_t thread;
 } apply_store_t;
 
 /* Index of the topic in s->topics, or SIZE_MAX. */
@@ -196,6 +329,44 @@ rr_status_t rr_apply_store_entry(apply_store_t *s, const rr_txlog_entry_t *e,
 
 /* Give a topic of the table another definition. */
 void rr_apply_store_set_def(apply_store_t *s, const rr_topic_def_t *def);
+
+/*
+ * The Raft thread hands the entry e that it decided, with what v says of it, to the store, and
+ * waits while the ring is full. v's memory goes with it. start_us: see apply_sentry_t.
+ */
+rr_status_t rr_apply_store_push(apply_store_t *s, const rr_txlog_entry_t *e, apply_verdict_t *v,
+                                uint64_t start_us, uint8_t group_role);
+
+/* The Raft thread appends d, which the store frees, behind the directives before it. */
+void rr_apply_store_direct(apply_store_t *s, apply_directive_t *d);
+
+/*
+ * The store tells the Raft thread n, and waits while the notes ring is full; in manual mode the
+ * caller takes the notes instead.
+ */
+void rr_apply_store_note(apply_store_t *s, const apply_note_t *n);
+
+/*
+ * Store every entry in the ring, run due directives, take the writers' reports and publish what
+ * moved. wait: block until something is to do or the store stops (the thread); else return when
+ * nothing is left (manual mode).
+ */
+void rr_apply_store_run(apply_store_t *s, bool wait);
+
+/* Wake the store thread: work for it, or room in the notes ring. Any thread. */
+void rr_apply_store_kick(apply_store_t *s);
+
+/* The Raft thread takes the notes in: the first failure of a callback is returned. */
+rr_status_t rr_apply_store_take_notes(rr_apply_t *a);
+
+/* The store half of a checkpoint at the stored index: offsets, then the sizes from the sync. */
+void rr_apply_store_ckpt(apply_store_t *s, apply_ckpt_t *ck);
+
+/* The sizes of ck are all in: give it back to the Raft thread, or mark it done inline. */
+void rr_apply_store_ckpt_done(apply_store_t *s, apply_ckpt_t *ck);
+
+/* Free a checkpoint. NULL is a no-op. */
+void rr_apply_ckpt_free(apply_ckpt_t *ck);
 
 /* Free every topic of the table. */
 void rr_apply_store_free(apply_store_t *s);

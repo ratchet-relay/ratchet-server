@@ -45,7 +45,7 @@ static void free_own(const apply_wrun_t *r)
 {
 	switch (r->kind) {
 		case APPLY_WRUN_RUN:
-			rr_free(r->own.copy);
+			rr_apply_prepared_buf_release(r->own.shared);
 			break;
 		case APPLY_WRUN_SYNC:
 			rr_free(r->own.sizes);
@@ -59,13 +59,28 @@ static void free_own(const apply_wrun_t *r)
 	}
 }
 
+/* A store thread hands a roll to the Raft thread, which runs rolled and the seal of the ids. */
+static void note_rolled(apply_store_t *s, const apply_wreport_t *rep)
+{
+	apply_note_t n = {.first_seq = rep->first_seq,
+	                  .topic_id = rep->topic_id,
+	                  .part = rep->part,
+	                  .kind = (uint8_t) APPLY_NOTE_ROLLED};
+
+	n.u.roll.sealed = rep->sealed;
+	n.u.roll.fresh = rep->fresh;
+	rr_apply_store_note(s, &n);
+}
+
 /* A run of a topic dropped after it was queued: the roll still swaps handles, nothing is visible.
  */
 static rr_status_t take_gone(apply_store_t *s, const apply_wreport_t *rep)
 {
 	rr_status_t st = rep->status;
 
-	if (rep->sealed != NULL) {
+	if (rep->sealed != NULL && s->running) {
+		note_rolled(s, rep);
+	} else if (rep->sealed != NULL) {
 		rr_status_t rs = s->topic_ops.rolled != NULL
 		                     ? s->topic_ops.rolled(s->topic_ops.ctx, rep->sealed, rep->fresh)
 		                     : RR_OK;
@@ -73,8 +88,6 @@ static rr_status_t take_gone(apply_store_t *s, const apply_wreport_t *rep)
 		st = st == RR_OK ? rs : st;
 		rr_segment_close(rep->sealed);
 	}
-
-	rr_free(rep->copy);
 
 	if (st != RR_OK) {
 		s->failed = true;
@@ -98,7 +111,11 @@ static rr_status_t take_report(apply_store_t *s, const apply_wreport_t *rep)
 
 	if (rep->sealed != NULL) {
 		part->seg = rep->fresh;
+	}
 
+	if (rep->sealed != NULL && s->running) {
+		note_rolled(s, rep);
+	} else if (rep->sealed != NULL) {
 		rr_status_t rs = s->topic_ops.rolled != NULL
 		                     ? s->topic_ops.rolled(s->topic_ops.ctx, rep->sealed, rep->fresh)
 		                     : RR_OK;
@@ -106,8 +123,6 @@ static rr_status_t take_report(apply_store_t *s, const apply_wreport_t *rep)
 		st = st == RR_OK ? rs : st;
 		rr_apply_note_sealed(s->owner, rep->topic_id, rep->part, rep->sealed, rep->first_seq);
 	}
-
-	rr_free(rep->copy);
 
 	if (st != RR_OK) {
 		s->failed = true;
@@ -118,13 +133,31 @@ static rr_status_t take_report(apply_store_t *s, const apply_wreport_t *rep)
 	return RR_OK;
 }
 
+/* The sizes a writer synced go into the checkpoint. */
+static void fill_sizes(apply_ckpt_t *ck, const apply_wsizes_t *sizes)
+{
+	size_t ci = 0;
+
+	for (size_t i = 0; i < sizes->count; i++) {
+		const apply_wsize_t *p = &sizes->at[i];
+
+		while (ci < ck->cap.topic_count && ck->cap.topics[ci].topic_id < p->topic_id) {
+			ci++;
+		}
+
+		RR_ASSERT(ci < ck->cap.topic_count && ck->cap.topics[ci].topic_id == p->topic_id &&
+		          p->part < ck->cap.topics[ci].partition_count);
+		ck->cap.topics[ci].active_bytes[p->part] = p->bytes;
+	}
+}
+
 /* The apply thread's part of a SYNC: the sizes of w's partitions go into the pending checkpoint. */
 static void take_sync(apply_store_t *s, const apply_writer_t *w, const apply_wrun_t *r,
                       const apply_wreport_t *rep)
 {
-	apply_ckpt_t *ck = &s->ckpt;
+	apply_ckpt_t *ck = s->ckpt;
 
-	if (!ck->pending || r->generation != ck->generation) {
+	if (ck == NULL || r->generation != ck->generation) {
 		return;
 	}
 
@@ -138,23 +171,13 @@ static void take_sync(apply_store_t *s, const apply_writer_t *w, const apply_wru
 			             (unsigned long long) ck->index);
 			ck->status = rep->status;
 		}
-
-		return;
+	} else {
+		fill_sizes(ck, r->own.sizes);
 	}
 
-	const apply_wsizes_t *sizes = r->own.sizes;
-	size_t ci = 0;
-
-	for (size_t i = 0; i < sizes->count; i++) {
-		const apply_wsize_t *p = &sizes->at[i];
-
-		while (ci < ck->cap.topic_count && ck->cap.topics[ci].topic_id < p->topic_id) {
-			ci++;
-		}
-
-		RR_ASSERT(ci < ck->cap.topic_count && ck->cap.topics[ci].topic_id == p->topic_id &&
-		          p->part < ck->cap.topics[ci].partition_count);
-		ck->cap.topics[ci].active_bytes[p->part] = p->bytes;
+	if (ck->acks_left == 0) {
+		s->ckpt = NULL;
+		rr_apply_store_ckpt_done(s, ck);
 	}
 }
 
@@ -184,6 +207,23 @@ static void run_detach(apply_store_t *s, const apply_detach_t *d)
 	}
 }
 
+/* Delete the files of d, or hand d to the Raft thread when a store runs. Takes over d. */
+static void finish_detach(apply_store_t *s, apply_detach_t *d)
+{
+	if (s->running) {
+		apply_note_t n = {.kind = (uint8_t) APPLY_NOTE_DETACH};
+
+		n.u.own = d;
+		rr_apply_store_note(s, &n);
+		return;
+	}
+
+	if (d != NULL) {
+		run_detach(s, d);
+		rr_free(d);
+	}
+}
+
 /* A writer passed the detach entry at index: the last one deletes its files. */
 static void take_detach(apply_store_t *s, uint64_t index)
 {
@@ -195,14 +235,45 @@ static void take_detach(apply_store_t *s, uint64_t index)
 		}
 
 		if (--d->acks_left == 0) {
-			run_detach(s, d);
-			rr_free(d);
 			memmove(&s->detaches[i], &s->detaches[i + 1],
 			        (s->detach_count - i - 1) * sizeof(*s->detaches));
 			s->detach_count--;
+			finish_detach(s, d);
 		}
 
 		return;
+	}
+}
+
+/* Hand the files of a dropped topic to drop_files, through the Raft thread when a store runs. */
+static void drop_files(apply_store_t *s, const apply_drop_t *d)
+{
+	if (s->running) {
+		apply_drop_t *own = rr_alloc(RR_MEM_TXN, sizeof(*own));
+
+		if (own == NULL) {
+			RR_LOG_ERROR("no memory to hand over a dropped topic, apply stopped (topic_id = %u)",
+			             (unsigned) d->topic_id);
+			s->failed = true;
+			return;
+		}
+
+		*own = *d;
+
+		apply_note_t n = {.topic_id = d->topic_id, .kind = (uint8_t) APPLY_NOTE_DROP};
+
+		n.u.own = own;
+		rr_apply_store_note(s, &n);
+		return;
+	}
+
+	rr_status_t st = s->topic_ops.drop_files != NULL
+	                     ? s->topic_ops.drop_files(s->topic_ops.ctx, &d->def, d->index)
+	                     : RR_OK;
+
+	if (st != RR_OK) {
+		RR_LOG_WARN("cannot take away the files of a dropped topic, status %d (topic_id = %u)",
+		            (int) st, (unsigned) d->topic_id);
 	}
 }
 
@@ -222,16 +293,7 @@ static void take_drop(apply_store_t *s, uint32_t topic_id)
 
 		memmove(&s->drops[i], &s->drops[i + 1], (s->drop_count - i - 1) * sizeof(*s->drops));
 		s->drop_count--;
-
-		rr_status_t st = s->topic_ops.drop_files != NULL
-		                     ? s->topic_ops.drop_files(s->topic_ops.ctx, &d.def, d.index)
-		                     : RR_OK;
-
-		if (st != RR_OK) {
-			RR_LOG_WARN("cannot take away the files of a dropped topic, status %d (topic_id = %u)",
-			            (int) st, (unsigned) topic_id);
-		}
-
+		drop_files(s, &d);
 		return;
 	}
 }
@@ -249,6 +311,7 @@ static rr_status_t take_reports(apply_store_t *s, apply_writer_t *w)
 
 		if (r->kind == APPLY_WRUN_RUN) {
 			st = take_report(s, &w->reports[i]);
+			rr_apply_prepared_buf_release(r->own.shared);
 		} else if (r->kind == APPLY_WRUN_SYNC) {
 			take_sync(s, w, r, &w->reports[i]);
 			rr_free(r->own.sizes);
@@ -831,40 +894,9 @@ static rr_status_t drain_one(apply_store_t *s, apply_writer_t *w)
 	}
 }
 
-/* Copy the messages of a run out of a payload that does not outlive the entry. */
-static rr_status_t copy_messages(apply_wrun_t *item, apply_slot_t *dst)
-{
-	size_t bytes = 0;
-
-	for (size_t i = 0; i < item->run.count; i++) {
-		bytes += RR_TXN_MSG_PREFIX_BYTES + dst[i].rec_bytes;
-	}
-
-	uint8_t *buf = rr_alloc(RR_MEM_TXN, bytes);
-
-	if (buf == NULL) {
-		return RR_ERR_NOMEM;
-	}
-
-	size_t at = 0;
-
-	for (size_t i = 0; i < item->run.count; i++) {
-		size_t n = RR_TXN_MSG_PREFIX_BYTES + dst[i].rec_bytes;
-
-		memcpy(buf + at, item->run.payload + dst[i].pos, n);
-		dst[i].pos = (uint32_t) at;
-		at += n;
-	}
-
-	item->own.copy = buf;
-	item->run.payload = buf;
-	item->run.payload_len = bytes;
-	return RR_OK;
-}
-
 /* Keep item and its slots on the apply thread until w has room again; bytes: its backlog. */
 static rr_status_t spill_add(apply_writer_t *w, apply_wrun_t *item, const apply_slot_t *slots,
-                             bool copy, uint64_t bytes)
+                             uint64_t bytes)
 {
 	if (w->spill_count == w->spill_cap) {
 		size_t cap = w->spill_cap == 0 ? 8u : w->spill_cap * 2;
@@ -891,11 +923,8 @@ static rr_status_t spill_add(apply_writer_t *w, apply_wrun_t *item, const apply_
 		memcpy(own, slots, n * sizeof(*own));
 	}
 
-	rr_status_t st = copy ? copy_messages(item, own) : RR_OK;
-
-	if (st != RR_OK) {
-		rr_free(own);
-		return st;
+	if (item->kind == APPLY_WRUN_RUN && item->own.shared != NULL) {
+		item->own.shared->refs++;
 	}
 
 	w->spill[w->spill_count++] = (apply_wspill_t) {.item = *item, .slots = own, .bytes = bytes};
@@ -903,7 +932,7 @@ static rr_status_t spill_add(apply_writer_t *w, apply_wrun_t *item, const apply_
 }
 
 rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
-                                 const apply_slot_t *slots, bool copy)
+                                 const apply_slot_t *slots, apply_prepared_buf_t *shared)
 {
 	apply_store_topic_t *t = &s->topics[run->topic_idx];
 	apply_wreport_t rep = {
@@ -912,7 +941,8 @@ rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
 	if (s->writer_count == 0) {
 		apply_wenv_t env = {.roll = s->topic_ops.roll,
 		                    .ctx = s->topic_ops.ctx,
-		                    .writeback_bytes = s->writeback_bytes,
+		                    .writeback_bytes =
+		                        atomic_load_explicit(&s->writeback_bytes, memory_order_acquire),
 		                    .group_id = s->group_id};
 
 #ifdef RR_TEST_HOOKS
@@ -927,6 +957,8 @@ rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
 
 	apply_writer_t *w = &s->writers[writer_of(s, t->id, run->part)];
 	apply_wrun_t item = {.run = *run, .index = s->applied_index + 1u, .topic_id = t->id};
+
+	item.own.shared = shared;
 
 	/* Larger than the ring: written here while its writer is idle. */
 	if (run->count > APPLY_WRITER_SLOTS) {
@@ -949,7 +981,7 @@ rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
 	}
 
 	if (park) {
-		st = spill_add(w, &item, slots, copy, taken);
+		st = spill_add(w, &item, slots, taken);
 
 		if (st != RR_OK) {
 			backlog_release(s, taken);
@@ -962,12 +994,8 @@ rr_status_t rr_apply_writer_push(apply_store_t *s, const apply_run_t *run,
 
 	memcpy(dst, slots, run->count * sizeof(*dst));
 
-	if (copy) {
-		st = copy_messages(&item, dst);
-
-		if (st != RR_OK) {
-			return st;
-		}
+	if (shared != NULL) {
+		shared->refs++;
 	}
 
 	enqueue(w, &item, run->count);
@@ -1005,7 +1033,7 @@ static rr_status_t post_one(apply_store_t *s, apply_writer_t *w, apply_wrun_t *i
 	rr_status_t st = place(s, w, 0, backlog_bytes(NULL, 0), &park, &taken);
 
 	if (st == RR_OK && park) {
-		st = spill_add(w, item, NULL, false, taken);
+		st = spill_add(w, item, NULL, taken);
 
 		if (st != RR_OK) {
 			backlog_release(s, taken);
@@ -1066,6 +1094,10 @@ rr_status_t rr_apply_writer_post(apply_store_t *s, apply_wrun_kind_t kind, uint6
 		if (st != RR_OK) {
 			return st;
 		}
+
+		if (kind == APPLY_WRUN_SYNC) {
+			s->ckpt->acks_left++;
+		}
 	}
 
 	return RR_OK;
@@ -1079,7 +1111,6 @@ void rr_apply_writer_exec(apply_writer_t *w, const apply_wrun_t *r, const apply_
 	out->part = r->run.part;
 	out->ticket = r->run.ticket;
 	out->first_seq = slots[0].seq;
-	out->copy = r->own.copy;
 
 	size_t lo = 0;
 	size_t hi = w->part_count;
@@ -1205,6 +1236,10 @@ static void discard_detaches(apply_store_t *s, uint32_t topic_id)
 	for (size_t i = 0; i < s->detach_count; i++) {
 		if (s->detaches[i]->topic_id == topic_id) {
 			rr_free(s->detaches[i]);
+
+			if (s->running) {
+				finish_detach(s, NULL);
+			}
 		} else {
 			s->detaches[keep++] = s->detaches[i];
 		}
@@ -1216,6 +1251,10 @@ static void discard_detaches(apply_store_t *s, uint32_t topic_id)
 rr_status_t rr_apply_writer_drop(apply_store_t *s, const apply_store_topic_t *t, uint64_t index)
 {
 	if (s->writer_count == 0) {
+		apply_drop_t d = {.index = index, .topic_id = t->id};
+
+		def_of(t, &d.def);
+		drop_files(s, &d);
 		return RR_OK;
 	}
 
@@ -1271,12 +1310,18 @@ rr_status_t rr_apply_writer_detach(apply_store_t *s, const rr_detach_t *d, uint6
 		}
 	}
 
+	if (dt->acks_left == 0 && s->writer_count == 0) {
+		finish_detach(s, dt);
+		return RR_OK;
+	}
+
 	if (dt->acks_left == 0) {
-		if (s->writer_count == 0) {
-			run_detach(s, dt);
+		rr_free(dt);
+
+		if (s->running) {
+			finish_detach(s, NULL);
 		}
 
-		rr_free(dt);
 		return RR_OK;
 	}
 
@@ -1318,9 +1363,11 @@ rr_status_t rr_apply_writer_detach(apply_store_t *s, const rr_detach_t *d, uint6
 
 bool rr_apply_detach_pending(const rr_apply_t *a)
 {
-	const apply_store_t *s = &a->store;
+	if (a->store.running) {
+		return a->detach_wait > 0;
+	}
 
-	return s->detach_count > 0;
+	return a->store.detach_count > 0;
 }
 
 /* Undo the parts of writer w that start made. */
@@ -1366,7 +1413,8 @@ static rr_status_t writer_init(apply_store_t *s, apply_writer_t *w,
 
 	w->env = (apply_wenv_t) {.roll = s->topic_ops.roll,
 	                         .ctx = s->topic_ops.ctx,
-	                         .writeback_bytes = s->writeback_bytes,
+	                         .writeback_bytes =
+	                             atomic_load_explicit(&s->writeback_bytes, memory_order_acquire),
 	                         .group_id = s->group_id,
 	                         .now = cfg->now != NULL ? cfg->now : rr_clock_monotonic_us};
 #ifdef RR_TEST_HOOKS
@@ -1449,8 +1497,11 @@ rr_status_t rr_apply_writers_start(rr_apply_t *a, const rr_apply_writers_config_
 
 rr_status_t rr_apply_writers_drain(rr_apply_t *a)
 {
-	apply_store_t *s = &a->store;
+	return a->store.running ? RR_ERR_INVALID : rr_apply_writer_drain(&a->store);
+}
 
+rr_status_t rr_apply_writer_drain(apply_store_t *s)
+{
 	rr_status_t first = RR_OK;
 
 	for (uint32_t i = 0; i < s->writer_count; i++) {
@@ -1464,8 +1515,11 @@ rr_status_t rr_apply_writers_drain(rr_apply_t *a)
 
 rr_status_t rr_apply_writers_poll(rr_apply_t *a)
 {
-	apply_store_t *s = &a->store;
+	return a->store.running ? RR_ERR_INVALID : rr_apply_writer_poll(&a->store);
+}
 
+rr_status_t rr_apply_writer_poll(apply_store_t *s)
+{
 	rr_status_t first = RR_OK;
 
 	for (uint32_t i = 0; i < s->writer_count; i++) {
@@ -1520,6 +1574,7 @@ static void drop_queued(apply_store_t *s, apply_writer_t *w)
 		size_t i = (size_t) (w->run_taken & (APPLY_WRITER_RUNS - 1u));
 
 		st = take_report(s, &w->reports[i]);
+		rr_apply_prepared_buf_release(w->runs[i].own.shared);
 		w->run_taken++;
 	}
 
@@ -1547,7 +1602,7 @@ void rr_apply_writers_stop(rr_apply_t *a)
 
 	apply_store_t *s = &a->store;
 
-	if (rr_apply_writers_drain(a) != RR_OK) {
+	if (rr_apply_writer_drain(s) != RR_OK) {
 		RR_LOG_WARN("the writers of a group stop after a failed run (group = %u)",
 		            (unsigned) s->group_id);
 	}
@@ -1596,8 +1651,15 @@ void rr_apply_writers_stop(rr_apply_t *a)
 
 uint64_t rr_apply_written_index(const rr_apply_t *a)
 {
-	const apply_store_t *s = &a->store;
+	if (a->store.running) {
+		return atomic_load_explicit(&a->store.written, memory_order_acquire);
+	}
 
+	return rr_apply_writer_written(&a->store);
+}
+
+uint64_t rr_apply_writer_written(const apply_store_t *s)
+{
 	uint64_t written = s->applied_index;
 
 	for (uint32_t i = 0; i < s->writer_count; i++) {

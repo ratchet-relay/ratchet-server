@@ -333,13 +333,13 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 	}
 
 #ifdef RR_TEST_HOOKS
-	if (atomic_load(&srv->test_writer_hold)) {
-		st = rr_apply_writers_poll(g->replay.apply);
+	if (atomic_load(&srv->test_writer_hold) || srv->test_real_threads) {
+		st = rr_apply_store_poll(g->replay.apply);
 	} else {
-		st = rr_apply_writers_drain(g->replay.apply);
+		st = rr_apply_store_drain(g->replay.apply);
 	}
 #else
-	st = rr_apply_writers_poll(g->replay.apply);
+	st = rr_apply_store_poll(g->replay.apply);
 #endif
 
 	return writer_check(srv, g, st);
@@ -455,4 +455,11 @@ uint64_t rr_server_applied_index(const rr_server_t *srv, uint32_t group_id)
 	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
 
 	return g != NULL ? rr_consensus_applied_index(g->consensus) : 0;
+}
+
+uint64_t rr_server_written_index(const rr_server_t *srv, uint32_t group_id)
+{
+	const rr_server_group_t *g = rr_server_group_find_const(srv, group_id);
+
+	return g != NULL && g->replay.apply != NULL ? rr_apply_written_index(g->replay.apply) : 0;
 }

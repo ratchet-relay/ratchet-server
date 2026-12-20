@@ -952,6 +952,22 @@ static int file_exists(const char *path)
 	return 1;
 }
 
+/* Tick until path is gone: the store takes a dropped topic's files away after the entry. */
+static int tick_until_gone(rr_server_t *srv, const char *path)
+{
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (file_exists(path)) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 5000000u);
+	}
+
+	return 0;
+}
+
 static int check_partitions(uint32_t topic_id, uint32_t want)
 {
 	rr_meta_t m;
@@ -1039,7 +1055,7 @@ static int test_topic_drop_crash(void)
 	CHECK(rr_server_topic_drop(srv, "orders", &index) == RR_OK);
 	CHECK(run_topic(srv, index, id) == 0);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
-	CHECK(!file_exists(TOPICS "/1/orders" SEG_FILE));
+	CHECK(tick_until_gone(srv, TOPICS "/1/orders" SEG_FILE) == 0);
 	rr_server_destroy(srv);
 
 	/* The old checkpoint and the files are back: the entry in the log removes the topic again. */
@@ -1048,7 +1064,7 @@ static int test_topic_drop_crash(void)
 	srv = NULL;
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
 	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_ERR_NOT_FOUND);
-	CHECK(!file_exists(TOPICS "/1/orders" SEG_FILE));
+	CHECK(tick_until_gone(srv, TOPICS "/1/orders" SEG_FILE) == 0);
 	rr_server_destroy(srv);
 
 	/* The checkpoint without the topic is saved and the files are still on disk: start removes

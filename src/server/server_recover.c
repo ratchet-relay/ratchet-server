@@ -234,13 +234,20 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 				wcfg.backlog_limit = srv->cfg.global.max_writer_backlog_memory;
 			}
 
+			rr_apply_store_config_t scfg = {.wake = wake_server, .ctx = srv};
+
 #ifdef RR_TEST_HOOKS
-			/* Tests tick the server by hand: the tick writes the queued runs. */
-			wcfg.manual = true;
+			/* Tests tick the server by hand: the tick stores and writes the queued runs. */
+			wcfg.manual = !srv->test_real_threads;
 			wcfg.test_fail = test_writer_fail;
+			scfg.manual = !srv->test_real_threads;
 #endif
 			rr_apply_set_ext_role(g->replay.apply, g->id, rr_srvext_role(g));
 			st = rr_apply_writers_start(g->replay.apply, &wcfg);
+
+			if (st == RR_OK) {
+				st = rr_apply_store_start(g->replay.apply, &scfg);
+			}
 		}
 
 		if (st != RR_OK) {

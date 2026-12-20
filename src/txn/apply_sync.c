@@ -4,6 +4,10 @@
 
 rr_status_t rr_apply_sync(rr_apply_t *a, uint64_t *synced_index)
 {
+	if (a->store.running) {
+		return RR_ERR_INVALID;
+	}
+
 	rr_status_t st = rr_apply_writers_drain(a);
 
 	const apply_store_t *s = &a->store;

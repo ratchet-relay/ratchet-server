@@ -50,3 +50,9 @@ void rr_apply_verdict_free(apply_verdict_t *v)
 	rr_topic_marks_release(v->marks);
 	memset(v, 0, sizeof(*v));
 }
+
+bool rr_apply_verdict_empty(const apply_verdict_t *v)
+{
+	return v->flags == 0 && v->bitmap == NULL && v->segments == NULL && v->marks == NULL &&
+	       v->prepare_len == 0 && v->msg_count == 0 && v->inline_bits == 0;
+}

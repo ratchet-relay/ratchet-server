@@ -141,9 +141,9 @@ typedef struct rr_ext_txn_event {
 
 /*
  * Storage events. They are read-only and come after the work: they run on the thread that did it
- * (the flusher thread, the Raft thread, or the flusher thread for a compaction), so they must be
- * quick. result is 0, or 1 when the work failed. A replicated path has no before hook, because a
- * node must write the same bytes as every other node.
+ * (the flusher thread, the Raft thread, a data group's store thread, or the flusher thread for a
+ * compaction), so they must be quick. result is 0, or 1 when the work failed. A replicated path has
+ * no before hook, because a node must write the same bytes as every other node.
  */
 
 /* The kinds of a log entry, as seen by after_apply. They match the log format. */
@@ -178,7 +178,11 @@ typedef struct rr_ext_flush_event {
 	uint32_t group_role;     /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_flush_event_t;
 
-/* One log entry that the apply step applied. A replay after a restart applies entries too. */
+/*
+ * One log entry that the apply step applied. In a data group the event comes on the group's store
+ * thread, once the messages of the entry are written to the segment files: after the client has
+ * its answer. A replay after a restart applies entries too, on the thread that starts the node.
+ */
 typedef struct rr_ext_apply_event {
 	uint32_t size;
 	uint32_t kind;          /* RR_EXT_ENTRY_* */
@@ -215,7 +219,7 @@ typedef struct rr_ext_compact_event {
 /*
  * A partition started a new segment file. The old file is complete and synced. The hook runs on
  * the thread that rolled: the partition's writer thread when the group has writers, else the
- * group's Raft thread. It is called for the extensions of the topic as of the entry whose messages
+ * group's store thread. It is called for the extensions of the topic as of the entry whose messages
  * rolled, and with writers it can come after the hooks of later entries (an alter, an extension
  * change): an extension that is disabled on a topic can still get a roll of an earlier entry.
  */
