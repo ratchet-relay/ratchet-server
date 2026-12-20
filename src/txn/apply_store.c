@@ -595,7 +595,7 @@ rr_status_t rr_apply_store_entry(apply_store_t *s, const rr_txlog_entry_t *e,
 	rr_status_t st = store_kind(s, e, v);
 
 	if (st != RR_OK) {
-		s->failed = true;
+		s->failed = !s->gave_up;
 		return st;
 	}
 

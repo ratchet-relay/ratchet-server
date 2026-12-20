@@ -175,6 +175,7 @@ rr_status_t rr_consensus_create(const rr_consensus_config_t *cfg, rr_consensus_t
 	c->append_bytes =
 	    cfg->append_bytes != 0 ? cfg->append_bytes : RR_CONSENSUS_APPEND_BYTES_DEFAULT;
 	rr_cons_window_init(&c->win, cfg->applied_index);
+	rr_cons_pins_init(&c->pins);
 	c->raft = raft_new_with_log(&rr_cons_log_impl, c);
 
 	if (c->raft == NULL) {
@@ -346,11 +347,12 @@ static void trim_window(rr_consensus_t *c)
 {
 	uint64_t synced = c->ops.synced_index(c->ops.ctx);
 	uint64_t applied = (uint64_t) raft_get_last_applied_idx(c->raft);
-	uint64_t written = c->ops.written_index != NULL ? c->ops.written_index(c->ops.ctx) : applied;
 	uint64_t floor = synced < applied ? synced : applied;
-
-	floor = written < floor ? written : floor;
 	uint64_t keep = floor;
+
+	if (c->ops.written_index != NULL) {
+		rr_cons_pins_release_upto(&c->pins, c->ops.written_index(c->ops.ctx));
+	}
 
 	if (raft_is_leader(c->raft)) {
 		for (size_t i = 0; i < c->peer_count; i++) {

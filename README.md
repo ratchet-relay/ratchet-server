@@ -193,7 +193,6 @@ Edit `rr.conf`. Every setting has a comment above it. The ones you will usually 
 | `[resources]` | `node_connection_threads` | Clusters: 1 (default) saves cores; more commit large messages sooner. |
 | `[resources]` | `client_worker_threads` | Run extension commands, `SAMPLE` and `SEEK` by time (default 2). |
 | `[resources]` | `writer_threads` | Per data group: 0 (default) writes segment files on the store thread of the group; 1 or more on writer threads. |
-| `[resources]` | `max_writer_backlog_memory` | Messages that may wait in memory for a busy writer thread while their group keeps answering (default 64MB; 0 waits for the writer). |
 
 A relative path in `rr.conf` resolves against the data directory, not the config folder. A setting
 marked "Reloads with SIGHUP" changes at run time: edit the file, then run `rr_ctl reload`.

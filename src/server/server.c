@@ -476,6 +476,9 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 			RR_LOG_ERROR("a store or writer failed at shutdown, status %d (group = %u): the next "
 			             "start replays the log since the last checkpoint",
 			             (int) st, (unsigned) g->id);
+			/* Their queued runs read entries that consensus frees: they stop before it does. */
+			rr_apply_store_stop(g->replay.apply);
+			rr_apply_writers_stop(g->replay.apply);
 		}
 	}
 

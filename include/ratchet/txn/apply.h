@@ -347,9 +347,10 @@ void rr_apply_destroy(rr_apply_t *a);
  *
  * A run that finds the disk full or no memory (RR_ERR_NOSPACE, RR_ERR_NOMEM) is not reported: it
  * stays at the head of its writer, which is stalled (rr_apply_writers_stalled) and tries it again
- * every RR_APPLY_WRITER_RETRY_MS; a roll it made is not made again. Runs that do not fit a stalled
- * writer wait in a list on the apply thread. Any other failure is reported. Inline runs never
- * stall: a failure is reported at once.
+ * every RR_APPLY_WRITER_RETRY_MS; a roll it made is not made again. A run that does not fit a full
+ * writer, busy or stalled, waits for room on the thread that stores. Manual mode writes the queued
+ * runs there instead: a stalled writer under a clock that never passes the retry never returns.
+ * Any other failure is reported. Inline runs never stall: a failure is reported at once.
  */
 typedef struct rr_apply_writers_config {
 	uint32_t count; /* 0: runs are written inline on the apply thread */
@@ -357,13 +358,6 @@ typedef struct rr_apply_writers_config {
 	void (*wake)(void *ctx); /* a writer has reported, from the writer thread. NULL for none */
 	void *ctx;
 	rr_status_t (*now)(uint64_t *us); /* the clock of the retry, any thread. NULL: monotonic */
-	/*
-	 * A run for a busy writer whose rings are full waits on the apply thread, and the apply goes
-	 * on, while *backlog_used, the bytes of such runs of every apply that shares it, stays at or
-	 * below backlog_limit. NULL: the apply waits on the writer.
-	 */
-	_Atomic uint64_t *backlog_used;
-	uint64_t backlog_limit;
 #ifdef RR_TEST_HOOKS
 	/* The status that the next run fails with before it writes, RR_OK for none. Any thread. */
 	rr_status_t (*test_fail)(void *ctx);

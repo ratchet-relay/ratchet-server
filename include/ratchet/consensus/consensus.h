@@ -186,7 +186,8 @@ typedef struct rr_consensus_ops {
 	void *ctx;
 	/*
 	 * Optional. The last applied index whose entry bytes nothing outside the library still reads:
-	 * no entry above it leaves the memory window. NULL means the applied index.
+	 * an applied entry above it stays in memory until this index passes it. NULL means the
+	 * applied index.
 	 */
 	uint64_t (*written_index)(void *ctx);
 } rr_consensus_ops_t;

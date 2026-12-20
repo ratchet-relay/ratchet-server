@@ -118,6 +118,24 @@ the start.
 Fix planned: not yet. It needs a way to keep such a write on a writer that is not in its queue.
 
 
+## A data group that rolls many segment files at once can hold up to 1,024 of them open
+
+What happens: when a writer closes a full segment file of a data group and starts the next one,
+the closed file stays open until the group's Raft thread takes the hand-over. That thread takes
+them at each tick. When the tick falls behind, a group holds at most 1,024 such files open; then
+its store waits until the Raft thread catches up.
+
+Who is affected: a node with many data groups whose topics use small `segment_bytes`, on a busy
+Raft thread, close to the process's open-file limit. Each group can add up to 1,024 open files
+on top of the ones it writes to.
+
+What to do: give rrd an open-file limit with room for 1,024 more files per data group, or use
+larger `segment_bytes`.
+
+Fix planned: yes. The topic file work moves to the group's store thread (Raft threading revamp,
+slice S4), which takes the closed file at once.
+
+
 ## Damage to the newest log writes, after the synced mark, is taken for a torn write
 
 What happens: when rrd opens a group, the last block of the log and of each topic segment may

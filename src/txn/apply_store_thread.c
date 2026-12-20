@@ -169,11 +169,12 @@ static void store_one(apply_store_t *s, uint64_t index)
 		pop(s);
 	}
 
-	if (st != RR_OK) {
+	if (st != RR_OK && !s->gave_up) {
 		fail(s, st);
 	}
 
-	if (se->start_us != 0) {
+	/* An entry not stored fires at the stop, with the ones behind it. */
+	if (se->start_us != 0 && st == RR_OK) {
 		apply_hook_pending_t h = {.index = index,
 		                          .term = se->term,
 		                          .start_us = se->start_us,
@@ -182,11 +183,7 @@ static void store_one(apply_store_t *s, uint64_t index)
 		                          .kind = se->kind,
 		                          .group_role = se->group_role};
 
-		if (st != RR_OK) {
-			fire(s, &h, 1);
-		} else {
-			hook_add(s, &h);
-		}
+		hook_add(s, &h);
 	}
 
 	if (st == RR_OK) {
@@ -229,6 +226,20 @@ static void poll_writers(apply_store_t *s)
 	}
 }
 
+void rr_apply_store_answer_stalled(apply_store_t *s, rr_status_t st)
+{
+	uint64_t req = atomic_load_explicit(&s->drain_req, memory_order_acquire);
+
+	if (req <= atomic_load_explicit(&s->drained, memory_order_relaxed)) {
+		return;
+	}
+
+	publish(s);
+	s->drain_st = st;
+	atomic_store_explicit(&s->drained, req, memory_order_release);
+	wake_raft(s);
+}
+
 /* A drain asked by the Raft thread: write every queued run, then answer. False: store first. */
 static bool answer_drain(apply_store_t *s)
 {
@@ -239,7 +250,8 @@ static bool answer_drain(apply_store_t *s)
 	}
 
 	/* Entries pushed before the request may have come after the store loop last looked. */
-	if (!s->failed && s->applied_index < atomic_load_explicit(&s->pushed, memory_order_acquire)) {
+	if (!s->failed && !s->gave_up &&
+	    s->applied_index < atomic_load_explicit(&s->pushed, memory_order_acquire)) {
 		return false;
 	}
 
@@ -265,7 +277,7 @@ static void step(apply_store_t *s)
 		for (;;) {
 			run_due(s);
 
-			if (s->failed ||
+			if (s->failed || s->gave_up ||
 			    s->applied_index >= atomic_load_explicit(&s->pushed, memory_order_acquire)) {
 				break;
 			}
@@ -515,6 +527,15 @@ void rr_apply_store_stop(rr_apply_t *a)
 		            (unsigned) s->group_id);
 	}
 
+	uint64_t left = atomic_load_explicit(&s->pushed, memory_order_relaxed) -
+	                atomic_load_explicit(&s->stored, memory_order_acquire);
+
+	if (left > 0) {
+		RR_LOG_INFO("the store of a group stops with %llu decided entries not stored: the next "
+		            "start stores them from the log (group = %u)",
+		            (unsigned long long) left, (unsigned) s->group_id);
+	}
+
 	fire_due(s, atomic_load_explicit(&s->written, memory_order_acquire), 0);
 
 	if (s->hook_count > 0) {
@@ -522,6 +543,22 @@ void rr_apply_store_stop(rr_apply_t *a)
 		            "files: their after_apply events report a failure (group = %u)",
 		            s->hook_count, (unsigned) s->group_id);
 		fire_due(s, 0, 1);
+	}
+
+	/* Decided entries the store left: their events report a failure, in log order. */
+	for (uint64_t i = s->applied_index + 1u; i <= atomic_load(&s->pushed); i++) {
+		const apply_sentry_t *se = &s->ring[i & s->ring_mask];
+
+		if (se->start_us != 0) {
+			apply_hook_pending_t h = {.index = i,
+			                          .term = se->term,
+			                          .start_us = se->start_us,
+			                          .payload_bytes = se->payload_len,
+			                          .kind = se->kind,
+			                          .group_role = se->group_role};
+
+			fire(s, &h, 1);
+		}
 	}
 
 	take_leftovers(a);

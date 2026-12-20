@@ -37,8 +37,6 @@ void rr_config_defaults(rr_config_t *cfg)
 	g->node_connection_threads = 1;
 	g->client_worker_threads = 2;
 	g->writer_threads = 0;
-	/* A guess, not yet measured. */
-	g->max_writer_backlog_memory = 64ull << 20;
 	g->encryption_enabled = true;
 	g->txn_timeout_ms = 30000;
 	g->segment_bytes_min = RR_SEGMENT_BYTES_MIN;

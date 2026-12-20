@@ -58,7 +58,17 @@ static int cb_applylog(raft_server_t *raft, void *udata, raft_entry_t *ety, raft
 		}
 	}
 
-	return c->ops.apply(c->ops.ctx, &view) == RR_OK ? 0 : RAFT_ERR_SHUTDOWN;
+	if (c->ops.apply(c->ops.ctx, &view) != RR_OK) {
+		return RAFT_ERR_SHUTDOWN;
+	}
+
+	if (c->ops.written_index != NULL && c->ops.written_index(c->ops.ctx) < (uint64_t) idx &&
+	    rr_cons_pin_push(&c->pins, ety, (uint64_t) idx) != RR_OK) {
+		RR_LOG_ERROR("out of memory: an applied entry cannot be kept for the store");
+		return RAFT_ERR_SHUTDOWN;
+	}
+
+	return 0;
 }
 
 static int cb_persist_metadata(raft_server_t *raft, void *udata, raft_term_t term,
