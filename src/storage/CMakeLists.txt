@@ -29,6 +29,7 @@ add_library(rr_storage STATIC
 	txlog_mark.c
 	txlog_open.c
 	txlog_read.c
+	txlog_reader.c
 	txlog_sync.c
 	topic_reader.c
 	txlog_truncate.c

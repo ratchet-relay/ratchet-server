@@ -70,7 +70,13 @@ struct rr_txlog {
 #endif
 };
 
-rr_status_t rr_txlog_file_path(const rr_txlog_t *log, uint64_t first_index, char *out, size_t cap);
+rr_status_t rr_txlog_file_path(const char *dir, uint64_t first_index, char *out, size_t cap);
+
+/* A log file is "log-" and 20 digits and ".bin". False for any other name in the folder. */
+bool rr_txlog_name_parse(const char *name, uint64_t *first);
+
+/* RR_ERR_CORRUPT when the block is longer than the largest entry. Check before allocating. */
+rr_status_t rr_txlog_check_block_len(const rr_block_header_t *h);
 
 /*
  * Make a new empty file that starts at first_index and add it as the active file. base_term is the

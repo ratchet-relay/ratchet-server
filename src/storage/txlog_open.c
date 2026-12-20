@@ -7,49 +7,18 @@
 #include "ratchet/platform/dir.h"
 #include "storage_txlog_internal.h"
 
-#define NAME_PREFIX "log-"
-#define NAME_SUFFIX ".bin"
-#define NAME_DIGITS 20u
-
 typedef struct names {
 	uint64_t *v;
 	size_t n;
 	size_t cap;
 } names_t;
 
-/* A log file is "log-" and 20 digits and ".bin". Anything else in the folder is not ours. */
-static bool parse_name(const char *name, uint64_t *first)
-{
-	size_t prefix = strlen(NAME_PREFIX);
-
-	if (strlen(name) != prefix + NAME_DIGITS + strlen(NAME_SUFFIX) ||
-	    strncmp(name, NAME_PREFIX, prefix) != 0 ||
-	    strcmp(name + prefix + NAME_DIGITS, NAME_SUFFIX) != 0) {
-		return false;
-	}
-
-	uint64_t v = 0;
-
-	for (size_t i = 0; i < NAME_DIGITS; i++) {
-		char c = name[prefix + i];
-
-		if (c < '0' || c > '9' || v > (UINT64_MAX - (uint64_t) (c - '0')) / 10u) {
-			return false;
-		}
-
-		v = v * 10u + (uint64_t) (c - '0');
-	}
-
-	*first = v;
-	return v >= 1;
-}
-
 static rr_status_t collect(const char *name, void *ctx)
 {
 	names_t *l = ctx;
 	uint64_t first;
 
-	if (!parse_name(name, &first)) {
+	if (!rr_txlog_name_parse(name, &first)) {
 		return RR_OK;
 	}
 
