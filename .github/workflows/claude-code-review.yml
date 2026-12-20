@@ -1,0 +1,67 @@
+name: Claude code review
+
+# Reviews a pull request once, when it opens or leaves draft, and only when it touches the code
+# where a bug costs the most. Later pushes are not reviewed again: write "@claude review" in a
+# comment for another pass (claude.yml). Runs use the Claude subscription behind
+# CLAUDE_CODE_OAUTH_TOKEN; the job summary shows the turns, tokens and API-priced cost of each run.
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+    paths:
+      - "src/consensus/**"
+      - "src/storage/**"
+      - "src/server/**"
+      - "src/txn/**"
+      - "src/meta/**"
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+
+      - id: claude
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request for correctness bugs, following the rules in CLAUDE.md.
+            Focus on data integrity, Raft and apply invariants, error and cleanup paths,
+            threading and memory order, and on-disk and wire format checks.
+
+            - Report only bugs you have confirmed by reading the code at the PR head. Follow a
+              value across files when the bug depends on it.
+            - Do not comment on formatting or anything clang-tidy reports: CI checks those.
+            - Post each bug as an inline comment on the changed line, with the failure
+              scenario and a fix. Post one short summary comment at the end, or say that no
+              bugs were found.
+            - Write American English. Never write a # directly followed by a number: write
+              "PR 12" or "issue 12".
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 40
+            --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git log:*),Bash(git show:*)"
+
+      - name: Usage
+        if: always() && steps.claude.outputs.execution_file != ''
+        env:
+          EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          jq -r '[.[] | select(.type == "result")] | last |
+            "| turns | input | output | cache read | cost (API price) |\n|---|---|---|---|---|\n| \(.num_turns) | \(.usage.input_tokens) | \(.usage.output_tokens) | \(.usage.cache_read_input_tokens) | $\(.total_cost_usd) |"' \
+            "$EXEC_FILE" >> "$GITHUB_STEP_SUMMARY"
