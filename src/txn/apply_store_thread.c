@@ -515,6 +515,15 @@ void rr_apply_store_stop(rr_apply_t *a)
 		            (unsigned) s->group_id);
 	}
 
+	fire_due(s, atomic_load_explicit(&s->written, memory_order_acquire), 0);
+
+	if (s->hook_count > 0) {
+		RR_LOG_WARN("the store of a group stops with %zu entries not written to the segment "
+		            "files: their after_apply events report a failure (group = %u)",
+		            s->hook_count, (unsigned) s->group_id);
+		fire_due(s, 0, 1);
+	}
+
 	take_leftovers(a);
 
 	/* The writers keep kick_cb: a stalled one may still call it until they stop. */

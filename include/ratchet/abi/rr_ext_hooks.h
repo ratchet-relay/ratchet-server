@@ -141,9 +141,10 @@ typedef struct rr_ext_txn_event {
 
 /*
  * Storage events. They are read-only and come after the work: they run on the thread that did it
- * (the flusher thread, the Raft thread, a data group's store thread, or the flusher thread for a
- * compaction), so they must be quick. result is 0, or 1 when the work failed. A replicated path has
- * no before hook, because a node must write the same bytes as every other node.
+ * (the flusher thread, the Raft thread, a data group's store thread or the flusher thread for a
+ * compaction; or, at a stop that could not drain, the stopping thread), so they must be quick.
+ * result is 0, or 1 when the work failed. A replicated path has no before hook, because a node must
+ * write the same bytes as every other node.
  */
 
 /* The kinds of a log entry, as seen by after_apply. They match the log format. */
@@ -181,7 +182,9 @@ typedef struct rr_ext_flush_event {
 /*
  * One log entry that the apply step applied. In a data group the event comes on the group's store
  * thread, once the messages of the entry are written to the segment files: after the client has
- * its answer. A replay after a restart applies entries too, on the thread that starts the node.
+ * its answer. Or, at a stop that could not drain, on the stopping thread, with result 1 for an
+ * entry that is not written. A replay after a restart applies entries too, on the thread that
+ * starts the node.
  */
 typedef struct rr_ext_apply_event {
 	uint32_t size;
