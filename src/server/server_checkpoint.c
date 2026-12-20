@@ -469,11 +469,6 @@ void rr_server_test_writer_hold(rr_server_t *srv, bool hold)
 	atomic_store(&srv->test_writer_hold, hold);
 }
 
-void rr_server_test_real_threads(rr_server_t *srv, bool real)
-{
-	srv->test_real_threads = real;
-}
-
 void rr_server_test_writer_fail(rr_server_t *srv, uint32_t runs, rr_status_t st)
 {
 	atomic_store(&srv->test_writer_st, (int) st);
