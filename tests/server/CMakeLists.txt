@@ -43,6 +43,10 @@ if(RR_TEST_HOOKS)
 		server_cluster.vote_kept_over_a_crash
 		server_cluster.checkpoint_spread
 		server_cluster.checkpoint_spread_writers_3
+		server_cluster.recreate_held_on_a_follower
+		server_cluster.recreate_held_over_a_restart
+		server_cluster.recreate_hold_hands_off
+		server_cluster.failed_close_then_group_delete
 		PROPERTIES LABELS "slow;real_clock")
 endif()
 

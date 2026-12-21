@@ -127,6 +127,7 @@ typedef struct rr_srvtomb {
 	uint32_t partitions;
 	uint32_t ext_mask; /* rr_apply_ext_mask of the topic, for after_drop */
 	bool moved;        /* its folder is the tombstone folder */
+	bool move_failed;  /* the move aside failed: a held or skipped attach tries it again */
 	char name[RR_TOPIC_NAME_MAX];
 } rr_srvtomb_t;
 
@@ -146,6 +147,10 @@ typedef struct rr_server_group {
 	bool ckpt_pending;
 	bool ckpt_now;       /* a tombstone waits: begin a checkpoint at the next tick. Raft thread */
 	bool deleting;       /* the group is deleted: a dropped topic's files go at once. Raft thread */
+	bool attach_hold;    /* the next entry is an attach that a tombstone holds. Raft thread */
+	bool attach_stuck;   /* attach_hold for 1 s or more: not electable. Raft thread */
+	bool attach_skip;    /* leader: an attach is not proposed while a tombstone has its name */
+	bool closing;        /* on srv->closing: failed CORRUPT, waits for its checkpoint */
 	rr_srvtomb_t *tombs; /* drops whose files are not deleted yet, oldest first. Raft thread */
 	size_t tomb_count;
 	size_t tomb_cap;
@@ -168,9 +173,17 @@ typedef struct rr_server_group {
 	uint64_t tail_next;       /* the next log index to scan */
 	uint64_t full_since_us;   /* when log_full was set. Raft thread */
 	uint64_t full_warn_us;    /* when the last ERROR about the full log was written */
-	uint64_t seg_full_since_us; /* when the stalled writer stalled. Raft thread */
-	uint64_t seg_full_warn_us;  /* when the last ERROR about it was written */
-	uint64_t writes_sent;       /* appends given to the flusher. Raft thread */
+	uint64_t attach_hold_since_us; /* when attach_hold was set. Raft thread */
+	uint64_t attach_hold_warn_us;  /* when the last ERROR about it was written */
+	uint64_t attach_skip_since_us; /* when attach_skip was set. Raft thread */
+	uint64_t attach_skip_warn_us;  /* when the last ERROR about it was written */
+	uint64_t close_since_us;       /* when the group moved to srv->closing. Raft thread */
+	uint64_t close_warn_us;        /* when the last ERROR about its wait was written */
+	uint32_t attach_hold_tomb;     /* the dropped topic_id whose tombstone holds the attach */
+	uint32_t attach_skip_tomb;     /* the dropped topic_id whose tombstone the leader waits on */
+	uint64_t seg_full_since_us;    /* when the stalled writer stalled. Raft thread */
+	uint64_t seg_full_warn_us;     /* when the last ERROR about it was written */
+	uint64_t writes_sent;          /* appends given to the flusher. Raft thread */
 	/* Written by the flusher thread in on_flushed; writes_answered last, with release. */
 	_Atomic uint64_t give_from;       /* the lowest index given back unwritten, 0 for none */
 	_Atomic uint64_t give_term;       /* the term of the entry at give_from */
@@ -270,6 +283,8 @@ struct rr_server {
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
 	rr_server_group_t *groups; /* the open data groups in id order, or NULL. Raft thread */
+	/* Failed with RR_ERR_CORRUPT: refused, closed once their checkpoint ends. Raft thread */
+	rr_server_group_t *closing;
 	rr_server_group_t cluster; /* the cluster group. Raft thread */
 	/* Cluster log indexes of the last topic changes proposed here, 0 for none. */
 	uint64_t topic_create_index;
@@ -312,6 +327,7 @@ struct rr_server {
 	_Atomic uint32_t test_close; /* the data group to close at the next tick, 0 for none */
 	_Atomic uint32_t test_hold;  /* the data group not to open, 0 for none */
 	_Atomic uint32_t test_fail;  /* the data group whose next consensus tick fails, 0 for none */
+	_Atomic int test_fail_st;    /* the status of that failure */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 	_Atomic bool test_writer_hold;           /* the tick writes no queued run in manual mode */
 	bool test_real_threads;                  /* groups start a store thread and writer threads */
@@ -867,6 +883,12 @@ const rr_consensus_member_t *rr_srvleader_pick(struct rr_server *srv, const rr_s
 void rr_srvfull_tick(rr_server_group_t *g);
 
 /*
+ * A leader of g that cannot go on hands the group to the best voter: the transfer target, -1 when
+ * this node does not lead or no voter is ready. Raft thread.
+ */
+int32_t rr_srvfull_hand_off(rr_server_group_t *g);
+
+/*
  * Segments that wait for space or memory (server_log_full.c), Raft thread, after the writers were
  * polled. While a writer of g is stalled, seg_full is set: the apply is paused, the node is not
  * electable, a leader hands the group to another voter, and an ERROR repeats each second. An INFO
@@ -1045,11 +1067,17 @@ rr_status_t rr_srvtomb_topic_dir(const rr_server_group_t *g, const char *name, s
 /* Delete the tombstones moved by drops at or below saved_index, after that checkpoint is saved. */
 void rr_srvtomb_saved(rr_server_group_t *g, uint64_t saved_index);
 
+/* True while a tombstone of a dropped topic named name is there: a new topic of it must wait. */
+bool rr_srvtomb_blocks(const rr_server_group_t *g, const char *name);
+
+/* Delete the moved tombstones at or below the saved checkpoint: a clean group saves nothing new. */
+void rr_srvtomb_release(rr_server_group_t *g);
+
 /*
- * Before a topic named name opens: finish a drop of that name whose tombstone is still there, by a
- * drain and a synchronous checkpoint. RR_ERR_EXISTS when the tombstone still stays after that.
+ * Once per tick: the 1 s clock of a held attach (not electable, hand-off, ERROR) and of a skipped
+ * one, the retry of a failed move and the checkpoint that deletes the tombstone. Raft thread.
  */
-rr_status_t rr_srvtomb_settle(rr_server_group_t *g, const char *name);
+void rr_srvtomb_hold_tick(rr_server_group_t *g);
 
 /*
  * Before def opens from a checkpoint below its drop: rename its tombstone back to its folder.

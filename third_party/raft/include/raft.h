@@ -535,6 +535,24 @@ typedef int (
     raft_index_t entry_idx
 );
 
+/** Callback asked before an entry is applied.
+ *
+ * @param[in] raft The Raft server making this callback
+ * @param[in] user_data User data that is passed from Raft server
+ * @param[in] entry The entry that would be applied next.
+ * @param[in] entry_idx The entries index in the log
+ * @return 1 when the entry may be applied now, 0 to stop applying until the
+ *   next call of raft_apply_all (the entry stays committed, no error).
+ * */
+typedef int (
+*raft_logentry_ready_f
+)   (
+    raft_server_t* raft,
+    void *user_data,
+    raft_entry_t *entry,
+    raft_index_t entry_idx
+);
+
 /** Callback for determining which node this configuration log entry
  * affects. This call only applies to configuration change log entries.
  *
@@ -785,6 +803,10 @@ typedef struct
     /** (optional) Callback for the term of the entry before the entries of
      * a raft_appendentries_req. */
     raft_get_previous_term_f get_previous_term;
+
+    /** (optional) Callback asked before each entry is applied: 0 holds the
+     * apply at that entry until the next raft_apply_all. */
+    raft_logentry_ready_f apply_ready;
 
 } raft_cbs_t;
 

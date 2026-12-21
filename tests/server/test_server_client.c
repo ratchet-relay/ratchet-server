@@ -11342,6 +11342,97 @@ static int test_real_threads_checkpoints_with_a_stalled_writer(void)
 	return 0;
 }
 
+static atomic_int g_skip_start;
+static atomic_int g_skip_end;
+
+/* Counts the start and the end of a held attach on the leader. */
+static void skip_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "a new topic is not attached until the files of its dropped") != NULL) {
+		atomic_fetch_add(&g_skip_start, 1);
+	}
+
+	if (strstr(buf, "the new topic is attached after") != NULL) {
+		atomic_fetch_add(&g_skip_end, 1);
+	}
+
+	if (level >= RR_LOG_WARN) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+}
+
+/*
+ * On store and writer threads, a topic made again while a stalled writer holds back the drop of its
+ * namesake waits for that drop: it attaches once the folder went aside and was deleted, and starts
+ * empty.
+ */
+static int test_real_threads_recreate_waits_for_the_drop(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	real_threads = true;
+	writer_threads = 2;
+	create_segment_bytes = 256;
+	limit_window = 16;
+	limit_batch = 8;
+	atomic_store(&g_skip_start, 0);
+	atomic_store(&g_skip_end, 0);
+	rr_log_set_level(RR_LOG_INFO);
+	rr_log_set_sink(skip_sink, NULL);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(create(&admin, 2, "events_keep", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 3, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 3, 1));
+	CHECK(publish_window(&user, 1, 20, 100) == 0);
+
+	/* The writer of the drop fails its next runs and tries each again a second later. */
+	rr_server_test_writer_fail(srv[0], 2, RR_ERR_NOSPACE);
+	CHECK(publish_window(&user, 21, 22, 100) == 0);
+	CHECK(drop_for(&admin, 4, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
+	CHECK(create(&admin, 5, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 5, &id));
+
+	for (int t = 0; t < 1000 && atomic_load(&g_skip_end) == 0; t++) {
+		sleep_ms(10);
+	}
+
+	CHECK(atomic_load(&g_skip_start) == 1 && atomic_load(&g_skip_end) == 1);
+	CHECK(!dir_there(TOMB1_DIR));
+
+	/* The topic attached on the Raft thread just now: a publish may still find it missing. */
+	bool ok = false;
+
+	for (int t = 0; t < 500 && !ok; t++) {
+		CHECK(publish(&user, 6, RR_NET_PUBLISH_ALONE, "events", 1, 100, &r) == 0);
+		ok = is_publish_ok(&r, 6, 1, RR_NET_MSG_OK, 0);
+
+		if (!ok) {
+			sleep_ms(10);
+		}
+	}
+
+	CHECK(ok);
+	CHECK(consume_all("app", 1) == 0);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rr_log_set_sink(rr_log_stderr_sink, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	real_end();
+	return 0;
+}
+
 /* The last topic of a group is dropped while publishes to it are in flight: the group goes. */
 static int test_real_threads_group_delete(void)
 {
@@ -11717,6 +11808,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(real_threads_group_delete),
     RRT_HOOK_CASE(real_threads_decision),
     RRT_HOOK_CASE(real_threads_snapshot_install),
+    RRT_HOOK_CASE(real_threads_recreate_waits_for_the_drop),
     RRT_HOOK_CASE(index_job_restart_writers_1),
     RRT_HOOK_CASE(after_apply_waits_for_the_write),
     RRT_HOOK_CASE(checkpoint_waits_for_writers),

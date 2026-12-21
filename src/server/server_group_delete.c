@@ -82,7 +82,16 @@ static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
 
 	rr_server_group_t *g = rr_server_group_find_data(srv, id);
 
-	if (g != NULL) {
+	/* A failed group that waits for its checkpoint: deleted, it needs none. */
+	if (g == NULL) {
+		for (rr_server_group_t *c = srv->closing; c != NULL; c = c->next) {
+			if (c->id == id) {
+				rr_server_checkpoint_abandon(c);
+				st = rr_server_group_close(c);
+				break;
+			}
+		}
+	} else {
 		g->deleting = true;
 
 		/* A topic removal changes the store's table from this thread. */
@@ -184,6 +193,19 @@ rr_status_t rr_server_group_delete_dead(struct rr_server *srv)
 {
 	rr_server_group_t *g = srv->groups;
 	rr_status_t st = RR_OK;
+
+	while (g != NULL && st == RR_OK) {
+		rr_server_group_t *next = g->next;
+
+		if (rr_apply_group_deleted(srv->cluster.replay.apply, g->id)) {
+			st = delete_group(srv, g->id);
+		}
+
+		g = next;
+	}
+
+	/* A failed group that waits for its checkpoint is closed by the delete. */
+	g = srv->closing;
 
 	while (g != NULL && st == RR_OK) {
 		rr_server_group_t *next = g->next;

@@ -379,7 +379,11 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 #endif
 
 	if (!dirty) {
-		submit_compaction(g);
+		/* A failed group: the next start compacts its log. */
+		if (!g->closing) {
+			submit_compaction(g);
+		}
+
 		return false;
 	}
 
@@ -406,7 +410,7 @@ static bool visit(struct rr_server *srv, rr_server_group_t *g)
 		            (unsigned long long) srv->cfg.global.segment_writeback_ms);
 	}
 
-	if (st == RR_OK && done) {
+	if (st == RR_OK && done && !g->closing) {
 		submit_compaction(g);
 	}
 
@@ -474,6 +478,31 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 	/* A dropped topic's folder is aside: the checkpoint past the drop lets it be deleted. */
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 		if (g->ckpt_now && !g->ckpt_pending) {
+			g->ckpt_now = false;
+
+			if (!visit(srv, g)) {
+				rr_srvtomb_release(g);
+			}
+		}
+	}
+
+	/* A group that failed with RR_ERR_CORRUPT: its last checkpoint, then the close. */
+	for (rr_server_group_t *g = srv->closing; g != NULL; g = g->next) {
+		bool done = false;
+
+		/* A failed save is logged there, and the close names the entries it did not reach. */
+		if (g->ckpt_pending) {
+			rr_status_t st = RR_OK;
+
+#ifdef RR_TEST_HOOKS
+			/* Manual writers run only in a drain, as in the tick of an open group. */
+			if (!atomic_load(&srv->test_writer_hold) && !srv->test_real_threads) {
+				st = rr_apply_store_drain(g->replay.apply);
+			}
+#endif
+			st = checkpoint_finish(g, st, &done);
+			RR_UNUSED(st);
+		} else if (g->ckpt_now) {
 			g->ckpt_now = false;
 			visit(srv, g);
 		}

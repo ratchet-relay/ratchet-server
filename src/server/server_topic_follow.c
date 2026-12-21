@@ -175,6 +175,36 @@ static rr_status_t detach(rr_server_group_t *g, const rr_topic_def_t *def)
 	return st;
 }
 
+/* A blocked attach starts the skip with one checkpoint; a full pass with none ends it. */
+static void note_skip(rr_server_group_t *g, const char *name, uint32_t dropped)
+{
+	uint64_t now = 0;
+
+	if (rr_srvclock_us(&now) != RR_OK) {
+		now = 0;
+	}
+
+	if (name != NULL && !g->attach_skip) {
+		g->attach_skip = true;
+		g->attach_skip_since_us = now;
+		g->attach_skip_warn_us = now;
+		g->attach_skip_tomb = dropped;
+		g->ckpt_now = true;
+		RR_LOG_INFO("a new topic is not attached until the files of its dropped namesake are "
+		            "deleted (group = %u, topic = %s, dropped topic_id = %u)",
+		            (unsigned) g->id, name, (unsigned) dropped);
+	} else if (name == NULL && g->attach_skip) {
+		RR_LOG_INFO("the files of its dropped namesake are deleted: the new topic is attached "
+		            "after %llu ms (group = %u, dropped topic_id = %u)",
+		            (unsigned long long) ((now - g->attach_skip_since_us) / 1000u),
+		            (unsigned) g->id, (unsigned) g->attach_skip_tomb);
+		g->attach_skip = false;
+		g->attach_skip_since_us = 0;
+		g->attach_skip_warn_us = 0;
+		g->attach_skip_tomb = 0;
+	}
+}
+
 /*
  * Propose the first difference. The table of this node can be behind the one that an earlier leader
  * followed: an id above its mark is a topic it has not seen, not a dropped one.
@@ -187,8 +217,11 @@ static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 	rr_topic_def_t want;
 	rr_topic_def_t have;
 	rr_status_t failed = RR_OK;
+	char blocked[RR_TOPIC_NAME_MAX];
+	uint32_t dropped = 0;
 
 	*same = false;
+	blocked[0] = '\0';
 
 	/* Detach first: a topic that was made again under the same name uses the same folder. */
 	for (size_t i = 0; i < rr_apply_topic_count(data); i++) {
@@ -209,8 +242,26 @@ static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 
 		bool attached = rr_apply_topic_def(data, id, &have) == RR_OK;
 
-		if (attached ? want.settings_version > have.settings_version
-		             : id > rr_apply_topic_id_hwm(data)) {
+		/*
+		 * A newer id attached first would raise the mark past the blocked one, so the walk stops:
+		 * it is in id order and every attached topic has a lower id, so no alter comes after.
+		 */
+		if (!attached && id > rr_apply_topic_id_hwm(data)) {
+			if (!rr_srvtomb_blocks(g, want.name)) {
+				return attach(g, &want);
+			}
+
+			for (size_t t = 0; t < g->tomb_count; t++) {
+				if (strcmp(g->tombs[t].name, want.name) == 0) {
+					dropped = g->tombs[t].topic_id;
+				}
+			}
+
+			memcpy(blocked, want.name, sizeof(blocked));
+			break;
+		}
+
+		if (attached && want.settings_version > have.settings_version) {
 			return attach(g, &want);
 		}
 
@@ -227,6 +278,8 @@ static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 		}
 	}
 
+	note_skip(g, blocked[0] != '\0' ? blocked : NULL, dropped);
+
 	if (failed != RR_OK) {
 		uint64_t now = 0;
 
@@ -234,7 +287,7 @@ static rr_status_t follow_one(rr_server_group_t *g, bool *same)
 		return failed;
 	}
 
-	*same = true;
+	*same = blocked[0] == '\0';
 	return RR_OK;
 }
 

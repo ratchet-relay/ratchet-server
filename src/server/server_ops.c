@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <string.h>
+
 #include "ratchet/core/limits.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/config_payload.h"
+#include "ratchet/format/topic_payload.h"
 #include "ratchet/platform/cond.h"
 #include "ratchet/platform/mutex.h"
 #include "ratchet/server/snapshot.h"
@@ -169,6 +172,86 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 
 	rr_srvext_apply_role(g);
 	return rr_apply_entry(g->replay.apply, &te);
+}
+
+static void end_hold(rr_server_group_t *g)
+{
+	bool stuck = g->attach_stuck;
+
+	g->attach_hold = false;
+	g->attach_stuck = false;
+	g->attach_hold_since_us = 0;
+	g->attach_hold_warn_us = 0;
+	g->attach_hold_tomb = 0;
+
+	if (stuck) {
+		rr_server_ext_sync(g);
+	}
+}
+
+/* An attach waits while a tombstone has its name: a new topic would open in the dropped folder. */
+static bool ops_apply_ready(void *ctx, const rr_consensus_entry_t *e)
+{
+	rr_server_group_t *g = ctx;
+
+	if (e->kind != RR_TXLOG_TOPIC_ATTACH) {
+		if (g->attach_hold) {
+			RR_LOG_WARN("the held topic attach is no longer the next entry (group = %u, index = "
+			            "%llu)",
+			            (unsigned) g->id, (unsigned long long) e->index);
+			end_hold(g);
+		}
+
+		return true;
+	}
+
+	rr_topic_def_t def;
+
+	/* The apply reports it as corrupt. */
+	if (rr_topic_attach_decode(e->payload, e->payload_len, &def) != RR_OK) {
+		return true;
+	}
+
+	uint64_t now = 0;
+
+	if (!rr_srvtomb_blocks(g, def.name)) {
+		if (g->attach_hold) {
+			uint64_t held = rr_srvclock_us(&now) == RR_OK ? now - g->attach_hold_since_us : 0;
+
+			RR_LOG_INFO("the files of its dropped namesake are deleted: the new topic opens after "
+			            "%llu ms (group = %u, topic = %s)",
+			            (unsigned long long) (held / 1000u), (unsigned) g->id, def.name);
+			end_hold(g);
+		}
+
+		return true;
+	}
+
+	if (g->attach_hold) {
+		return false;
+	}
+
+	uint32_t dropped = 0;
+
+	for (size_t i = 0; i < g->tomb_count; i++) {
+		if (strcmp(g->tombs[i].name, def.name) == 0) {
+			dropped = g->tombs[i].topic_id;
+		}
+	}
+
+	if (rr_srvclock_us(&now) != RR_OK) {
+		now = 0;
+	}
+
+	g->attach_hold = true;
+	g->attach_hold_since_us = now;
+	g->attach_hold_warn_us = now;
+	g->attach_hold_tomb = dropped;
+	g->ckpt_now = true;
+	RR_LOG_INFO("a new topic waits until the files of its dropped namesake are deleted (group = "
+	            "%u, topic = %s, dropped topic_id = %u)",
+	            (unsigned) g->id, def.name, (unsigned) dropped);
+	return false;
 }
 
 /* The cluster group applies only these kinds: it holds no messages. */
@@ -506,6 +589,7 @@ void rr_server_make_ops(rr_server_group_t *g, rr_consensus_ops_t *ops)
 	ops->wait_synced = ops_wait_synced;
 	ops->synced_index = ops_synced_index;
 	ops->written_index = ops_written_index;
+	ops->apply_ready = g->id == RR_GROUP_CLUSTER_ID ? NULL : ops_apply_ready;
 	ops->apply = g->id == RR_GROUP_CLUSTER_ID ? ops_apply_cluster : ops_apply;
 	ops->persist = ops_persist;
 	ops->monotonic_us = ops_monotonic_us;

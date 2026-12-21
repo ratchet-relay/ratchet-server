@@ -315,7 +315,7 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 	uint32_t id = g->id;
 
 	if (atomic_compare_exchange_strong(&srv->test_fail, &id, 0u)) {
-		return RR_ERR_IO;
+		return (rr_status_t) atomic_load(&srv->test_fail_st);
 	}
 #endif
 
@@ -331,6 +331,8 @@ static rr_status_t tick_group(struct rr_server *srv, rr_server_group_t *g)
 	if (st != RR_OK) {
 		return st;
 	}
+
+	rr_srvtomb_hold_tick(g);
 
 #ifdef RR_TEST_HOOKS
 	if (atomic_load(&srv->test_writer_hold) || srv->test_real_threads) {

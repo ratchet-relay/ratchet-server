@@ -1861,6 +1861,22 @@ int raft_apply_all(raft_server_t *me)
             return 0;
         }
 
+        /* A held entry stays committed and is asked again on the next call. */
+        if (me->cb.apply_ready) {
+            raft_index_t idx = me->last_applied_idx + 1;
+            raft_entry_t *ety = raft_get_entry_from_idx(me, idx);
+            int ready = 1;
+
+            if (ety) {
+                ready = me->cb.apply_ready(me, me->udata, ety, idx);
+                raft_entry_release(ety);
+            }
+
+            if (!ready) {
+                return 0;
+            }
+        }
+
         int e = raft_apply_entry(me);
         if (e != 0) {
             return e;

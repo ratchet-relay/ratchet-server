@@ -17,14 +17,10 @@
 /* As often as a stalled writer tries its run again. */
 #define SEG_WARN_US ((uint64_t) RR_APPLY_WRITER_RETRY_MS * 1000u)
 
-/* A leader that cannot write hands the group to the best voter. note tells the ERROR what it did.
- */
-static void hand_off(rr_server_group_t *g, char *note, size_t cap)
+int32_t rr_srvfull_hand_off(rr_server_group_t *g)
 {
-	note[0] = '\0';
-
 	if (!rr_consensus_is_leader(g->consensus)) {
-		return;
+		return -1;
 	}
 
 	int32_t to = rr_consensus_transfer_target(g->consensus);
@@ -42,13 +38,7 @@ static void hand_off(rr_server_group_t *g, char *note, size_t cap)
 		}
 	}
 
-	if (to >= 0) {
-		snprintf(note, cap, "; it hands the group to node %d", (int) to);
-	} else {
-		snprintf(note, cap,
-		         "; it leads the group and no other voter is healthy and caught up to "
-		         "take over, so writes are refused");
-	}
+	return to;
 }
 
 /* Until every append sent is answered, one still queued may come after a given-back one. */
@@ -106,7 +96,19 @@ void rr_srvfull_tick(rr_server_group_t *g)
 	char note[128];
 
 	g->full_warn_us = now;
-	hand_off(g, note, sizeof(note));
+	note[0] = '\0';
+
+	if (rr_consensus_is_leader(g->consensus)) {
+		int32_t to = rr_srvfull_hand_off(g);
+
+		if (to >= 0) {
+			snprintf(note, sizeof(note), "; it hands the group to node %d", (int) to);
+		} else {
+			snprintf(note, sizeof(note),
+			         "; it leads the group and no other voter is healthy and caught up to "
+			         "take over, so writes are refused");
+		}
+	}
 
 	uint64_t last = rr_consensus_last_index(g->consensus);
 	uint64_t synced = rr_flusher_synced_index(g->flusher);
@@ -154,7 +156,19 @@ void rr_srvsegfull_tick(rr_server_group_t *g)
 	char note[128];
 
 	g->seg_full_warn_us = now;
-	hand_off(g, note, sizeof(note));
+	note[0] = '\0';
+
+	if (rr_consensus_is_leader(g->consensus)) {
+		int32_t to = rr_srvfull_hand_off(g);
+
+		if (to >= 0) {
+			snprintf(note, sizeof(note), "; it hands the group to node %d", (int) to);
+		} else {
+			snprintf(note, sizeof(note),
+			         "; it leads the group and no other voter is healthy and caught up to "
+			         "take over, so writes are refused");
+		}
+	}
 
 	uint64_t committed = rr_consensus_commit_index(g->consensus);
 	uint64_t written = rr_apply_written_index(g->replay.apply);

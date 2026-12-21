@@ -174,11 +174,15 @@ rr_status_t rr_server_open_topic(void *ctx, const rr_topic_def_t *def, const uin
 		return RR_ERR_INVALID;
 	}
 
-	rr_status_t st = rr_srvtomb_settle(g, def->name);
-
-	if (st == RR_OK) {
-		st = rr_srvtomb_restore(g, def);
+	/* apply_ready holds the attach while the tombstone is there. */
+	if (rr_srvtomb_blocks(g, def->name)) {
+		RR_LOG_ERROR("a topic cannot be made again before the files of its dropped namesake are "
+		             "deleted (topic = %s, data_dir = %s)",
+		             def->name, srv->cfg.global.data_dir);
+		return RR_ERR_EXISTS;
 	}
+
+	rr_status_t st = rr_srvtomb_restore(g, def);
 
 	if (st != RR_OK) {
 		return st;

@@ -71,6 +71,21 @@ static int cb_applylog(raft_server_t *raft, void *udata, raft_entry_t *ety, raft
 	return 0;
 }
 
+/* An entry whose view fails is ready: the apply reports it as before. */
+static int cb_apply_ready(raft_server_t *raft, void *udata, raft_entry_t *ety, raft_index_t idx)
+{
+	rr_consensus_t *c = udata;
+	rr_consensus_entry_t view;
+
+	RR_UNUSED(raft);
+
+	if (!rr_cons_entry_view(ety, (uint64_t) idx, &view)) {
+		return 1;
+	}
+
+	return c->ops.apply_ready(c->ops.ctx, &view) ? 1 : 0;
+}
+
 static int cb_persist_metadata(raft_server_t *raft, void *udata, raft_term_t term,
                                raft_node_id_t vote)
 {
@@ -317,7 +332,7 @@ static int cb_get_previous_term(raft_server_t *raft, void *udata, raft_node_t *n
 	return 1;
 }
 
-void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
+void rr_cons_callbacks(raft_cbs_t *out, bool with_send, bool with_ready)
 {
 	memset(out, 0, sizeof(*out));
 	out->applylog = cb_applylog;
@@ -326,6 +341,10 @@ void rr_cons_callbacks(raft_cbs_t *out, bool with_send)
 	out->timestamp = cb_timestamp;
 	out->notify_membership_event = cb_membership;
 	out->node_has_sufficient_logs = cb_has_sufficient_logs;
+
+	if (with_ready) {
+		out->apply_ready = cb_apply_ready;
+	}
 
 	if (with_send) {
 		out->send_requestvote = cb_send_requestvote;

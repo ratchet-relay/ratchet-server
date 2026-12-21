@@ -190,6 +190,11 @@ typedef struct rr_consensus_ops {
 	 * applied index.
 	 */
 	uint64_t (*written_index)(void *ctx);
+	/*
+	 * Optional, Raft thread. Asked before the entry is applied: false holds the apply at it and
+	 * asks again on the next tick, the entry stays committed. NULL means always ready.
+	 */
+	bool (*apply_ready)(void *ctx, const rr_consensus_entry_t *e);
 } rr_consensus_ops_t;
 
 typedef struct rr_consensus_config {

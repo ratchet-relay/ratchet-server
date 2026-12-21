@@ -17,6 +17,9 @@
 
 #define OPEN_RETRY_US 5000000ull
 
+/* A failed group that still waits for its checkpoint: an ERROR each second after the first. */
+#define CLOSE_WARN_US 1000000ull
+
 void rr_server_group_init(struct rr_server *srv, rr_server_group_t *g, uint32_t id)
 {
 	const rr_global_config_t *c = &srv->cfg.global;
@@ -193,23 +196,36 @@ static void discard(rr_server_group_t *g)
 	rr_free(g);
 }
 
+static void unlink_group(rr_server_group_t **head, const rr_server_group_t *g)
+{
+	rr_server_group_t **link = head;
+
+	while (*link != NULL && *link != g) {
+		link = &(*link)->next;
+	}
+
+	RR_ASSERT(*link == g);
+	*link = g->next;
+}
+
 rr_status_t rr_server_group_close(rr_server_group_t *g)
 {
 	struct rr_server *srv = g->srv;
-	rr_server_group_t **link = &srv->groups;
 	uint32_t id = g->id;
 
 	if (g == &srv->cluster) {
 		return RR_ERR_INVALID;
 	}
 
-	while (*link != g) {
-		link = &(*link)->next;
+	/* A closing group ended its subscriptions and transactions when it moved to the list. */
+	if (g->closing) {
+		unlink_group(&srv->closing, g);
+	} else {
+		unlink_group(&srv->groups, g);
+		rr_srvsub_close_group(g);
+		rr_srvtxn_close_group(g);
 	}
 
-	*link = g->next;
-	rr_srvsub_close_group(g);
-	rr_srvtxn_close_group(g);
 	discard(g);
 	rr_server_ext_refresh(srv);
 	RR_LOG_INFO("group closed (group = %u)", (unsigned) id);
@@ -361,23 +377,78 @@ rr_status_t rr_server_group_fail(rr_server_group_t *g, rr_status_t st, bool log)
 	return RR_OK;
 }
 
+/* Refused at once; closed by close_waiting once the checkpoint tick has saved what it applied. */
+static void start_closing(struct rr_server *srv, rr_server_group_t *g)
+{
+	uint64_t now = 0;
+
+	if (rr_srvclock_us(&now) != RR_OK) {
+		now = 0;
+	}
+
+	hold_id(srv, g->id);
+	unlink_group(&srv->groups, g);
+	rr_srvsub_close_group(g);
+	rr_srvtxn_close_group(g);
+	g->closing = true;
+	g->ckpt_now = true;
+	g->close_since_us = now;
+	g->close_warn_us = now;
+	g->next = srv->closing;
+	srv->closing = g;
+}
+
+static void close_waiting(struct rr_server *srv)
+{
+	rr_server_group_t *g = srv->closing;
+	uint64_t now = 0;
+	bool timed = rr_srvclock_us(&now) == RR_OK;
+
+	while (g != NULL) {
+		rr_server_group_t *next = g->next;
+		uint32_t id = g->id;
+
+		if (g->ckpt_pending || g->ckpt_now) {
+			if (timed && now - g->close_since_us >= CLOSE_WARN_US &&
+			    now - g->close_warn_us >= CLOSE_WARN_US) {
+				g->close_warn_us = now;
+				RR_LOG_ERROR("a group that is held out still waits for its checkpoint after %llu "
+				             "s, so it stays open on this node (group = %u, data_dir = %s)",
+				             (unsigned long long) ((now - g->close_since_us) / 1000000u),
+				             (unsigned) id, srv->cfg.global.data_dir);
+			}
+
+			g = next;
+			continue;
+		}
+
+		if (rr_consensus_applied_index(g->consensus) != g->replay.meta.applied_index) {
+			RR_LOG_ERROR("the checkpoint of a group that is held out failed: the next start "
+			             "replays its log since the last checkpoint (group = %u)",
+			             (unsigned) id);
+		}
+
+		if (rr_server_group_close(g) != RR_OK) {
+			RR_LOG_WARN("a failed group was not closed (group = %u)", (unsigned) id);
+		}
+
+		g = next;
+	}
+}
+
 void rr_server_group_close_failed(struct rr_server *srv)
 {
+	close_waiting(srv);
+
 	rr_server_group_t *g = srv->groups;
 
 	while (g != NULL) {
 		rr_server_group_t *next = g->next;
 
-		if (g->failed != RR_OK) {
+		if (g->failed == RR_ERR_CORRUPT) {
+			start_closing(srv, g);
+		} else if (g->failed != RR_OK) {
 			uint32_t id = g->id;
-			rr_status_t st = g->failed == RR_ERR_CORRUPT ? rr_server_save_checkpoint(g) : RR_OK;
-
-			if (st != RR_OK) {
-				RR_LOG_ERROR(
-				    "the checkpoint of a group that is held out failed with status %d: the "
-				    "next start replays its log since the last checkpoint (group = %u)",
-				    (int) st, (unsigned) id);
-			}
 
 			hold_id(srv, id);
 
