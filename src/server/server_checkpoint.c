@@ -13,6 +13,48 @@
 
 #define SNAP_IDLE_US (60ull * 1000000ull)
 
+/* A guess: a save this long stalls clients and Raft heartbeats enough to be seen. */
+#define SLOW_SAVE_US 1000000ull
+
+rr_status_t rr_server_checkpoint_fill(void *ctx, rr_meta_t *image)
+{
+	rr_server_group_t *g = ctx;
+	const rr_meta_t *m = &g->replay.meta;
+
+	rr_server_capture_group(g);
+	rr_srvcur_capture(g);
+	image->group_id = m->group_id;
+	image->member_count = m->member_count;
+	memcpy(image->members, m->members, m->member_count * sizeof(m->members[0]));
+	image->members_index = m->members_index;
+	image->setting_count = m->setting_count;
+	memcpy(image->settings, m->settings, m->setting_count * sizeof(m->settings[0]));
+
+	if (m->topic_id_hwm > image->topic_id_hwm) {
+		image->topic_id_hwm = m->topic_id_hwm;
+	}
+
+	return rr_meta_set_local_cursors(image, m->local_cursors, m->local_cursor_count);
+}
+
+rr_status_t rr_server_checkpoint_save(void *ctx, const rr_meta_t *image)
+{
+	const rr_server_group_t *g = ctx;
+	uint64_t start = 0;
+	uint64_t end = 0;
+
+	/* Real I/O time, on a thread other than Raft. */
+	bool timed = rr_clock_monotonic_us(&start) == RR_OK;
+	rr_status_t st = rr_meta_save(g->dir, image);
+
+	if (timed && rr_clock_monotonic_us(&end) == RR_OK && end - start >= SLOW_SAVE_US) {
+		RR_LOG_WARN("saving the checkpoint of group %u took %llu ms on its store thread (dir = %s)",
+		            (unsigned) g->id, (unsigned long long) ((end - start) / 1000u), g->dir);
+	}
+
+	return st;
+}
+
 /* Capture the state at the applied index and queue the writers' sync. Stages the snapshot files. */
 static rr_status_t checkpoint_begin(rr_server_group_t *g)
 {
@@ -29,6 +71,7 @@ static rr_status_t checkpoint_begin(rr_server_group_t *g)
 
 	g->ckpt_index = index;
 	g->ckpt_pending = true;
+	g->cur_dirty = false;
 
 	/* The checkpoint is the state that a snapshot carries; extension files are at index now. */
 	if (g->consensus != NULL && index > 0 && index == rr_consensus_applied_index(g->consensus)) {
@@ -46,7 +89,7 @@ static rr_status_t checkpoint_begin(rr_server_group_t *g)
 }
 
 /*
- * Save the pending checkpoint once its writers synced; st is a failure from before. *done is false
+ * Take the pending checkpoint once its store saved it; st is a failure from before. *done is false
  * while the writers still sync: nothing changed then.
  */
 static rr_status_t checkpoint_finish(rr_server_group_t *g, rr_status_t st, bool *done)
@@ -72,20 +115,16 @@ static rr_status_t checkpoint_finish(rr_server_group_t *g, rr_status_t st, bool 
 
 	rr_apply_checkpoint_abandon(g->replay.apply);
 	g->ckpt_pending = false;
-	rr_server_capture_group(g);
-	rr_srvcur_capture(g);
 
 	if (st == RR_OK) {
-		st = rr_meta_save(g->dir, &g->replay.meta);
-	}
-
-	if (st == RR_OK) {
-		g->cur_dirty = false;
 		rr_srvheld_note(g);
 		rr_srvtomb_saved(g, g->replay.meta.applied_index);
+	} else {
+		g->cur_dirty = true;
 	}
 
-	if (st == RR_OK && g->ckpt_term != 0) {
+	/* The final save takes a pending one after consensus is gone: no snapshot index then. */
+	if (st == RR_OK && g->ckpt_term != 0 && g->consensus != NULL) {
 		RR_ASSERT(g->ckpt_index <= rr_apply_written_index(g->replay.apply));
 
 		rr_status_t sn = rr_consensus_set_snapshot(g->consensus, g->ckpt_index, g->ckpt_term);
@@ -122,6 +161,7 @@ void rr_server_checkpoint_abandon(rr_server_group_t *g)
 	if (g->ckpt_pending) {
 		rr_apply_checkpoint_abandon(g->replay.apply);
 		g->ckpt_pending = false;
+		g->cur_dirty = true;
 	}
 }
 
@@ -129,7 +169,15 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 {
 	bool done = false;
 
-	rr_server_checkpoint_abandon(g);
+	/* The pending one first: the store may have saved it. One still out is freed by the begin. */
+	if (g->ckpt_pending) {
+		rr_status_t drained = rr_apply_store_drain(g->replay.apply);
+		rr_status_t pending = checkpoint_finish(g, drained, &done);
+
+		if (drained != RR_OK) {
+			return pending;
+		}
+	}
 
 	rr_status_t st = checkpoint_begin(g);
 
@@ -252,9 +300,6 @@ static void group_tick(rr_server_group_t *g, uint64_t now)
 		rr_srvsnap_release(g);
 	}
 }
-
-/* A guess: a save this long stalls clients and Raft heartbeats enough to be seen. */
-#define SLOW_SAVE_US 1000000ull
 
 /* Starts writing back the segment data of every group once per segment_writeback_interval. */
 static void writeback_tick(struct rr_server *srv, uint64_t now)
@@ -412,25 +457,14 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 	group_tick(&srv->cluster, now);
 	writeback_tick(srv, now);
 
-	/* Save each pending checkpoint whose writers synced. */
+	/* Take each pending checkpoint that its store saved. */
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
 		if (!g->ckpt_pending) {
 			continue;
 		}
 
-		uint64_t start = 0;
-		uint64_t end = 0;
 		bool done = false;
-
-		/* Real save time: the node answers nothing while it runs. */
-		bool timed = rr_clock_monotonic_us(&start) == RR_OK;
 		rr_status_t st = checkpoint_finish(g, RR_OK, &done);
-
-		if (done && timed && rr_clock_monotonic_us(&end) == RR_OK && end - start >= SLOW_SAVE_US) {
-			RR_LOG_WARN("the checkpoint of group %u took %llu ms, and the node answered nothing "
-			            "meanwhile",
-			            (unsigned) g->id, (unsigned long long) ((end - start) / 1000u));
-		}
 
 		if (done && st == RR_OK) {
 			submit_compaction(g);

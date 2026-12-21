@@ -4083,6 +4083,69 @@ static int not_a_data_group(rr_server_t *srv, uint32_t no, uint32_t topic)
 }
 
 /*
+ * A local cursor is the only change since the last save, and that save fails: the next checkpoint
+ * still saves the cursor, with no new entry.
+ */
+static int test_checkpoint_failed_save_keeps_cursor_dirty(void)
+{
+	static rr_config_t cfg;
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_t *srv = NULL;
+	rr_meta_t m;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	/* A failed earlier run can leave the folder read-only, and then clean cannot empty it. */
+	if (access(GROUP_DIR, F_OK) == 0) {
+		CHECK(chmod(GROUP_DIR, 0755) == 0);
+	}
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.checkpoint_interval_ms = 50;
+	cfg.global.synced_mark_interval_ms = RR_CONFIG_DURATION_OFF;
+
+	/* No flush in the case: the cursor stays local and makes no entry. */
+	cfg.global.ack_flush_interval_ms = 60000;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+
+	for (uint8_t k = 1; k <= 5; k++) {
+		CHECK(commit_to_topic(srv, id, k, k) == 0);
+	}
+
+	CHECK(tick_checkpoint(srv, 300) == 0);
+
+	uint64_t applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+
+	/* Run as root, the folder stays writable and the case proves nothing: it fails instead. */
+	CHECK(chmod(GROUP_DIR, 0555) == 0);
+	CHECK(access(GROUP_DIR, W_OK) != 0);
+	CHECK(rr_server_cursor_ack(srv, RR_GROUP_DEFAULT_ID, id, SUB, 0, 3) == RR_OK);
+	CHECK(tick_for(srv, 300) == 0);
+	CHECK(chmod(GROUP_DIR, 0755) == 0);
+	CHECK(rr_meta_load(GROUP_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+
+	bool before = m.local_cursor_count == 0;
+
+	rr_meta_free(&m);
+	CHECK(before);
+	CHECK(tick_for(srv, 300) == 0);
+	CHECK(rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) == applied);
+	CHECK(rr_meta_load(GROUP_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+
+	bool saved = m.applied_index == applied && m.local_cursor_count == 1 &&
+	             m.local_cursors[0].topic_id == id && m.local_cursors[0].value == 3;
+
+	rr_meta_free(&m);
+	CHECK(saved);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/*
  * A group that is not open here is "not found", or 0 where no status is returned, while the default
  * group holds a snapshot, a cursor and a lease that the same calls would find. The cluster group is
  * read by id 0 and is no data group.
@@ -4844,7 +4907,8 @@ int main(void)
 	    test_writer_failure_holds_out(2, RR_ERR_IO) != 0 ||
 	    test_writer_failure_holds_out(2, RR_ERR_LIMIT) != 0 ||
 	    test_writer_failure_holds_out(0, RR_ERR_NOSPACE) != 0 ||
-	    test_writer_failure_holds_out(0, RR_ERR_NOMEM) != 0) {
+	    test_writer_failure_holds_out(0, RR_ERR_NOMEM) != 0 ||
+	    test_checkpoint_failed_save_keeps_cursor_dirty() != 0) {
 		clean();
 		return 1;
 	}

@@ -841,7 +841,9 @@ static int test_writer_failure_stops_the_apply(void)
 		rr_topic_def_t d = make_def(2, 64u * KB);
 		rr_apply_t *w;
 		rr_txlog_entry_t e;
+		rr_meta_t mw;
 		uint64_t n = 2;
+		uint64_t index = 0;
 
 		CHECK(setup(0, 0) == 0);
 		CHECK(new_apply(&app, app_buf, 2, manual != 0, &d, &w) == 0);
@@ -852,8 +854,18 @@ static int test_writer_failure_stops_the_apply(void)
 		app.fail_roll_part = 1;
 		CHECK(make_commit(n++, 200, KB, &e) == 0);
 		CHECK(rr_apply_entry(w, &e) == RR_OK);
-		CHECK(rr_apply_writers_drain(w) == RR_ERR_IO);
+
+		/* A writer thread may fail the run first: the begin then takes the failure and is refused.
+		 */
+		rr_status_t begun = rr_apply_checkpoint_begin(w, &index);
+
+		CHECK(begun == RR_OK ? index == 3 : manual == 0);
+		CHECK(rr_apply_writers_drain(w) == RR_ERR_IO || begun != RR_OK);
 		CHECK(atomic_load(rr_apply_topic_visible(w, TOPIC)) == 201);
+		rr_meta_init(&mw, GROUP);
+		CHECK(begun != RR_OK || rr_apply_checkpoint_finish(w, &mw) != RR_OK);
+		CHECK(mw.applied_index == 0);
+		rr_meta_free(&mw);
 		CHECK(make_commit(n, 200, KB, &e) == 0);
 		CHECK(rr_apply_entry(w, &e) == RR_ERR_IO);
 		rr_apply_destroy(w);

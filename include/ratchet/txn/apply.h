@@ -187,6 +187,12 @@ typedef struct rr_apply_topic_ops {
 	 * the writer that roll made. NULL means nothing is done. A failure stops the apply.
 	 */
 	rr_status_t (*rolled)(void *ctx, rr_segment_t *old, rr_segment_t *fresh);
+	/*
+	 * Called on the apply thread at a checkpoint begin when a store saves it (see
+	 * rr_apply_store_config_t.save): add to image what the apply does not hold. A failure fails the
+	 * begin. NULL means nothing is added.
+	 */
+	rr_status_t (*checkpoint_fill)(void *ctx, rr_meta_t *image);
 } rr_apply_topic_ops_t;
 
 /* Without ops, a TOPIC_CREATE entry returns RR_ERR_UNIMPL. The apply copies the table. */
@@ -405,6 +411,12 @@ bool rr_apply_detach_pending(const rr_apply_t *a);
 uint64_t rr_apply_written_index(const rr_apply_t *a);
 
 /*
+ * Save the image of a checkpoint whose sizes are all in, durable before it returns. It runs on
+ * the store thread, or on the apply thread when no store runs. A failure fails the checkpoint.
+ */
+typedef rr_status_t (*rr_apply_checkpoint_save_fn)(void *ctx, const rr_meta_t *image);
+
+/*
  * The store thread of a data group: the apply thread decides each entry (sequences, tables, the
  * outcome for the client) and hands it over in a ring; the store thread stores it (runs to the
  * writers, or written inline with no writers), publishes visible and the written index, and fires
@@ -419,10 +431,13 @@ typedef struct rr_apply_store_config {
 	uint32_t ring_entries;   /* a power of two, 2 or more; 0 for the default */
 	void (*wake)(void *ctx); /* the store moved something for the apply thread. Store thread */
 	void *ctx;
+	/* Saves each checkpoint, also after the stop. NULL: the caller saves what finish fills. */
+	rr_apply_checkpoint_save_fn save;
+	void *save_ctx;
 #ifdef RR_TEST_HOOKS
 	/*
 	 * A point in the store's step, on the store thread or the manual caller. where 0: after the
-	 * due directives ran, before the next entry is taken.
+	 * due directives ran, before the next entry is taken. where 1: before a drain is answered.
 	 */
 	void (*test_step)(void *ctx, int where);
 #endif
@@ -493,9 +508,10 @@ uint64_t rr_apply_last_commit_ts(const rr_apply_t *a);
 
 /*
  * Sync every segment, then write the applied index, the last commit time and the next sequence and
- * offsets of every topic into m. Other fields of m (group, term, vote) are not touched. The caller
- * then saves m with rr_meta_save. On an error m may be partly updated: do not save it. Waits for
- * the writers: begin, drain and finish in one call. A pending checkpoint is abandoned first.
+ * offsets of every topic into m. Other fields of m (group, members) are not touched. Without a save
+ * function the caller then saves m with rr_meta_save; with one the image is already saved. On an
+ * error m may be partly updated: do not save it. Waits for the writers: begin, drain and finish in
+ * one call. A pending checkpoint is abandoned first.
  */
 rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
 
@@ -504,9 +520,12 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
  * (*index) and queues a SYNC behind every run on each writer; without writers it syncs here. Poll
  * sets *ready once every writer synced its partitions; a failed sync is returned. Poll takes the
  * writers' reports, so a topic op may abandon the checkpoint inside it: that poll is RR_OK and not
- * ready, and the next one RR_ERR_INVALID. Finish writes the captured state and the synced sizes
- * into m, as rr_apply_checkpoint does. Abandon forgets it: a later ack is ignored. One at a time:
- * begin abandons a pending one. Apply thread only.
+ * ready, and the next one RR_ERR_INVALID. With a save function the image (the captured state, the
+ * checkpoint_fill op's part and the synced sizes) is saved once every size is in, before poll is
+ * ready; a failed save is returned. Finish writes the captured state and the synced sizes into m,
+ * as rr_apply_checkpoint does; it does not poll a checkpoint that is in. Abandon forgets it: a
+ * later ack is ignored, and one that the store holds may still be saved but is never handed over.
+ * One at a time: begin abandons a pending one. Apply thread only.
  */
 rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index);
 rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready);

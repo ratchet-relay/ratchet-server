@@ -41,3 +41,7 @@ target_link_libraries(test_seqindex PRIVATE rr_storage)
 add_test(NAME seqindex COMMAND test_seqindex)
 
 rr_apply_quarantine()
+
+add_executable(bench_meta_save bench_meta_save.c)
+target_link_libraries(bench_meta_save PRIVATE rr_storage)
+add_test(NAME bench_meta_save_smoke COMMAND bench_meta_save --topics=10 --runs=3)
