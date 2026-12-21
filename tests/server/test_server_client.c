@@ -6651,31 +6651,32 @@ static int test_close_group(void)
 	return 0;
 }
 
-/* The same in the cluster group: the change of another admin is not the change of this one. */
-static int test_deposed_cluster_leader(void)
+/* One round of deposed_cluster_leader on a new topic. moved: the cut node did not lead. */
+static int deposed_cluster_round(const char *name, int *moved)
 {
 	rrt_client_t c;
 	rrt_client_t other;
 	reply_t r;
+	rr_net_redirect_t to = {0};
+	rr_net_error_t e = {0};
 	uint16_t port = 0;
 	int done = 0;
 
-	clean_nodes();
-	CHECK(start_nodes(NODES, ADMIN) == 0);
-	CHECK(create_on_cluster("events", &port) == 0);
+	*moved = 0;
+	CHECK(create_on_cluster(name, &port) == 0);
 
 	int old = node_of(port);
 	uint16_t data = port;
 
 	/* The data leader follows the topic table, so it must hear the cluster group. */
-	CHECK(find_data_leader("events", &data) == 0);
+	CHECK(find_data_leader(name, &data) == 0);
 
 	if (data == port) {
 		rr_server_test_cut_group(srv[old], 1, true);
 
 		for (int t = 0; t < 400 && data == port; t++) {
 			sleep_ms(50);
-			CHECK(find_data_leader("events", &data) == 0);
+			CHECK(find_data_leader(name, &data) == 0);
 		}
 
 		rr_server_test_cut_group(srv[old], 1, false);
@@ -6684,7 +6685,7 @@ static int test_deposed_cluster_leader(void)
 
 	CHECK(connect_as(&c, port, "admin") == 0 && rrt_client_set_timeout(&c, 20) == 0);
 	rr_server_test_cut_group(srv[old], RR_GROUP_CLUSTER_ID, true);
-	CHECK(send_alter_max(&c, 40, "events", 1, 5000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
+	CHECK(send_alter_max(&c, 40, name, 1, 5000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
 
 	for (int t = 0; t < 400 && !done; t++) {
 		int i = t % NODES;
@@ -6692,8 +6693,7 @@ static int test_deposed_cluster_leader(void)
 		if (i != old) {
 			CHECK(connect_as(&other, ports[i], "admin") == 0);
 			CHECK(rrt_client_set_timeout(&other, 20) == 0);
-			CHECK(send_alter_max(&other, 41, "events", 1, 6000, RR_NET_ALTER_CONFIRM_REDUCTION) ==
-			      0);
+			CHECK(send_alter_max(&other, 41, name, 1, 6000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
 			CHECK(recv_reply(&other, &r) == 0);
 			done = r.type == RR_NET_FRAME_TOPIC_ALTER_OK;
 			rrt_client_close(&other);
@@ -6708,7 +6708,7 @@ static int test_deposed_cluster_leader(void)
 
 	for (int t = 0; t < 200 && !done; t++) {
 		CHECK(connect_as(&other, port, "admin") == 0 && rrt_client_set_timeout(&other, 20) == 0);
-		CHECK(send_alter_max(&other, 42, "events", 1, 7000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
+		CHECK(send_alter_max(&other, 42, name, 1, 7000, RR_NET_ALTER_CONFIRM_REDUCTION) == 0);
 		CHECK(recv_reply(&other, &r) == 0);
 		done = r.type == RR_NET_FRAME_REDIRECT || is_error(&r, 42, RR_NET_ERR_NO_LEADER);
 		rrt_client_close(&other);
@@ -6717,8 +6717,48 @@ static int test_deposed_cluster_leader(void)
 
 	CHECK(done);
 	rr_server_test_cut_group(srv[old], RR_GROUP_CLUSTER_ID, false);
-	CHECK(recv_reply(&c, &r) == 0 && is_error(&r, 40, RR_NET_ERR_BUSY));
+	CHECK(recv_reply(&c, &r) == 0);
 	rrt_client_close(&c);
+
+	/* A node that no longer leads answers a change at once: the lead moved before request 40. */
+	if ((r.type == RR_NET_FRAME_REDIRECT && rr_net_redirect_decode(r.body, r.len, &to) == RR_OK &&
+	     to.request_id == 40) ||
+	    is_error(&r, 40, RR_NET_ERR_NO_LEADER)) {
+		fprintf(stderr, "topic %s: node %d did not lead the cluster group when request 40 came\n",
+		        name, old);
+		*moved = 1;
+		return 0;
+	}
+
+	if (!is_error(&r, 40, RR_NET_ERR_BUSY)) {
+		bool error =
+		    r.type == RR_NET_FRAME_ERROR && rr_net_error_decode(r.body, r.len, &e) == RR_OK;
+
+		fprintf(stderr, "request 40: frame type %u, error code %u\n", (unsigned) r.type,
+		        error ? (unsigned) e.code : 0u);
+	}
+
+	CHECK(is_error(&r, 40, RR_NET_ERR_BUSY));
+	return 0;
+}
+
+/* The same in the cluster group: the change of another admin is not the change of this one. */
+static int test_deposed_cluster_leader(void)
+{
+	int moved = 1;
+
+	clean_nodes();
+	CHECK(start_nodes(NODES, ADMIN) == 0);
+
+	/* Under load the lead can move before the cut: the round then runs again on a new topic. */
+	for (int round = 0; round < 5 && moved; round++) {
+		char name[24];
+
+		snprintf(name, sizeof(name), "events%d", round);
+		CHECK(deposed_cluster_round(name, &moved) == 0);
+	}
+
+	CHECK(!moved);
 	stop_nodes(NODES);
 	return 0;
 }
