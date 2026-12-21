@@ -212,7 +212,7 @@ int rr_cons_type_for_entry(uint8_t kind, const uint8_t *payload, size_t len);
 extern const raft_log_impl_t rr_cons_log_impl;
 
 /* Fill the library's callback table. */
-void rr_cons_callbacks(raft_cbs_t *out, bool with_send);
+void rr_cons_callbacks(raft_cbs_t *out, bool with_send, bool with_ready);
 
 void rr_cons_window_init(rr_cons_window_t *w, uint64_t base);
 void rr_cons_window_free(rr_cons_window_t *w);

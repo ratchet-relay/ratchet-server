@@ -69,6 +69,12 @@ void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id)
 
 void rr_server_test_fail_group(rr_server_t *srv, uint32_t group_id)
 {
+	rr_server_test_fail_group_status(srv, group_id, RR_ERR_IO);
+}
+
+void rr_server_test_fail_group_status(rr_server_t *srv, uint32_t group_id, rr_status_t st)
+{
+	atomic_store(&srv->test_fail_st, (int) st);
 	atomic_store(&srv->test_fail, group_id);
 }
 

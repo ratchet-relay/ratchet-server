@@ -68,8 +68,8 @@ void rr_server_ext_state_cb(void *ctx, rr_apply_ext_state_t state, const char *e
 void rr_server_ext_sync(rr_server_group_t *g)
 {
 	if (g->consensus != NULL) {
-		rr_consensus_set_electable(g->consensus,
-		                           g->ext_state == RR_APPLY_EXT_OK && !g->log_full && !g->seg_full);
+		rr_consensus_set_electable(g->consensus, g->ext_state == RR_APPLY_EXT_OK && !g->log_full &&
+		                                             !g->seg_full && !g->attach_stuck);
 		rr_consensus_set_apply_enabled(g->consensus,
 		                               g->ext_state != RR_APPLY_EXT_STOPPED && !g->seg_full);
 	}

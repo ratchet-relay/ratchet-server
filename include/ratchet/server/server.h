@@ -161,6 +161,8 @@ void rr_server_test_close_group(rr_server_t *srv, uint32_t group_id);
 void rr_server_test_hold_group(rr_server_t *srv, uint32_t group_id);
 /* Tests only: the next consensus tick of a data group of this node fails with RR_ERR_IO. */
 void rr_server_test_fail_group(rr_server_t *srv, uint32_t group_id);
+/* Tests only: as rr_server_test_fail_group, with the status st. */
+void rr_server_test_fail_group_status(rr_server_t *srv, uint32_t group_id, rr_status_t st);
 /*
  * Tests only: the next log append of the group (0 = cluster) fails with st and writes nothing, as a
  * failed write. RR_ERR_NOSPACE, a full disk, stays until it is called with RR_OK. RR_ERR_NOT_FOUND

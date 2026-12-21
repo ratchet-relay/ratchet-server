@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -15,6 +17,7 @@
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/server/server.h"
+#include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 
@@ -568,8 +571,9 @@ static int test_drop_after_pending_checkpoint(void)
 }
 
 /*
- * A topic made again under the name of a drop that held writers have not passed finishes that
- * drop first: the new topic starts empty in a new folder, before and after a restart.
+ * A topic made again under the name of a drop that held writers have not passed waits for that
+ * drop: the new topic starts empty in a new folder once the writers pass it, before and after a
+ * restart.
  */
 static int test_recreate_held(void)
 {
@@ -578,6 +582,7 @@ static int test_recreate_held(void)
 	rr_server_t *srv = NULL;
 	uint32_t id = 0;
 	uint64_t index = 0;
+	uint64_t create = 0;
 	uint64_t last = 0;
 
 	for (int crash = 0; crash <= 1; crash++) {
@@ -588,13 +593,20 @@ static int test_recreate_held(void)
 		CHECK(run_topic(srv, index, 1) == 0);
 		CHECK(there(TOPIC_DIR) && !there(TOMB_DIR));
 
-		CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK && id == 3);
-		CHECK(run_topic(srv, index, id) == 0);
+		CHECK(rr_server_topic_create(srv, &spec, &id, &create) == RR_OK && id == 3);
+
+		for (int t = 0; t < 20; t++) {
+			CHECK(rr_server_tick(srv) == RR_OK);
+		}
+
+		CHECK(!rr_server_topic_settled(srv, create, id));
+		CHECK(there(TOPIC_DIR) && !there(TOMB_DIR));
+		rr_server_test_writer_hold(srv, false);
+		CHECK(run_topic(srv, create, id) == 0);
 		CHECK(!there(TOMB_DIR) && records_in(TOPIC_DIR) == 0);
 		CHECK(rr_segment_peek_topic_id(TOPIC_DIR "/00000/00000000000000000000.prt", &id) == RR_OK &&
 		      id == 3);
 		CHECK(commit_one(srv, 3, 7000, &last) == RR_OK && run_to(srv, last) == 0);
-		rr_server_test_writer_hold(srv, false);
 		CHECK(rr_server_tick(srv) == RR_OK);
 
 		if (crash) {
@@ -615,6 +627,340 @@ static int test_recreate_held(void)
 	return 0;
 }
 
+/* The log lines the cases below count. */
+static const char *const needles[] = {
+    "a new topic is not attached until the files of its dropped namesake",
+    "so it is not attached yet",
+    "the new topic is attached after",
+    "because the folder of its dropped namesake cannot be moved aside",
+    "is moved aside after a retry",
+    "still waits for its checkpoint after",
+    "group closed (group = 1)",
+};
+#define NEEDLES (sizeof(needles) / sizeof(needles[0]))
+#define N_SKIP_START 0
+#define N_SKIP_ERROR 1
+#define N_SKIP_END 2
+#define N_MOVE_ERROR 3
+#define N_MOVE_RETRY 4
+#define N_CLOSE_WAIT 5
+#define N_CLOSED 6
+static _Atomic int needle_seen[NEEDLES];
+
+static void needle_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	if (level >= RR_LOG_WARN) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	for (size_t i = 0; i < NEEDLES; i++) {
+		if (strstr(buf, needles[i]) != NULL) {
+			atomic_fetch_add(&needle_seen[i], 1);
+		}
+	}
+}
+
+static void watch(bool on)
+{
+	for (size_t i = 0; on && i < NEEDLES; i++) {
+		atomic_store(&needle_seen[i], 0);
+	}
+
+	rr_log_set_sink(on ? needle_sink : rr_log_stderr_sink, NULL);
+	rr_log_set_level(on ? RR_LOG_INFO : RR_LOG_ERROR);
+}
+
+static int seen(size_t i)
+{
+	return atomic_load(&needle_seen[i]);
+}
+
+/* Tick n times, the held clock moving by us before each. */
+static int tick_held(rr_server_t *srv, int n, uint64_t us)
+{
+	for (int t = 0; t < n; t++) {
+		rr_server_test_clock_advance(us);
+		CHECK(rr_server_tick(srv) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* Tick until the topic change at index settles, 10 ms of held time and 1 ms of real time a step. */
+static int held_settle(rr_server_t *srv, uint64_t index, uint32_t id)
+{
+	for (int t = 0; t < 3000 && !rr_server_topic_settled(srv, index, id); t++) {
+		CHECK(tick_held(srv, 1, 10000) == 0);
+		rr_clock_sleep_ms(1);
+	}
+
+	CHECK(rr_server_topic_settled(srv, index, id));
+	return 0;
+}
+
+static uint64_t ckpt_of(rr_server_t *srv)
+{
+	return rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID);
+}
+
+/* Commit one message to the topic of group group_id and run until it is applied. */
+static int commit_in(rr_server_t *srv, uint32_t group_id, uint32_t topic_id, uint64_t seq)
+{
+	static const uint8_t value[1] = {7};
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+	uint64_t last = 0;
+
+	m.topic_id = topic_id;
+	memset(m.rec.idem_key, (int) (seq & 0xffu), RR_IDEM_KEY_BYTES);
+	m.rec.idem_key[1] = (uint8_t) (seq >> 8);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 2;
+	p.txn_seq = seq;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_server_commit(srv, group_id, &p, &last) == RR_OK);
+
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	while (rr_server_applied_index(srv, group_id) < last) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 10000000u);
+	}
+
+	return 0;
+}
+
+/*
+ * The leader proposes no attach while the dropped namesake's files are there, one checkpoint a
+ * second at most: a newer topic waits behind it, an alter of another topic and a publish to
+ * another group go on. Once the delete may run, a group with nothing new to save deletes the
+ * tombstone without a save, and both topics attach in order.
+ */
+static int test_recreate_waits_for_the_drop(void)
+{
+	static rr_config_t cfg;
+	rr_server_topic_spec_t spec = {.name = TOPIC_NAME, .partition_count = 1};
+	rr_server_topic_spec_t second = {.name = "second", .partition_count = 1};
+	rr_server_topic_spec_t bills = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_alter_spec_t al = {.name = "keep",
+	                             .mask = RR_SERVER_ALTER_MAX_MESSAGE,
+	                             .expected_version = 1,
+	                             .max_message_bytes = 8192,
+	                             .confirm_reduction = true};
+	rr_server_t *srv = NULL;
+	uint32_t bid = 0;
+	uint32_t id = 0;
+	uint32_t id2 = 0;
+	uint64_t index = 0;
+	uint64_t create = 0;
+	uint64_t create2 = 0;
+	uint64_t alter = 0;
+	rr_server_test_group_t tg;
+
+	CHECK(start_two(&cfg, &srv) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &bid, &index) == RR_OK && bid == 3);
+	CHECK(run_topic(srv, index, bid) == 0);
+	watch(true);
+	rr_server_test_clock_hold(true);
+	rr_server_test_drop_halt(srv, 3);
+	CHECK(rr_server_topic_drop(srv, TOPIC_NAME, &index) == RR_OK);
+	CHECK(run_topic(srv, index, 1) == 0);
+
+	uint64_t dropped = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+
+	CHECK(tick_held(srv, 20, 1000) == 0);
+	CHECK(ckpt_of(srv) >= dropped && there(TOMB_DIR));
+
+	CHECK(rr_server_topic_create(srv, &spec, &id, &create) == RR_OK && id == 4);
+
+	/* Refused until this node applied the first create. The flusher runs on real time. */
+	rr_status_t cst = RR_ERR_TIMEOUT;
+
+	for (int t = 0; t < 2000 && cst == RR_ERR_TIMEOUT; t++) {
+		CHECK(tick_held(srv, 1, 1000) == 0);
+		rr_clock_sleep_ms(1);
+		cst = rr_server_topic_create(srv, &second, &id2, &create2);
+	}
+
+	CHECK(cst == RR_OK && id2 == 5);
+	cst = RR_ERR_TIMEOUT;
+
+	for (int t = 0; t < 2000 && cst == RR_ERR_TIMEOUT; t++) {
+		CHECK(tick_held(srv, 1, 1000) == 0);
+		rr_clock_sleep_ms(1);
+		cst = rr_server_topic_alter(srv, &al, &alter);
+	}
+
+	CHECK(cst == RR_OK && alter > 0);
+
+	/* 3.5 s of commits keep the group dirty: one save a second at most. */
+	uint64_t ckpt = ckpt_of(srv);
+	int saves = 0;
+
+	for (int t = 0; t < 35; t++) {
+		CHECK(commit_in(srv, RR_GROUP_DEFAULT_ID, 2, 9000u + (uint64_t) t) == 0);
+		CHECK(tick_held(srv, 1, 100000) == 0);
+
+		if (ckpt_of(srv) != ckpt) {
+			ckpt = ckpt_of(srv);
+			saves++;
+		}
+	}
+
+	CHECK(saves >= 2 && saves <= 5);
+	CHECK(rr_server_topic_settled(srv, alter, 2));
+	CHECK(!rr_server_topic_settled(srv, create, id) && !rr_server_topic_settled(srv, create2, id2));
+	CHECK(commit_in(srv, 2, bid, 1) == 0);
+	CHECK(rr_server_test_group(srv, RR_GROUP_DEFAULT_ID, &tg) == RR_OK && tg.applied == tg.commit);
+	CHECK(seen(N_SKIP_START) == 1 && seen(N_SKIP_ERROR) >= 2 && seen(N_SKIP_END) == 0);
+
+	/* Saved past every entry, nothing new: only the release can delete the tombstone. */
+	CHECK(tick_held(srv, 30, 100000) == 0);
+	CHECK(ckpt_of(srv) == rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID) && there(TOMB_DIR));
+	rr_server_test_drop_halt(srv, 0);
+
+	CHECK(held_settle(srv, create, id) == 0 && held_settle(srv, create2, id2) == 0);
+	CHECK(!there(TOMB_DIR) && records_in(TOPIC_DIR) == 0);
+	CHECK(commit_in(srv, RR_GROUP_DEFAULT_ID, id, 1) == 0);
+	CHECK(commit_in(srv, RR_GROUP_DEFAULT_ID, id2, 2) == 0);
+	CHECK(seen(N_SKIP_END) == 1);
+	rr_server_test_clock_hold(false);
+	watch(false);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/*
+ * The folder of a dropped topic cannot be moved aside: a topic made again under its name waits,
+ * and the move is tried again each second; once it works the topic attaches.
+ */
+static int test_recreate_waits_for_a_failed_move(void)
+{
+	static rr_config_t cfg;
+	rr_server_topic_spec_t spec = {.name = TOPIC_NAME, .partition_count = 1};
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	uint64_t index = 0;
+	uint64_t create = 0;
+
+	/* A failed earlier run can leave the folder read-only, and then clean cannot empty it. */
+	if (access(TOPICS "/1", F_OK) == 0) {
+		CHECK(chmod(TOPICS "/1", 0755) == 0);
+	}
+
+	CHECK(start_two(&cfg, &srv) == 0);
+	watch(true);
+	rr_server_test_clock_hold(true);
+
+	/* Run as root, the folder stays writable and the case proves nothing: it fails instead. */
+	CHECK(chmod(TOPICS "/1", 0555) == 0);
+	CHECK(access(TOPICS "/1", W_OK) != 0);
+	CHECK(rr_server_topic_drop(srv, TOPIC_NAME, &index) == RR_OK);
+	CHECK(run_topic(srv, index, 1) == 0);
+	CHECK(tick_held(srv, 20, 1000) == 0);
+	CHECK(there(TOPIC_DIR) && !there(TOMB_DIR));
+	CHECK(rr_server_topic_create(srv, &spec, &id, &create) == RR_OK && id == 3);
+
+	/* The flusher runs on real time: the create applies within the first steps. */
+	for (int t = 0; t < 25; t++) {
+		CHECK(tick_held(srv, 1, 100000) == 0);
+		rr_clock_sleep_ms(2);
+	}
+
+	CHECK(!rr_server_topic_settled(srv, create, id));
+	CHECK(seen(N_MOVE_ERROR) >= 1 && seen(N_MOVE_RETRY) == 0);
+	CHECK(chmod(TOPICS "/1", 0755) == 0);
+
+	CHECK(held_settle(srv, create, id) == 0 && seen(N_MOVE_RETRY) == 1);
+	CHECK(!there(TOMB_DIR) && records_in(TOPIC_DIR) == 0 && records_in(KEEP_DIR) == MESSAGES);
+	rr_server_test_clock_hold(false);
+	watch(false);
+	rr_server_destroy(srv);
+	return 0;
+}
+
+/* The applied index in the saved meta of the default group. */
+static uint64_t meta_applied(void)
+{
+	rr_meta_t m;
+
+	if (rr_meta_load(GROUP_DIR, RR_GROUP_DEFAULT_ID, &m) != RR_OK) {
+		return UINT64_MAX;
+	}
+
+	uint64_t applied = m.applied_index;
+
+	rr_meta_free(&m);
+	return applied;
+}
+
+/*
+ * A group that failed with RR_ERR_CORRUPT is refused at once and closes after its checkpoint, which
+ * waits for its held writers; another group answers meanwhile. A shutdown during the wait saves
+ * and closes it.
+ */
+static int test_failed_close_waits_for_its_checkpoint(void)
+{
+	static rr_config_t cfg;
+	rr_server_topic_spec_t bills = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+
+	for (int shutdown = 0; shutdown <= 1; shutdown++) {
+		rr_server_t *srv = NULL;
+		uint32_t bid = 0;
+		uint64_t index = 0;
+		uint64_t last = 0;
+
+		CHECK(start_two(&cfg, &srv) == 0);
+		CHECK(rr_server_topic_create(srv, &bills, &bid, &index) == RR_OK && bid == 3);
+		CHECK(run_topic(srv, index, bid) == 0);
+		watch(true);
+		rr_server_test_clock_hold(true);
+		rr_server_test_writer_hold(srv, true);
+		CHECK(commit_one(srv, 1, 6000, &last) == RR_OK && run_to(srv, last) == 0);
+
+		uint64_t applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+
+		CHECK(meta_applied() < applied);
+		rr_server_test_fail_group_status(srv, RR_GROUP_DEFAULT_ID, RR_ERR_CORRUPT);
+		CHECK(tick_held(srv, 5, 1000) == 0);
+		CHECK(commit_one(srv, 1, 6001, &last) != RR_OK);
+		CHECK(commit_in(srv, 2, bid, 1) == 0);
+		CHECK(meta_applied() < applied && seen(N_CLOSED) == 0);
+
+		if (shutdown) {
+			rr_server_test_clock_hold(false);
+			watch(false);
+			rr_server_destroy(srv);
+			CHECK(meta_applied() == applied);
+			continue;
+		}
+
+		CHECK(tick_held(srv, 15, 100000) == 0);
+		CHECK(seen(N_CLOSE_WAIT) >= 1 && seen(N_CLOSED) == 0 && meta_applied() < applied);
+		rr_server_test_writer_hold(srv, false);
+		CHECK(tick_held(srv, 20, 1000) == 0);
+		CHECK(seen(N_CLOSED) == 1 && meta_applied() == applied);
+		CHECK(commit_in(srv, 2, bid, 2) == 0);
+		rr_server_test_clock_hold(false);
+		watch(false);
+		rr_server_destroy(srv);
+	}
+
+	return 0;
+}
+
 #endif
 
 int main(void)
@@ -623,6 +969,9 @@ int main(void)
 	CHECK(test_drop_steps() == 0);
 	CHECK(test_drop_after_pending_checkpoint() == 0);
 	CHECK(test_recreate_held() == 0);
+	CHECK(test_recreate_waits_for_the_drop() == 0);
+	CHECK(test_recreate_waits_for_a_failed_move() == 0);
+	CHECK(test_failed_close_waits_for_its_checkpoint() == 0);
 #endif
 	CHECK(test_kill_during_drop() == 0);
 	clean();

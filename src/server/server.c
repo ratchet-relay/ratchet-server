@@ -482,6 +482,21 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 		}
 	}
 
+	/* A failed group stops its store and writers before its consensus, in the close. */
+	while (srv->closing != NULL) {
+		rr_server_group_t *g = srv->closing;
+		rr_status_t st = checkpoint ? rr_server_save_checkpoint(g) : RR_OK;
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("the final checkpoint failed with status %d: the next start replays the "
+			             "log since the last checkpoint",
+			             (int) st);
+		}
+
+		st = rr_server_group_close(g);
+		RR_UNUSED(st);
+	}
+
 	rr_shutdown_step("stopping the log flushers (queued writes reach the disk first)");
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {

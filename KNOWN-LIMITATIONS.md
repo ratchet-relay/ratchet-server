@@ -100,6 +100,42 @@ and a disk read error. Alert on degraded health (`rr_health` exit 6), not only o
 Fix planned: yes. The per-group member commands of V5-5 repair one group without a restart.
 
 
+## A topic made again under a dropped name hides its wait from the health report
+
+What happens: a topic made again under the name of a dropped topic waits, on each node, until the
+files of the dropped topic are deleted there. While it waits, that node applies no later entry of
+the group. After 1 second the node is not electable for the group, and a leader that waits hands
+the group to another voter. The health report still shows the node OK: only the ERROR line each
+second names the wait. The leader picks its successor from the health report, so it can pick a
+voter that waits on the same name. A leader whose only possible successor waits too refuses
+nothing but answers nothing in the group until the delete ends.
+
+Who is affected: an operator who drops a topic and makes a topic of the same name again before
+the drop is settled on every node: a full disk or a folder that cannot be moved or deleted can
+keep a drop from settling.
+
+What to do: watch for the ERROR `a new topic has waited ... s` and fix what it names (the
+folder's permissions, the disk). The wait ends by itself once the files are deleted.
+
+Fix planned: yes, issue 427: a per-group wait in the health report, read by the leader's pick.
+
+
+## A node that waits to apply keeps the group's newer entries in memory
+
+What happens: while a node waits to apply an entry of a data group (a topic made again under a
+dropped name, a stopped extension, a stalled segment write), it still takes and syncs the entries
+committed after it. It keeps each of them in memory until it applies them, so its memory grows by
+the bytes the group commits during the wait. No setting bounds it; the memory counts against
+`max_allocated_memory`.
+
+Who is affected: a node that waits on one group for a long time while that group takes many
+writes.
+
+What to do: fix the cause of the wait (see its ERROR line).
+
+Fix planned: yes, issue 428: bound the memory of a waiting node.
+
+
 ## A very large partition write that finds the disk full holds its group out
 
 What happens: a write of the topic segments that finds the disk full or no memory is kept and

@@ -963,43 +963,57 @@ static int test_unknown_group(void)
 }
 
 /* The log lines of leaders, of contact and of group copies that the tests wait for. */
-static const char *const watch_needles[] = {"group cluster is led by node",
-                                            "group default is led by node",
-                                            "group default lost its leader",
-                                            "no contact with group default, consumers stop (term ",
-                                            "contact with group default is back",
-                                            "its copy is deleted (group = 2)",
-                                            "the copy is kept (group = 2)",
-                                            "cut short is finished (group = 2)",
-                                            "so the group is not opened here",
-                                            "forming: no member list yet",
-                                            "forming: run rr_cluster start-cluster",
-                                            "has no state but is a voting member",
-                                            "holding a member list of",
-                                            "joins it without a vote (group = 1)",
-                                            "joins it without a vote (group = 0)",
-                                            "it sent a message that was refused",
-                                            "it is not a peer that dials this node",
-                                            "it is linked and added without a vote",
-                                            "lists node 91 (",
-                                            "lists node 92 (",
-                                            "lists node 93 (",
-                                            "lists node 94 (",
-                                            "the cluster has 0 voters",
-                                            "at or below min_voters = 3: it tolerates 1 node",
-                                            "on a committed log entry",
-                                            "is a voting member with no state yet",
-                                            "so the group is held out on this node until rrd",
-                                            "the consensus of a running group failed",
-                                            "failed a write or sync and takes no more entries",
-                                            "log write failed, status",
-                                            "found the disk full and takes no entries on this",
-                                            "a new log file found the disk full",
-                                            "takes entries again after",
-                                            "; it hands the group to node",
-                                            "so the group applies no entry on this node",
-                                            "take writes again after",
-                                            "and the failure does not clear while rrd runs"};
+static const char *const watch_needles[] = {
+    "group cluster is led by node",
+    "group default is led by node",
+    "group default lost its leader",
+    "no contact with group default, consumers stop (term ",
+    "contact with group default is back",
+    "its copy is deleted (group = 2)",
+    "the copy is kept (group = 2)",
+    "cut short is finished (group = 2)",
+    "so the group is not opened here",
+    "forming: no member list yet",
+    "forming: run rr_cluster start-cluster",
+    "has no state but is a voting member",
+    "holding a member list of",
+    "joins it without a vote (group = 1)",
+    "joins it without a vote (group = 0)",
+    "it sent a message that was refused",
+    "it is not a peer that dials this node",
+    "it is linked and added without a vote",
+    "lists node 91 (",
+    "lists node 92 (",
+    "lists node 93 (",
+    "lists node 94 (",
+    "the cluster has 0 voters",
+    "at or below min_voters = 3: it tolerates 1 node",
+    "on a committed log entry",
+    "is a voting member with no state yet",
+    "so the group is held out on this node until rrd",
+    "the consensus of a running group failed",
+    "failed a write or sync and takes no more entries",
+    "log write failed, status",
+    "found the disk full and takes no entries on this",
+    "a new log file found the disk full",
+    "takes entries again after",
+    "; it hands the group to node",
+    "so the group applies no entry on this node",
+    "take writes again after",
+    "and the failure does not clear while rrd runs",
+    "a new topic waits until the files of its dropped",
+    "for the files of its dropped namesake to be deleted, so",
+    "the new topic opens after",
+    "group closed (group = 2)",
+    "still waits for its checkpoint after",
+    "the held topic attach is no longer the next entry"};
+/* Indexes of the needles of the held attach and the failed close. */
+#define W_HOLD_START 37
+#define W_HOLD_ERROR 38
+#define W_HOLD_END 39
+#define W_CLOSED_2 40
+#define W_CLOSE_WAIT 41
+#define W_HOLD_STALE 42
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -12937,8 +12951,8 @@ static uint32_t folder_topic_id(int i, const char *name)
 
 /*
  * A follower whose writers are held applies a drop without them: its folder stays until they pass
- * the drop. A topic made again under the name meanwhile finishes that drop first, so every node
- * ends with the new topic's files only and no tombstone.
+ * the drop. A topic made again under the name meanwhile waits on that follower until the drop
+ * ends, so every node ends with the new topic's files only and no tombstone.
  */
 static int topic_drop_follower_held(void)
 {
@@ -12971,10 +12985,13 @@ static int topic_drop_follower_held(void)
 	tick_for(500);
 	CHECK(!folder_gone(f, "orders") && folder_gone(f, ".dropped-1"));
 
-	CHECK(new_topic(&spec, &id, &last) == 0 && id == 2);
-	CHECK(wait_applied(last, 15000) == 0);
-	CHECK(all_have_topic("orders", 2) == 0);
+	cl = cluster_leader();
+	CHECK(cl >= 0 && rr_server_topic_create(srv[cl], &spec, &id, &last) == RR_OK && id == 2);
+	tick_for(500);
+	CHECK(!rr_server_topic_settled(srv[f], last, id) && folder_gone(f, ".dropped-1"));
 	rr_server_test_writer_hold(srv[f], false);
+	CHECK(wait_topic(id, &last) == 0);
+	CHECK(all_have_topic("orders", 2) == 0);
 	CHECK(commit_msg(leader, id, 60, 600, &last) == 0);
 	CHECK(wait_applied(last, 15000) == 0);
 	tick_for(500);
@@ -12989,6 +13006,280 @@ static int topic_drop_follower_held(void)
 	return 0;
 }
 
+/* Step until every running node but f settled the topic change at index, f excluded. */
+static int settle_except(int f, uint64_t index, uint32_t id)
+{
+	uint64_t end = now_ms() + rrt_ms(20000);
+	int all = 0;
+
+	while (!all) {
+		CHECK(now_ms() < end && step() == 0);
+		all = 1;
+
+		for (int i = 0; i < NODES; i++) {
+			if (i != f && srv[i] != NULL && !rr_server_topic_settled(srv[i], index, id)) {
+				all = 0;
+			}
+		}
+	}
+
+	return 0;
+}
+
+/* Step until node f settled the topic change at index. */
+static int settle_on(int f, uint64_t index, uint32_t id)
+{
+	for (uint64_t end = now_ms() + rrt_ms(30000); !rr_server_topic_settled(srv[f], index, id);) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	return 0;
+}
+
+/*
+ * The default group has "orders" and "keep" with messages. Node *f, a follower, stops the drop of
+ * "orders" at halt; then "orders" is made again: the other nodes attach it, *f holds the attach.
+ */
+static int recreate_setup(uint32_t halt, int *f, uint32_t *id, uint64_t *create, int *l)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_topic_spec_t keep = {.name = "keep", .partition_count = 1};
+	uint64_t last = 0;
+	uint64_t drop = 0;
+	uint32_t kid = 0;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(l) == 0);
+	CHECK(new_topic(&spec, id, &last) == 0 && new_topic(&keep, &kid, &last) == 0);
+
+	for (uint8_t k = 0; k < 4; k++) {
+		CHECK(commit_msg(*l, *id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	*f = (*l + 1) % NODES;
+	rr_server_test_drop_halt(srv[*f], halt);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_topic_drop(srv[cl], "orders", &drop) == RR_OK);
+	CHECK(wait_topic(*id, &drop) == 0);
+	tick_for(500);
+	CHECK(!folder_gone(*f, ".dropped-1"));
+	watch_start();
+	cl = cluster_leader();
+	CHECK(cl >= 0 && rr_server_topic_create(srv[cl], &spec, id, create) == RR_OK);
+	CHECK(settle_except(*f, *create, *id) == 0);
+	CHECK(!rr_server_topic_settled(srv[*f], *create, *id) && seen(W_HOLD_START, 1));
+	return 0;
+}
+
+/*
+ * A follower holds the attach of a topic made again while the drop of its namesake is not done
+ * there: it syncs the entries after it and applies none, takes no lead once held for 1 s, and
+ * catches up once the tombstone goes. Its checkpoint is past the drop and nothing is new, so only
+ * the release deletes the tombstone.
+ */
+static int test_recreate_held_on_a_follower(void)
+{
+	static rr_server_test_group_t t;
+	static ask_t a;
+	rr_net_leader_transfer_t m = {.request_id = 91};
+	uint32_t id = 0;
+	uint32_t kid = 0;
+	uint64_t create = 0;
+	uint64_t last = 0;
+	int l = -1;
+	int f = -1;
+
+	hold_clock();
+	CHECK(recreate_setup(3, &f, &id, &create, &l) == 0);
+	CHECK(rr_server_topic_find(srv[l], "keep", &kid) == RR_OK);
+
+	for (uint8_t k = 0; k < 4; k++) {
+		CHECK(commit_except(l, 1, kid, (uint8_t) (20u + k), f, &last) == 0);
+	}
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_test_group(srv[f], 1, &t) != RR_OK || t.synced < last;) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	CHECK(t.applied < last && !rr_server_topic_settled(srv[f], create, id));
+	tick_for(1500);
+
+	/* Held for more than 1 s: a transfer to it ends in no election. */
+	m.port = ports[f];
+	snprintf(m.host, sizeof(m.host), "127.0.0.1");
+	snprintf(m.group, sizeof(m.group), "default");
+	a.type = RR_NET_FRAME_LEADER_TRANSFER;
+	CHECK(rr_net_leader_transfer_encode(&m, a.body, &a.len) == RR_OK);
+	CHECK(ask(l, "admin", &a) == 0);
+
+	/* A leader that holds hands the group off again within 1 s: watch every step. */
+	for (int n = 0; n < 3000; n++) {
+		CHECK(step() == 0 && !rr_server_is_leader(srv[f], RR_GROUP_DEFAULT_ID));
+	}
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_checkpoint_index(srv[f], 1) != rr_server_applied_index(srv[f], 1);) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	CHECK(!folder_gone(f, ".dropped-1"));
+	rr_server_test_drop_halt(srv[f], 0);
+	CHECK(settle_on(f, create, id) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     rr_server_applied_index(srv[f], RR_GROUP_DEFAULT_ID) < last;) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	CHECK(folder_gone(f, ".dropped-1"));
+	watch_stop();
+	CHECK(seen(W_HOLD_ERROR, 1) && seen(W_HOLD_END, 1));
+	CHECK(atomic_load(&watch_seen[W_HOLD_STALE]) == 0);
+	return 0;
+}
+
+/*
+ * A follower that crashes while it holds the attach replays the drop and the attach, holds again,
+ * and ends with the same topic as the others.
+ */
+static int test_recreate_held_over_a_restart(void)
+{
+	uint32_t id = 0;
+	uint64_t create = 0;
+	uint64_t last = 0;
+	int l = -1;
+	int f = -1;
+
+	hold_clock();
+	CHECK(recreate_setup(2, &f, &id, &create, &l) == 0);
+	tick_for(200);
+
+	int starts = atomic_load(&watch_seen[W_HOLD_START]);
+
+	/* A clean stop saves past the drop, and the start then sweeps the tombstone. */
+	rr_server_test_crash_close(srv[f]);
+	srv[f] = NULL;
+	CHECK(rr_server_create(&cfgs[f], &srv[f]) == RR_OK);
+	rr_server_test_drop_halt(srv[f], 2);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !seen(W_HOLD_START, (uint64_t) starts + 1u);) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	tick_for(1000);
+	CHECK(!rr_server_topic_settled(srv[f], create, id) && !folder_gone(f, ".dropped-1"));
+	rr_server_test_drop_halt(srv[f], 0);
+	CHECK(settle_on(f, create, id) == 0);
+	CHECK(wait_leader(&l) == 0 && commit_msg(l, id, 9, 900, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(500);
+	watch_stop();
+	CHECK(folder_gone(f, ".dropped-1") && folder_topic_id(f, "orders") == id);
+	CHECK(all_have_topic("orders", id) == 0);
+	return 0;
+}
+
+/*
+ * The lead moves to a node that holds the attach: after 1 s it hands the group on, logs an ERROR
+ * each second while it holds, and clears with an INFO once the tombstone goes.
+ */
+static int test_recreate_hold_hands_off(void)
+{
+	uint32_t id = 0;
+	uint64_t create = 0;
+	uint64_t at = 0;
+	int l = -1;
+	int f = -1;
+	int nl = -1;
+
+	hold_clock();
+	CHECK(recreate_setup(3, &f, &id, &create, &l) == 0);
+
+	/* Each step moves a held clock by 1 ms. */
+	uint64_t from = clock_held ? steps : now_ms();
+
+	CHECK(transfer_default(f) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     leader_count(&nl) != 1 || nl == f || !seen(33, 1);) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	CHECK(rr_server_topic_settled(srv[nl], create, id));
+	tick_for(2500);
+	CHECK(!rr_server_topic_settled(srv[f], create, id));
+	rr_server_test_drop_halt(srv[f], 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !seen(W_HOLD_END, 1);) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	uint64_t held_s = ((clock_held ? steps : now_ms()) - from) / 1000u;
+	int errors = atomic_load(&watch_seen[W_HOLD_ERROR]);
+
+	CHECK(settle_on(f, create, id) == 0);
+	CHECK(wait_leader(&nl) == 0 && commit_msg(nl, id, 9, 900, &at) == 0);
+	CHECK(wait_applied(at, 15000) == 0);
+	watch_stop();
+	CHECK(errors >= 2 && (uint64_t) errors + 1u >= held_s && (uint64_t) errors <= held_s + 1u);
+	CHECK(atomic_load(&watch_seen[W_HOLD_STALE]) == 0);
+	return 0;
+}
+
+/*
+ * A data group fails with RR_ERR_CORRUPT on one node while its writers are held: it waits there
+ * for its checkpoint. A delete of the group through the cluster group closes it first and removes
+ * its files; the node goes on serving.
+ */
+static int failed_close_then_group_delete(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	rr_server_topic_spec_t plain = {.name = "plain", .partition_count = 1};
+	uint64_t index = 0;
+	uint64_t at = 0;
+	uint32_t bills = 0;
+	uint32_t plain_id = 0;
+	int leader = -1;
+	int g2 = -1;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&plain, &plain_id, &index) == 0);
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+
+	int x = (g2 + 1) % NODES;
+
+	watch_start();
+	rr_server_test_writer_hold(srv[x], true);
+	CHECK(commit_group(g2, bills, 2) == 0);
+	rr_server_test_fail_group_status(srv[x], 2, RR_ERR_CORRUPT);
+	tick_for(1500);
+	CHECK(seen(W_CLOSE_WAIT, 1) && atomic_load(&watch_seen[W_CLOSED_2]) == 0 && group_files(x));
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0 && rr_server_topic_drop(srv[cl], "bills", &index) == RR_OK);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000);
+	     group_files(0) || group_files(1) || group_files(2);) {
+		CHECK(now_ms() < end && step() == 0);
+	}
+
+	/* Every node closed its copy, x while its writers are still held. */
+	CHECK(atomic_load(&watch_seen[W_CLOSED_2]) == NODES);
+	rr_server_test_writer_hold(srv[x], false);
+	tick_for(500);
+	CHECK(wait_leader(&leader) == 0 && commit_in(leader, 1, plain_id, 3, &at) == 0);
+	watch_stop();
+	return 0;
+}
+
 /* A case again with writer threads: each partition's runs go to its writer. */
 static int with_writers(uint32_t n, int (*fn)(void))
 {
@@ -12998,6 +13289,11 @@ static int with_writers(uint32_t n, int (*fn)(void))
 
 	writer_threads = 0;
 	return st;
+}
+
+static int test_failed_close_then_group_delete(void)
+{
+	return with_writers(2, failed_close_then_group_delete);
 }
 
 static int test_cluster_writers_3(void)
@@ -13084,6 +13380,10 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(retention_leader_held),
     RRT_CASE(topic_drop_writers_3),
     RRT_HOOK_CASE(topic_drop_follower_held),
+    RRT_HOOK_CASE(recreate_held_on_a_follower),
+    RRT_HOOK_CASE(recreate_held_over_a_restart),
+    RRT_HOOK_CASE(recreate_hold_hands_off),
+    RRT_HOOK_CASE(failed_close_then_group_delete),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(stale_copy),
     RRT_HOOK_CASE(stale_copy_learner),

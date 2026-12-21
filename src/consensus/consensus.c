@@ -187,7 +187,7 @@ rr_status_t rr_consensus_create(const rr_consensus_config_t *cfg, rr_consensus_t
 
 	raft_cbs_t cbs;
 
-	rr_cons_callbacks(&cbs, cfg->ops.send != NULL);
+	rr_cons_callbacks(&cbs, cfg->ops.send != NULL, cfg->ops.apply_ready != NULL);
 	raft_set_callbacks(c->raft, &cbs, c);
 	raft_set_random_seed(c->raft, cfg->random_seed ^
 	                                  ((uint64_t) (uint32_t) cfg->node_id * 0x9E3779B97F4A7C15ull));

@@ -13,9 +13,13 @@
 #include "ratchet/server/server.h"
 #include "ratchet/storage/extblob.h"
 #include "server_client_internal.h"
+#include "server_clock_internal.h"
 #include "server_state_internal.h"
 
 #define TOPIC_PATH_MAX (RR_PATH_MAX + RR_TOPIC_NAME_MAX + 48)
+
+/* A held or skipped attach: after this long not electable, then an ERROR and a retry each time. */
+#define ATTACH_HOLD_WARN_US 1000000u
 
 bool rr_server_topic_dropping(const rr_server_group_t *g, uint32_t topic_id)
 {
@@ -228,31 +232,16 @@ rr_status_t rr_server_drop_topic(void *ctx, const rr_topic_def_t *def, uint64_t 
 	return RR_OK;
 }
 
-rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t index)
+/* Rename the folder of the dropped topic named name to its tombstone folder, then sync the parent.
+ */
+static rr_status_t move_aside(const rr_server_group_t *g, const char *name, uint32_t topic_id)
 {
-	rr_server_group_t *g = ctx;
-	uint32_t halt = 0;
-	size_t ti = 0;
-
-#ifdef RR_TEST_HOOKS
-	halt = atomic_load(&g->srv->test_drop_halt);
-#endif
-	close_writers(g, def->topic_id);
-
-	while (ti < g->tomb_count && g->tombs[ti].topic_id != def->topic_id) {
-		ti++;
-	}
-
-	if (halt == 1) {
-		return RR_OK;
-	}
-
 	char dir[TOPIC_PATH_MAX];
 	char tomb[TOPIC_PATH_MAX];
-	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
+	rr_status_t st = rr_server_topic_dir(g, name, dir, sizeof(dir));
 
 	if (st == RR_OK) {
-		st = rr_srvtomb_path(g, def->topic_id, tomb, sizeof(tomb));
+		st = rr_srvtomb_path(g, topic_id, tomb, sizeof(tomb));
 	}
 
 	if (st != RR_OK) {
@@ -273,16 +262,47 @@ rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t 
 		st = RR_OK;
 	}
 
+	return st;
+}
+
+rr_status_t rr_server_drop_files(void *ctx, const rr_topic_def_t *def, uint64_t index)
+{
+	rr_server_group_t *g = ctx;
+	uint32_t halt = 0;
+	size_t ti = 0;
+
+#ifdef RR_TEST_HOOKS
+	halt = atomic_load(&g->srv->test_drop_halt);
+#endif
+	close_writers(g, def->topic_id);
+
+	while (ti < g->tomb_count && g->tombs[ti].topic_id != def->topic_id) {
+		ti++;
+	}
+
+	if (halt == 1) {
+		return RR_OK;
+	}
+
+	rr_status_t st = move_aside(g, def->name, def->topic_id);
+
 	if (st != RR_OK) {
-		RR_LOG_ERROR("cannot move the folder of a dropped topic aside, status %d: it stays until "
-		             "the next start (topic_id = %u, dropped at log index %llu, data_dir = %s)",
+		RR_LOG_ERROR("cannot move the folder of a dropped topic aside, status %d: it is tried "
+		             "again each second while a new topic of that name waits, and at the next "
+		             "start (topic_id = %u, dropped at log index %llu, data_dir = %s)",
 		             (int) st, (unsigned) def->topic_id, (unsigned long long) index,
 		             g->srv->cfg.global.data_dir);
+
+		if (ti < g->tomb_count) {
+			g->tombs[ti].move_failed = true;
+		}
+
 		return st;
 	}
 
 	if (ti < g->tomb_count) {
 		g->tombs[ti].moved = true;
+		g->tombs[ti].move_failed = false;
 	}
 
 	/* A deleted group: no checkpoint names the topic any more, so its files go now. */
@@ -375,38 +395,152 @@ void rr_srvtomb_saved(rr_server_group_t *g, uint64_t saved_index)
 	}
 }
 
-rr_status_t rr_srvtomb_settle(rr_server_group_t *g, const char *name)
+bool rr_srvtomb_blocks(const rr_server_group_t *g, const char *name)
 {
-	size_t i = 0;
-
-	while (i < g->tomb_count && strcmp(g->tombs[i].name, name) != 0) {
-		i++;
-	}
-
-	if (i == g->tomb_count) {
-		return RR_OK;
-	}
-
-	uint32_t topic_id = g->tombs[i].topic_id;
-	rr_status_t st = rr_apply_store_drain(g->replay.apply);
-
-	if (st == RR_OK) {
-		st = rr_server_save_checkpoint(g);
-	}
-
-	for (i = 0; st == RR_OK && i < g->tomb_count; i++) {
+	for (size_t i = 0; i < g->tomb_count; i++) {
 		if (strcmp(g->tombs[i].name, name) == 0) {
-			st = RR_ERR_EXISTS;
+			return true;
 		}
 	}
 
-	if (st != RR_OK) {
-		RR_LOG_ERROR("a topic cannot be made again before the files of its dropped namesake are "
-		             "deleted, status %d (dropped topic_id = %u, data_dir = %s)",
-		             (int) st, (unsigned) topic_id, g->srv->cfg.global.data_dir);
+	return false;
+}
+
+void rr_srvtomb_release(rr_server_group_t *g)
+{
+	rr_srvtomb_saved(g, g->replay.meta.applied_index);
+}
+
+static const rr_srvtomb_t *tomb_of(const rr_server_group_t *g, uint32_t topic_id)
+{
+	for (size_t i = 0; i < g->tomb_count; i++) {
+		if (g->tombs[i].topic_id == topic_id) {
+			return &g->tombs[i];
+		}
 	}
 
-	return st;
+	return NULL;
+}
+
+static void retry_moves(rr_server_group_t *g)
+{
+	for (size_t i = 0; i < g->tomb_count; i++) {
+		rr_srvtomb_t *t = &g->tombs[i];
+
+		if (!t->move_failed) {
+			continue;
+		}
+
+		rr_status_t st = move_aside(g, t->name, t->topic_id);
+
+		if (st != RR_OK) {
+			RR_LOG_ERROR("cannot move the folder of a dropped topic aside, status %d: it is tried "
+			             "again each second while a new topic of that name waits, and at the next "
+			             "start (topic_id = %u, dropped at log index %llu, data_dir = %s)",
+			             (int) st, (unsigned) t->topic_id, (unsigned long long) t->index,
+			             g->srv->cfg.global.data_dir);
+			continue;
+		}
+
+		t->moved = true;
+		t->move_failed = false;
+		g->ckpt_now = true;
+		RR_LOG_INFO("the folder of a dropped topic is moved aside after a retry (topic_id = %u, "
+		            "group = %u)",
+		            (unsigned) t->topic_id, (unsigned) g->id);
+	}
+}
+
+static void hold_error(rr_server_group_t *g, uint64_t now)
+{
+	const struct rr_server *srv = g->srv;
+	const rr_srvtomb_t *t = tomb_of(g, g->attach_hold_tomb);
+	char note[128];
+
+	note[0] = '\0';
+
+	if (rr_consensus_is_leader(g->consensus)) {
+		int32_t to = rr_srvfull_hand_off(g);
+
+		if (to >= 0) {
+			snprintf(note, sizeof(note), "; it hands the group to node %d", (int) to);
+		} else {
+			snprintf(note, sizeof(note),
+			         "; it leads the group and no other voter is healthy and caught up to "
+			         "take over, so writes wait");
+		}
+	}
+
+	if (t == NULL) {
+		return;
+	}
+
+	RR_LOG_ERROR("a new topic has waited %llu s %s, so group %s applies no entry on this node%s "
+	             "(group id = %u, topic = %s, dropped topic_id = %u, data_dir = %s)",
+	             (unsigned long long) ((now - g->attach_hold_since_us) / 1000000u),
+	             t->move_failed ? "because the folder of its dropped namesake cannot be moved aside"
+	                            : "for the files of its dropped namesake to be deleted",
+	             rr_server_group_name(srv, g->id), note, (unsigned) g->id, t->name,
+	             (unsigned) t->topic_id, srv->cfg.global.data_dir);
+}
+
+static void skip_error(const rr_server_group_t *g, uint64_t now)
+{
+	const struct rr_server *srv = g->srv;
+	const rr_srvtomb_t *t = tomb_of(g, g->attach_skip_tomb);
+
+	if (t == NULL) {
+		return;
+	}
+
+	RR_LOG_ERROR("a new topic has waited %llu s %s, so it is not attached yet (group id = %u, "
+	             "topic = %s, dropped topic_id = %u, data_dir = %s)",
+	             (unsigned long long) ((now - g->attach_skip_since_us) / 1000000u),
+	             t->move_failed ? "because the folder of its dropped namesake cannot be moved aside"
+	                            : "for the files of its dropped namesake to be deleted",
+	             (unsigned) g->id, t->name, (unsigned) t->topic_id, srv->cfg.global.data_dir);
+}
+
+void rr_srvtomb_hold_tick(rr_server_group_t *g)
+{
+	uint64_t now = 0;
+
+	if ((!g->attach_hold && !g->attach_skip) || rr_srvclock_us(&now) != RR_OK) {
+		return;
+	}
+
+	if (g->attach_skip && !rr_consensus_is_leader(g->consensus)) {
+		g->attach_skip = false;
+		g->attach_skip_since_us = 0;
+		g->attach_skip_warn_us = 0;
+		g->attach_skip_tomb = 0;
+	}
+
+	if (g->attach_hold && !g->attach_stuck &&
+	    now - g->attach_hold_since_us >= ATTACH_HOLD_WARN_US) {
+		g->attach_stuck = true;
+		rr_server_ext_sync(g);
+	}
+
+	bool hold_due = g->attach_hold && now - g->attach_hold_warn_us >= ATTACH_HOLD_WARN_US;
+	bool skip_due = g->attach_skip && now - g->attach_skip_warn_us >= ATTACH_HOLD_WARN_US;
+
+	if (!hold_due && !skip_due) {
+		return;
+	}
+
+	retry_moves(g);
+	g->ckpt_now = true;
+
+	if (hold_due) {
+		g->attach_hold_warn_us = now;
+		hold_error(g, now);
+	}
+
+	if (skip_due) {
+		g->attach_skip_warn_us = now;
+		skip_error(g, now);
+	}
 }
 
 rr_status_t rr_srvtomb_restore(rr_server_group_t *g, const rr_topic_def_t *def)
