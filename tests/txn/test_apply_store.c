@@ -106,6 +106,14 @@ static _Thread_local uint32_t split_role;
 static _Atomic uint32_t rolls_made;
 static _Atomic uint32_t rolls_taken;
 
+/* new_apply gives the store test_save: it counts the calls and keeps the topic of the image. */
+static bool with_save;
+static _Atomic uint32_t saves;
+static _Atomic int save_st;
+static _Atomic bool saved_on_caller;
+static _Thread_local bool on_caller;
+static rr_meta_t saved_image;
+
 static rr_status_t rm_visit(const char *name, void *ctx);
 
 static void rm_tree(const char *path)
@@ -319,19 +327,64 @@ static void on_wake(void *ctx)
 	atomic_fetch_add(&wakes, 1u);
 }
 
+static rr_status_t test_save(void *ctx, const rr_meta_t *image)
+{
+	const rr_meta_topic_t *t = rr_meta_find_topic(image, TOPIC);
+	rr_status_t st = (rr_status_t) atomic_load(&save_st);
+
+	RR_UNUSED(ctx);
+	atomic_fetch_add(&saves, 1u);
+	atomic_store(&saved_on_caller, on_caller);
+	rr_meta_free(&saved_image);
+	rr_meta_init(&saved_image, image->group_id);
+	saved_image.applied_index = image->applied_index;
+
+	if (st == RR_OK && t != NULL) {
+		st = rr_meta_set_topic(&saved_image, TOPIC, t->next_seq, t->partition_count,
+		                       t->next_offsets);
+	}
+
+	if (st == RR_OK && t != NULL) {
+		st = rr_meta_set_topic_active_bytes(&saved_image, TOPIC, t->active_bytes,
+		                                    t->partition_count);
+	}
+
+	return st;
+}
+
+static void save_reset(rr_status_t st)
+{
+	with_save = true;
+	atomic_store(&saves, 0u);
+	atomic_store(&save_st, (int) st);
+	atomic_store(&saved_on_caller, false);
+	rr_meta_free(&saved_image);
+	rr_meta_init(&saved_image, GROUP);
+}
+
 #ifdef RR_TEST_HOOKS
 static rr_apply_t *step_apply; /* armed: the next step of its store begins a checkpoint */
 static const rr_txlog_entry_t *step_entry;
 static uint64_t step_index;
 static rr_status_t step_begin_st;
 static rr_status_t step_entry_st;
+static rr_apply_t *answer_apply; /* armed: its store's next drain answer follows a begin */
 
-/* Once, between the due directives and the next entry: a checkpoint, then the entry after it. */
+/*
+ * Once, between the due directives and the next entry: a checkpoint, then the entry after it. Or
+ * once, before a drain is answered: a checkpoint.
+ */
 static void test_step(void *ctx, int where)
 {
-	rr_apply_t *a = step_apply;
+	rr_apply_t *a = where == 0 ? step_apply : answer_apply;
 
-	if (ctx != &app || where != 0 || a == NULL) {
+	if (ctx != &app || a == NULL) {
+		return;
+	}
+
+	if (where == 1) {
+		answer_apply = NULL;
+		step_begin_st = rr_apply_checkpoint_begin(a, &step_index);
 		return;
 	}
 
@@ -429,6 +482,11 @@ static int new_apply(side_t *s, uint8_t *buf, const mode_t *m, const rr_topic_de
 		    .count = m->writers, .manual = m->manual, .wake = on_wake, .ctx = s};
 		rr_apply_store_config_t sc = {
 		    .manual = m->manual, .ring_entries = m->ring, .wake = on_wake, .ctx = s};
+
+		if (with_save) {
+			sc.save = test_save;
+			sc.save_ctx = s;
+		}
 
 #ifdef RR_TEST_HOOKS
 		wc.test_fail = test_fail;
@@ -893,6 +951,277 @@ static int test_checkpoint(void)
 }
 
 /*
+ * A checkpoint begun at 10 with the store behind and 5 entries after it is saved once, by the
+ * store, before the drain returns: the image holds entry 10, and finish hands it over. With manual
+ * writers nothing is handed over before the drain.
+ */
+static int test_checkpoint_saved_on_the_store(void)
+{
+	for (size_t mi = 0; mi < MODE_COUNT; mi++) {
+		rr_topic_def_t d = make_def(4, 128u * KB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		rr_meta_t mr;
+		rr_meta_t mw;
+		uint64_t index = 0;
+		bool ready = false;
+
+		CHECK(setup() == 0);
+		save_reset(RR_OK);
+		CHECK(new_apply(&ref, ref_buf, NULL, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, &modes[mi], &d, &w) == 0);
+		CHECK(apply_range(r, w, 2, 11) == 0);
+		rr_meta_init(&mr, GROUP);
+		rr_meta_init(&mw, GROUP);
+		CHECK(rr_apply_checkpoint(r, &mr) == RR_OK && mr.applied_index == 10);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 10);
+		CHECK(apply_range(NULL, w, 11, 16) == 0);
+
+		if (modes[mi].manual && modes[mi].writers > 0) {
+			CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_ERR_INVALID);
+			CHECK(mw.applied_index == 0 && mw.topic_count == 0 && atomic_load(&saves) == 0u);
+		}
+
+		CHECK(rr_apply_store_drain(w) == RR_OK);
+		CHECK(atomic_load(&saves) == 1u);
+		CHECK(atomic_load(&saved_on_caller) == modes[mi].manual);
+		CHECK(same_checkpoint(&mr, &saved_image, 4) == 0);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK);
+		CHECK(same_checkpoint(&mr, &mw, 4) == 0);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_INVALID);
+		CHECK(atomic_load(&saves) == 1u);
+		rr_meta_free(&mr);
+		rr_meta_free(&mw);
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+	with_save = false;
+	return 0;
+}
+
+/* With manual writers the SYNC is out after the poll and nothing is saved until they synced. */
+static int test_checkpoint_save_waits_for_the_sync(void)
+{
+	rr_topic_def_t d = make_def(4, 128u * KB);
+	rr_apply_t *w;
+	uint64_t index = 0;
+	bool ready = true;
+
+	CHECK(setup() == 0);
+	save_reset(RR_OK);
+	CHECK(new_apply(&app, app_buf, &modes[1], &d, &w) == 0);
+	CHECK(apply_range(NULL, w, 2, 6) == 0);
+	CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 5);
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && !ready);
+	CHECK(rr_apply_store_index(w) == 5 && atomic_load(&saves) == 0u);
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	CHECK(atomic_load(&saves) == 1u && saved_image.applied_index == 5);
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+	rr_apply_destroy(w);
+	clean();
+	with_save = false;
+	return 0;
+}
+
+/*
+ * A failed save fails the checkpoint: poll and finish return it and m is untouched. The store goes
+ * on, and the next checkpoint is saved. A store that failed saves nothing.
+ */
+static int test_checkpoint_save_fails(void)
+{
+	for (size_t mi = 0; mi < MODE_COUNT; mi++) {
+		rr_topic_def_t d = make_def(4, 128u * KB);
+		rr_apply_t *w;
+		rr_meta_t mw;
+		uint64_t index = 0;
+		bool ready = true;
+
+		CHECK(setup() == 0);
+		save_reset(RR_ERR_IO);
+		CHECK(new_apply(&app, app_buf, &modes[mi], &d, &w) == 0);
+		CHECK(apply_range(NULL, w, 2, 6) == 0);
+		rr_meta_init(&mw, GROUP);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 5);
+		CHECK(rr_apply_store_drain(w) == RR_OK && atomic_load(&saves) == 1u);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_IO && !ready);
+		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_ERR_IO);
+		CHECK(mw.applied_index == 0 && mw.topic_count == 0);
+		atomic_store(&save_st, (int) RR_OK);
+		CHECK(apply_range(NULL, w, 6, 9) == 0);
+		CHECK(rr_apply_store_drain(w) == RR_OK && rr_apply_store_index(w) == 8);
+		CHECK(rr_apply_checkpoint(w, &mw) == RR_OK && mw.applied_index == 8);
+		CHECK(atomic_load(&saves) == 2u && saved_image.applied_index == 8);
+		rr_meta_free(&mw);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+#ifdef RR_TEST_HOOKS
+	/* A run below the checkpoint fails and its writer syncs after it: nothing is saved. */
+	{
+		rr_topic_def_t d = make_def(4, 128u * KB);
+		rr_apply_t *w;
+		uint64_t index = 0;
+		bool ready = true;
+
+		CHECK(setup() == 0);
+		save_reset(RR_OK);
+		CHECK(new_apply(&app, app_buf, &modes[1], &d, &w) == 0);
+		CHECK(apply_range(NULL, w, 2, 6) == 0);
+		CHECK(rr_apply_store_drain(w) == RR_OK);
+		atomic_store(&fail_st, (int) RR_ERR_IO);
+		atomic_store(&fail_runs, 1u);
+		CHECK(apply_range(NULL, w, 6, 7) == 0);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 6);
+		CHECK(rr_apply_store_drain(w) == RR_ERR_IO);
+		CHECK(atomic_load(&fail_runs) == 0u && atomic_load(&saves) == 0u);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_IO && !ready);
+		rr_apply_destroy(w);
+		clean();
+	}
+#endif
+
+	with_save = false;
+	return 0;
+}
+
+/*
+ * An abandoned checkpoint that the store holds may still be saved; it is never handed over and is
+ * freed once. A begin over one whose SYNC is out replaces it: only the new one is saved.
+ */
+static int test_checkpoint_abandoned_while_saving(void)
+{
+	rr_topic_def_t d = make_def(4, 128u * KB);
+	rr_apply_t *w;
+	uint64_t index = 0;
+	bool ready = true;
+	rr_mem_stats_t before;
+	rr_mem_stats_t after;
+
+	CHECK(setup() == 0);
+	save_reset(RR_OK);
+	CHECK(new_apply(&app, app_buf, &modes[1], &d, &w) == 0);
+	CHECK(apply_range(NULL, w, 2, 6) == 0);
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	release_written(w);
+	rr_mem_get_stats(RR_MEM_TXN, &before);
+	CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 5);
+	rr_apply_checkpoint_abandon(w);
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	CHECK(atomic_load(&saves) == 1u && saved_image.applied_index == 5);
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_ERR_INVALID);
+	rr_mem_get_stats(RR_MEM_TXN, &after);
+	CHECK(after.used_bytes == before.used_bytes);
+
+	CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 5);
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && !ready);
+
+	/* NOOP entries move the index with no memory that stays. */
+	for (uint64_t n = 6; n < 8; n++) {
+		rr_txlog_entry_t e = entry_of(n, RR_TXLOG_NOOP, NULL, 0);
+
+		CHECK(rr_apply_entry(w, &e) == RR_OK);
+	}
+
+	CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 7);
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	CHECK(atomic_load(&saves) == 2u && saved_image.applied_index == 7);
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+	rr_apply_checkpoint_abandon(w);
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	rr_mem_get_stats(RR_MEM_TXN, &after);
+	CHECK(after.used_bytes == before.used_bytes);
+	rr_apply_destroy(w);
+	clean();
+	with_save = false;
+	return 0;
+}
+
+/*
+ * A stop with a checkpoint pending stores every entry first: the checkpoint is saved once. A stop
+ * while a stalled writer holds the SYNC saves nothing and the checkpoint is not in; once the writer
+ * retries, a writers drain takes its ack and saves on the caller.
+ */
+static int test_checkpoint_stop_pending(void)
+{
+	for (size_t mi = 0; mi < MODE_COUNT; mi++) {
+		rr_topic_def_t d = make_def(4, 128u * KB);
+		rr_apply_t *w;
+		rr_meta_t mw;
+		uint64_t index = 0;
+		bool ready = false;
+
+		CHECK(setup() == 0);
+		save_reset(RR_OK);
+		CHECK(new_apply(&app, app_buf, &modes[mi], &d, &w) == 0);
+		CHECK(apply_range(NULL, w, 2, 11) == 0);
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 10);
+		CHECK(apply_range(NULL, w, 11, 13) == 0);
+		rr_apply_store_stop(w);
+		CHECK(atomic_load(&saves) == 1u && saved_image.applied_index == 10);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+		rr_meta_init(&mw, GROUP);
+		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK && mw.applied_index == 10);
+		CHECK(atomic_load(&saves) == 1u);
+		rr_meta_free(&mw);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+#ifdef RR_TEST_HOOKS
+	/* A stalled writer holds the SYNC: nothing is saved until it retries and a drain takes it. */
+	{
+		rr_topic_def_t d = make_def(1, 64u * MB);
+		rr_apply_t *w;
+		rr_meta_t mw;
+		uint64_t index = 0;
+		bool ready = true;
+
+		CHECK(setup() == 0);
+		save_reset(RR_OK);
+		CHECK(new_apply(&app, app_buf, &modes[3], &d, &w) == 0);
+		atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+		atomic_store(&fail_runs, 1000000u);
+		CHECK(apply_range(NULL, w, 2, 5) == 0);
+
+		for (int i = 0; i < 5000 && rr_apply_store_index(w) < 4u; i++) {
+			rr_clock_sleep_ms(1);
+		}
+
+		CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 4);
+		rr_apply_store_stop(w);
+		CHECK(atomic_load(&saves) == 0u);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && !ready);
+		atomic_store(&fail_runs, 0u);
+
+		/* A stalled writer answers a drain with its status until its retry is due. */
+		rr_status_t st = RR_ERR_NOSPACE;
+
+		for (int i = 0; i < 500 && st == RR_ERR_NOSPACE; i++) {
+			st = rr_apply_writers_drain(w);
+			rr_clock_sleep_ms(st == RR_OK ? 0 : 10);
+		}
+
+		CHECK(st == RR_OK);
+		CHECK(atomic_load(&saves) == 1u && atomic_load(&saved_on_caller));
+		CHECK(saved_image.applied_index == 4);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+		rr_meta_init(&mw, GROUP);
+		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK && mw.applied_index == 4);
+		rr_meta_free(&mw);
+		rr_apply_destroy(w);
+		clean();
+	}
+#endif
+
+	with_save = false;
+	return 0;
+}
+
+/*
  * COMMIT decisions over 3 partitions read their PREPARE on the store into one buffer that their
  * runs share: the files are the reference's and every buffer is freed once, after the last run.
  */
@@ -1125,6 +1454,30 @@ static int test_checkpoint_before_the_next_entry(void)
 		clean();
 	}
 
+	return 0;
+}
+
+/* A checkpoint begun just before the store answers a drain is saved before that drain returns. */
+static int test_checkpoint_drain_order(void)
+{
+	rr_topic_def_t d = make_def(4, 128u * KB);
+	rr_apply_t *w;
+	bool ready = false;
+
+	CHECK(setup() == 0);
+	save_reset(RR_OK);
+	CHECK(new_apply(&app, app_buf, &modes[1], &d, &w) == 0);
+	CHECK(apply_range(NULL, w, 2, 6) == 0);
+	step_index = 0;
+	step_begin_st = RR_ERR_INVALID;
+	answer_apply = w;
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	CHECK(answer_apply == NULL && step_begin_st == RR_OK && step_index == 5);
+	CHECK(atomic_load(&saves) == 1u && saved_image.applied_index == 5);
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+	rr_apply_destroy(w);
+	clean();
+	with_save = false;
 	return 0;
 }
 
@@ -1387,24 +1740,26 @@ static int test_stop_takes_notes(void)
 	CHECK(rr_apply_store_drain(w) == RR_ERR_NOSPACE);
 	CHECK(rr_apply_written_index(w) == 1u);
 
-	/* The held writer rolls a file at every run; the waiting store takes none of its reports. */
+	/*
+	 * The held writer rolls a file at every run; the waiting store takes none of its reports. The
+	 * fixed ring sizes give it the same runs each time: 1,984 rolls, measured.
+	 */
+	const uint32_t held_rolls = 1984u;
 	uint32_t base = atomic_load(&rolls_made);
 	uint32_t taken = atomic_load(&rolls_taken);
-	uint32_t seen = base;
 
 	atomic_store(&hold, false);
 
-	for (int i = 0; i < 300; i++) {
-		rr_clock_sleep_ms(100);
-
-		if (atomic_load(&rolls_made) == seen && seen != base) {
-			break;
-		}
-
-		seen = atomic_load(&rolls_made);
+	for (int i = 0; i < 6000 && atomic_load(&rolls_made) - base < held_rolls; i++) {
+		rr_clock_sleep_ms(5);
 	}
 
-	CHECK(seen - base > 1100u);
+	/* A late roll past the count shows here; a slow runner only waits longer above. */
+	rr_clock_sleep_ms(200);
+
+	uint32_t seen = atomic_load(&rolls_made);
+
+	CHECK(seen - base == held_rolls);
 	CHECK(atomic_load(&rolls_taken) == taken);
 	rr_apply_store_stop(w);
 	CHECK(atomic_load(&rolls_taken) - taken == seen - base);
@@ -1457,22 +1812,31 @@ int main(void)
 
 	int failed = 0;
 
+	on_caller = true;
+	rr_meta_init(&saved_image, GROUP);
 	failed |= test_many_entries();
 	failed |= test_duplicates();
 	failed |= test_drop();
 	failed |= test_checkpoint();
+	failed |= test_checkpoint_saved_on_the_store();
+	failed |= test_checkpoint_save_waits_for_the_sync();
+	failed |= test_checkpoint_save_fails();
+	failed |= test_checkpoint_abandoned_while_saving();
+	failed |= test_checkpoint_stop_pending();
 	failed |= test_decisions();
 	failed |= test_notes_full_and_stop();
 	failed |= test_bursts();
 	failed |= test_written_follows_the_runs();
 #ifdef RR_TEST_HOOKS
 	failed |= test_checkpoint_before_the_next_entry();
+	failed |= test_checkpoint_drain_order();
 	failed |= test_store_failure();
 	failed |= test_stop_fires_pending_events();
 	failed |= test_stall_drain_and_stop();
 	failed |= test_stop_takes_notes();
 #endif
 
+	rr_meta_free(&saved_image);
 	rr_free(values);
 	rr_free(scratch);
 	clean();

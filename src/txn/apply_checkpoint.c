@@ -311,6 +311,15 @@ void rr_apply_ckpt_free(apply_ckpt_t *ck)
 
 void rr_apply_store_ckpt_done(apply_store_t *s, apply_ckpt_t *ck)
 {
+	/* A failed store publishes its status after the reports that set failed: fail it here. */
+	if (ck->acks_left == 0 && ck->status == RR_OK && s->failed) {
+		ck->status = RR_ERR_IO;
+	} else if (ck->acks_left == 0 && ck->status == RR_OK && s->save != NULL) {
+		/* One that a newer begin replaced still has acks out: it is not saved. */
+		ck->status = s->save(s->save_ctx, &ck->cap);
+		ck->saved = ck->status == RR_OK;
+	}
+
 	ck->done = true;
 
 	if (s->running) {
@@ -393,6 +402,10 @@ rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index)
 
 	rr_status_t st = capture_state(a, &ck->cap);
 
+	if (st == RR_OK && a->store.save != NULL && a->topic_ops.checkpoint_fill != NULL) {
+		st = a->topic_ops.checkpoint_fill(a->topic_ops.ctx, &ck->cap);
+	}
+
 	if (st != RR_OK) {
 		rr_apply_ckpt_free(ck);
 		return st;
@@ -460,14 +473,16 @@ rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready)
 
 rr_status_t rr_apply_checkpoint_finish(rr_apply_t *a, rr_meta_t *m)
 {
-	bool ready = false;
-	rr_status_t st = rr_apply_checkpoint_poll(a, &ready);
+	const apply_ckpt_t *ck = a->ckpt;
+	bool ready = ck != NULL && (a->store.running ? ck->returned : ck->done);
+	rr_status_t st = ready ? ck->status : rr_apply_checkpoint_poll(a, &ready);
 
 	if (st == RR_OK && !ready) {
 		return RR_ERR_INVALID;
 	}
 
 	if (st == RR_OK) {
+		RR_ASSERT(a->store.save == NULL || a->ckpt->saved);
 		st = fill_meta(&a->ckpt->cap, m);
 	}
 

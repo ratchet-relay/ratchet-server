@@ -99,6 +99,7 @@ typedef struct apply_ckpt {
 	uint32_t acks_left;
 	rr_status_t status; /* the first failed sync */
 	bool done;          /* the store half: every size is in */
+	bool saved;         /* the store's save returned RR_OK: read after the CKPT note */
 	bool returned;      /* the Raft thread: its CKPT note came */
 } apply_ckpt_t;
 
@@ -298,6 +299,8 @@ typedef struct apply_store {
 	bool woke_notes;         /* the store: notes were posted since it last woke the server */
 	void (*wake)(void *ctx); /* rr_apply_store_config_t.wake */
 	void *wake_ctx;
+	rr_apply_checkpoint_save_fn save; /* rr_apply_store_config_t.save, kept after the stop */
+	void *save_ctx;
 #ifdef RR_TEST_HOOKS
 	void (*test_step)(void *ctx, int where); /* rr_apply_store_config_t.test_step, wake_ctx */
 #endif

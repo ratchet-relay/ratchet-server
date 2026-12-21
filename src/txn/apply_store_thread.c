@@ -301,6 +301,12 @@ static void step(apply_store_t *s)
 		if (s->failed) {
 			fail(s, RR_ERR_IO);
 		}
+#ifdef RR_TEST_HOOKS
+
+		if (s->test_step != NULL) {
+			s->test_step(s->wake_ctx, 1);
+		}
+#endif
 	} while (!answer_drain(s));
 
 	publish(s);
@@ -441,6 +447,8 @@ rr_status_t rr_apply_store_start(rr_apply_t *a, const rr_apply_store_config_t *c
 	s->manual = cfg->manual;
 	s->wake = cfg->wake;
 	s->wake_ctx = cfg->ctx;
+	s->save = cfg->save;
+	s->save_ctx = cfg->save_ctx;
 #ifdef RR_TEST_HOOKS
 	s->test_step = cfg->test_step;
 #endif

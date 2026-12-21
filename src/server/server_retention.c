@@ -129,6 +129,7 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 	rr_server_group_t *g = ctx;
 	rr_ext_detach_event_t ev = {0};
 
+	RR_UNUSED(index);
 	ev.size = (uint32_t) sizeof(ev);
 	ev.topic_id = def->topic_id;
 	ev.partition = part;
@@ -136,12 +137,6 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 	ev.start_us = rr_hooks_active() ? rr_hooks_now_us() : 0;
 	ev.group_id = g->id;
 	ev.group_role = ev.start_us != 0 ? rr_srvext_role(g) : 0u;
-
-	/* A checkpoint begun before the entry names the files this deletes; a later one waited for it.
-	 */
-	if (g->ckpt_pending && g->ckpt_index < index) {
-		rr_server_checkpoint_abandon(g);
-	}
 
 	rr_status_t st = detach_files(g, def, part, floor_offset, &ev);
 

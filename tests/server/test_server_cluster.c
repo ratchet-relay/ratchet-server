@@ -11783,7 +11783,14 @@ static int test_checkpoint_spread(void)
 	uint64_t start = guard_ms();
 
 	rr_server_test_close_group(srv[x], 3);
-	CHECK(next_saved(x, &saved) == 0 && saved == 4);
+	CHECK(next_saved(x, &saved) == 0);
+
+	/* A checkpoint pending at the close is saved as its store stops: the group opens at it. */
+	if (saved == 3) {
+		CHECK(saved_of(x, 3) >= at[3] && next_saved(x, &saved) == 0);
+	}
+
+	CHECK(saved == 4);
 	CHECK(guard_ms() - start < 1000 && saved_of(x, 4) >= at[4]);
 	return 0;
 }

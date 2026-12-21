@@ -670,13 +670,29 @@ uint64_t rr_server_queue_room(const struct rr_server *srv);
 
 /*
  * Sync the segments and save the checkpoint (meta.mta), waiting for the writers; a pending one is
- * abandoned. Raft thread. Logs a failure and returns it: the node keeps running, and the next start
- * replays more of the log.
+ * taken first if its store saved it, else freed. Raft thread. Logs a failure and returns it: the
+ * node keeps running, and the next start replays more of the log.
  */
 rr_status_t rr_server_save_checkpoint(rr_server_group_t *g);
 
-/* Forget the pending checkpoint of g: its state would name files that are about to change. */
+/*
+ * Forget the pending checkpoint of g: its state would name files that are about to change. Its
+ * local cursors count as not saved.
+ */
 void rr_server_checkpoint_abandon(rr_server_group_t *g);
+
+/*
+ * The checkpoint_fill op of a data group (rr_apply_topic_ops_t): captures the members and the
+ * local cursors into the group's state and copies what the apply does not hold into image. Raft
+ * thread. ctx is the group.
+ */
+rr_status_t rr_server_checkpoint_fill(void *ctx, rr_meta_t *image);
+
+/*
+ * The save function of a data group's store (rr_apply_store_config_t.save): writes meta.mta. Store
+ * thread; it reads only the group's id and folder. ctx is the group.
+ */
+rr_status_t rr_server_checkpoint_save(void *ctx, const rr_meta_t *image);
 
 /*
  * Every checkpoint_interval: save the checkpoint, then ask the flusher to delete the log files that

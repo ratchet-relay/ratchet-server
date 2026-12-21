@@ -201,7 +201,8 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	                                  .ext_blob_read = rr_server_ext_blob_read,
 	                                  .ext_state = rr_server_ext_state_cb,
 	                                  .ctx = g,
-	                                  .rolled = rr_server_rolled_segment};
+	                                  .rolled = rr_server_rolled_segment,
+	                                  .checkpoint_fill = rr_server_checkpoint_fill};
 	rr_replay_config_t rcfg = {0};
 
 	rcfg.log = g->log;
@@ -229,7 +230,8 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 			                                  .ctx = srv,
 			                                  .now = rr_srvclock_us};
 
-			rr_apply_store_config_t scfg = {.wake = wake_server, .ctx = srv};
+			rr_apply_store_config_t scfg = {
+			    .wake = wake_server, .ctx = srv, .save = rr_server_checkpoint_save, .save_ctx = g};
 
 #ifdef RR_TEST_HOOKS
 			/* Tests tick the server by hand: the tick stores and writes the queued runs. */

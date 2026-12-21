@@ -3691,6 +3691,82 @@ static int test_checkpoint_abandoned_in_poll(void)
 	return 0;
 }
 
+static unsigned save_count;
+static unsigned saves_at_detach; /* save_count when the detach op last ran */
+
+static rr_status_t count_save(void *ctx, const rr_meta_t *image)
+{
+	RR_UNUSED(ctx);
+	RR_UNUSED(image);
+	save_count++;
+	return RR_OK;
+}
+
+static rr_status_t saves_detach(void *ctx, const rr_topic_def_t *def, uint32_t part, uint64_t floor,
+                                uint64_t index)
+{
+	saves_at_detach = save_count;
+	return fake_detach(ctx, def, part, floor, index);
+}
+
+/*
+ * A checkpoint at 5 and a DETACH at 6 on a manual store: the store saves the checkpoint before the
+ * detach op deletes a file, and finish takes it after. With 3 writers the DETACH goes to writer 0
+ * too, which owns no partition of the topic: its SYNC is taken before the files go.
+ */
+static int test_checkpoint_saved_before_detach(void)
+{
+	static const uint32_t counts[] = {1, 3};
+
+	for (size_t ci = 0; ci < sizeof(counts) / sizeof(counts[0]); ci++) {
+		rr_apply_t *a;
+		rr_apply_topic_ops_t ops = {.open_topic = fake_open, .detach = saves_detach, .ctx = NULL};
+		rr_apply_writers_config_t wc = {.count = counts[ci], .manual = true, .now = writer_now};
+		rr_apply_store_config_t sc = {.manual = true, .save = count_save};
+		rr_topic_def_t d = make_def(1, 2, "orders");
+		rr_txlog_entry_t e = topic_entry(1, &d);
+		uint64_t index = 0;
+		bool ready = false;
+		rr_meta_t m;
+
+		CHECK(new_apply(&a, 0) == 0);
+		rr_apply_set_topic_ops(a, &ops);
+		detach_count = 0;
+		fail_detach = 0;
+		save_count = 0;
+		saves_at_detach = 0;
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		CHECK(rr_apply_writers_start(a, &wc) == RR_OK);
+		CHECK(rr_apply_store_start(a, &sc) == RR_OK);
+
+		for (uint64_t i = 2; i <= 5; i++) {
+			e = kept_commit(i, 1);
+			CHECK(rr_apply_entry(a, &e) == RR_OK);
+		}
+
+		CHECK(rr_apply_checkpoint_begin(a, &index) == RR_OK && index == 5);
+
+		/* Partition 0 alone: with 3 writers its owner is writer 1. */
+		rr_detach_t cut = {.topic_id = 1, .first_seq = 3, .part_count = 2, .floors = {2, 0}};
+
+		e = detach_entry(6, &cut);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		e = kept_commit(7, 1);
+		CHECK(rr_apply_entry(a, &e) == RR_OK);
+		CHECK(rr_apply_store_drain(a) == RR_OK);
+		CHECK(detach_count == 1 && detach_index == 6 && saves_at_detach == 1);
+		CHECK(rr_apply_checkpoint_poll(a, &ready) == RR_OK && ready);
+		rr_meta_init(&m, GROUP);
+		CHECK(rr_apply_checkpoint_finish(a, &m) == RR_OK && m.applied_index == 5);
+		CHECK(save_count == 1);
+		rr_meta_free(&m);
+		rr_apply_destroy(a);
+		clean();
+	}
+
+	return 0;
+}
+
 /*
  * A drop does not wait for the writers: drop_files runs once the last writer of the topic passed
  * the entry, after the rolls of its queued runs are taken without the topic. A DETACH of the topic
@@ -3798,7 +3874,8 @@ int main(void)
 	    test_seal_job_straddler_below() != 0 || test_seal_waiting_files() != 0 ||
 	    test_seal_job_outlives_topic() != 0 || test_writers_add_queued() != 0 ||
 	    test_writers_ext_queued() != 0 || test_writers_detach_waits() != 0 ||
-	    test_writers_drop_waits() != 0 || test_checkpoint_abandoned_in_poll() != 0) {
+	    test_writers_drop_waits() != 0 || test_checkpoint_abandoned_in_poll() != 0 ||
+	    test_checkpoint_saved_before_detach() != 0) {
 		clean();
 		return 1;
 	}

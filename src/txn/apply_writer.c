@@ -198,6 +198,9 @@ static void run_detach(apply_store_t *s, const apply_detach_t *d)
 /* Delete the files of d, or hand d to the Raft thread when a store runs. Takes over d. */
 static void finish_detach(apply_store_t *s, apply_detach_t *d)
 {
+	/* Every writer passed the SYNC of a checkpoint below the detach before its DETACH. */
+	RR_ASSERT(d == NULL || s->ckpt == NULL || s->ckpt->index >= d->index);
+
 	if (s->running) {
 		apply_note_t n = {.kind = (uint8_t) APPLY_NOTE_DETACH};
 
@@ -1143,17 +1146,15 @@ rr_status_t rr_apply_writer_detach(apply_store_t *s, const rr_detach_t *d, uint6
 	dt->index = index;
 	dt->topic_id = d->topic_id;
 	dt->part_count = d->part_count;
-	dt->acks_left = 0;
 	memcpy(dt->floors, d->floors, d->part_count * sizeof(dt->floors[0]));
 
-	for (uint32_t wi = 0; wi < s->writer_count; wi++) {
-		for (uint32_t p = 0; p < d->part_count; p++) {
-			if (d->floors[p] != 0 && writer_of(s, d->topic_id, p) == wi) {
-				dt->acks_left++;
-				break;
-			}
-		}
+	bool floor = false;
+
+	for (uint32_t p = 0; p < d->part_count; p++) {
+		floor = floor || d->floors[p] != 0;
 	}
+
+	dt->acks_left = floor ? s->writer_count : 0;
 
 	if (dt->acks_left == 0 && s->writer_count == 0) {
 		finish_detach(s, dt);
@@ -1185,21 +1186,14 @@ rr_status_t rr_apply_writer_detach(apply_store_t *s, const rr_detach_t *d, uint6
 
 	s->detaches[s->detach_count++] = dt;
 
+	/* Every writer, not only the floor owners: each passes the SYNC of an earlier checkpoint. */
 	for (uint32_t wi = 0; wi < s->writer_count; wi++) {
-		for (uint32_t p = 0; p < d->part_count; p++) {
-			if (d->floors[p] == 0 || writer_of(s, d->topic_id, p) != wi) {
-				continue;
-			}
+		apply_wrun_t item = {
+		    .index = index, .topic_id = d->topic_id, .kind = (uint8_t) APPLY_WRUN_DETACH};
+		rr_status_t st = post_one(s, &s->writers[wi], &item);
 
-			apply_wrun_t item = {
-			    .index = index, .topic_id = d->topic_id, .kind = (uint8_t) APPLY_WRUN_DETACH};
-			rr_status_t st = post_one(s, &s->writers[wi], &item);
-
-			if (st != RR_OK) {
-				return st;
-			}
-
-			break;
+		if (st != RR_OK) {
+			return st;
 		}
 	}
 

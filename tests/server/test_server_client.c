@@ -5253,8 +5253,9 @@ static int read_closing_error(rrt_client_t *c, uint16_t code)
  * the first one left, a cursor behind the cut fails closed, and an open subscription is closed. */
 #ifdef RR_TEST_HOOKS
 /*
- * Retention deletes files while a checkpoint waits for held writers: the checkpoint is dropped, the
- * next one is saved, and the node starts again on what retention left.
+ * Retention deletes files while a checkpoint waits for held writers: the store saves that
+ * checkpoint before the files go, a later one saves the cut, and the node starts again on what
+ * retention left.
  */
 static int test_retention_while_checkpoint_waits(void)
 {
@@ -5290,20 +5291,24 @@ static int test_retention_while_checkpoint_waits(void)
 	rr_server_test_writer_hold(srv[0], false);
 	CHECK(wait_cut() == 0);
 
-	/* The first save after the files went includes the cut: none names a deleted file. */
+	/* A save after the files went holds the cut. */
+	bool cut = false;
 
-	for (int i = 0; i < 5000 && saved_index() == before; i++) {
-		sleep_ms(1);
+	for (int i = 0; i < 5000 && !cut; i++) {
+		rr_meta_t m;
+
+		CHECK(rr_meta_load(GROUP1_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
+
+		const rr_meta_topic_t *t = rr_meta_find_topic(&m, id);
+
+		cut = t != NULL && t->first_seq > 1 && m.applied_index > before;
+		rr_meta_free(&m);
+
+		if (!cut) {
+			sleep_ms(1);
+		}
 	}
 
-	rr_meta_t m;
-
-	CHECK(rr_meta_load(GROUP1_DIR, RR_GROUP_DEFAULT_ID, &m) == RR_OK);
-
-	const rr_meta_topic_t *t = rr_meta_find_topic(&m, id);
-	bool cut = t != NULL && t->first_seq > 1 && m.applied_index != before;
-
-	rr_meta_free(&m);
 	CHECK(cut);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
@@ -11262,6 +11267,41 @@ static int test_real_threads_stop_after_roll(void)
 	return 0;
 }
 
+/*
+ * The store thread saves the checkpoints while a writer is stalled for a few runs: the saved state
+ * moves to the last message once the writer passes them, and a restart reads every message once.
+ */
+static int test_real_threads_checkpoints_with_a_stalled_writer(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+
+	CHECK(real_start(&admin, &user, 1) == 0);
+	CHECK(publish_window(&user, 1, 40, 100) == 0);
+
+	for (int t = 0; t < 500 && real_saved_next() < 40; t++) {
+		sleep_ms(10);
+	}
+
+	CHECK(real_saved_next() == 40);
+	rr_server_test_writer_fail(srv[0], 3, RR_ERR_NOSPACE);
+	CHECK(publish_window(&user, 41, 80, 100) == 0);
+
+	/* Each failed run is tried again a retry interval later. */
+	for (int t = 0; t < 1000 && real_saved_next() < 80; t++) {
+		sleep_ms(10);
+	}
+
+	CHECK(real_saved_next() == 80);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(consume_all("app", 80) == 0);
+	real_end();
+	return 0;
+}
+
 /* The last topic of a group is dropped while publishes to it are in flight: the group goes. */
 static int test_real_threads_group_delete(void)
 {
@@ -11633,6 +11673,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(real_threads_stop_with_queued),
     RRT_HOOK_CASE(real_threads_stop_while_stalled),
     RRT_HOOK_CASE(real_threads_stop_after_roll),
+    RRT_HOOK_CASE(real_threads_checkpoints_with_a_stalled_writer),
     RRT_HOOK_CASE(real_threads_group_delete),
     RRT_HOOK_CASE(real_threads_decision),
     RRT_HOOK_CASE(real_threads_snapshot_install),
