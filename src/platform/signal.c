@@ -70,6 +70,21 @@ rr_status_t rr_signal_start(rr_signal_t *s, rr_signal_fn_t fn, void *ctx)
 		return RR_ERR_IO;
 	}
 
+	/* An inherited SIG_IGN drops a signal before sigwait; blocked, the default action never runs.
+	 */
+	static const int taken[] = {SIGINT, SIGTERM, SIGHUP, WAKE_SIGNAL};
+	struct sigaction dfl;
+
+	memset(&dfl, 0, sizeof(dfl));
+	dfl.sa_handler = SIG_DFL;
+	sigemptyset(&dfl.sa_mask);
+
+	for (size_t i = 0; i < sizeof(taken) / sizeof(taken[0]); i++) {
+		if (sigaction(taken[i], &dfl, NULL) != 0) {
+			return RR_ERR_IO;
+		}
+	}
+
 	if (rr_thread_create(&s->thread, signal_main, s) != RR_OK) {
 		return RR_ERR_IO;
 	}

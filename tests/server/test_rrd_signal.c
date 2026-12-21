@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -199,6 +200,9 @@ static void stop_children(void)
 	}
 }
 
+/* rrd starts with its signals ignored, as a shell's background job starts with SIGINT ignored. */
+static bool g_ignore_signals;
+
 /* Runs rrd with its output in log. A NULL check flag means a normal start. */
 static pid_t spawn(const char *log, const char *conf, const char *datadir, const char *check)
 {
@@ -218,6 +222,12 @@ static pid_t spawn(const char *log, const char *conf, const char *datadir, const
 
 		if (g_hard_files != 0 && setrlimit(RLIMIT_NOFILE, &r) != 0) {
 			_exit(92);
+		}
+
+		if (g_ignore_signals &&
+		    (signal(SIGINT, SIG_IGN) == SIG_ERR || signal(SIGTERM, SIG_IGN) == SIG_ERR ||
+		     signal(SIGHUP, SIG_IGN) == SIG_ERR || signal(SIGUSR2, SIG_IGN) == SIG_ERR)) {
+			_exit(93);
 		}
 
 		execl(RRD_PATH, "rrd", "--config", conf, "-D", datadir, check, (char *) NULL);
@@ -599,6 +609,18 @@ static int test_file_limit(void)
 	return 0;
 }
 
+/* Started with its signals ignored, rrd still takes SIGINT, and its signal thread still stops. */
+static int test_ignored_signals(void)
+{
+	g_ignore_signals = true;
+
+	int rc = run_and_stop(SIGINT, "SIGINT");
+
+	g_ignore_signals = false;
+	CHECK(rc == 0);
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(atexit(stop_children) == 0);
@@ -607,6 +629,7 @@ int main(void)
 
 	/* The second start recovers from the first stop, and SIGINT behaves the same. */
 	CHECK(run_and_stop(SIGINT, "SIGINT") == 0);
+	CHECK(test_ignored_signals() == 0);
 	CHECK(test_file_limit() == 0);
 	CHECK(test_reload() == 0);
 	CHECK(test_repeated_signal() == 0);

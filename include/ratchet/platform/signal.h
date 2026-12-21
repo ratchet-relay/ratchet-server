@@ -24,7 +24,8 @@ typedef struct rr_signal {
 /*
  * Block SIGINT, SIGTERM and SIGHUP in the calling thread and start one thread that waits for them
  * and calls fn. Call it first in main, before any other thread exists: new threads inherit the
- * block, so no thread takes the default action. Pair it with rr_signal_stop.
+ * block, so no thread takes the default action. A signal the process inherited as ignored is set
+ * back to its default, so it reaches fn. Pair it with rr_signal_stop.
  */
 rr_status_t rr_signal_start(rr_signal_t *s, rr_signal_fn_t fn, void *ctx);
 
