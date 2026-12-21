@@ -1,9 +1,11 @@
 name: Claude code review
 
 # Reviews a pull request once, when it opens or leaves draft, and only when it touches the code
-# where a bug costs the most. Later pushes are not reviewed again: write "@claude review" in a
-# comment for another pass (claude.yml). Runs use the Claude subscription behind
-# CLAUDE_CODE_OAUTH_TOKEN; the job summary shows the turns, tokens and API-priced cost of each run.
+# where a bug costs the most. With no bug found it approves ("LGTM"); main requires no approval,
+# so the approval merges nothing by itself. Later pushes are not reviewed again: write
+# "@claude review" in a comment for another pass (claude.yml). Runs use the Claude subscription
+# behind CLAUDE_CODE_OAUTH_TOKEN; the job summary shows the turns, tokens and API-priced cost of
+# each run.
 on:
   pull_request:
     types: [opened, ready_for_review, reopened]
@@ -48,14 +50,16 @@ jobs:
               value across files when the bug depends on it.
             - Do not comment on formatting or anything clang-tidy reports: CI checks those.
             - Post each bug as an inline comment on the changed line, with the failure
-              scenario and a fix. Post one short summary comment at the end, or say that no
-              bugs were found.
+              scenario and a fix, then post one short summary comment.
+            - When you found no bugs, approve the pull request instead of posting a summary:
+              gh pr review <PR NUMBER> --approve --body "LGTM: no bugs found."
+              Never approve when you posted a bug, and never request changes.
             - Write American English. Never write a # directly followed by a number: write
               "PR 12" or "issue 12".
           claude_args: |
             --model claude-opus-5-5
             --max-turns 40
-            --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git log:*),Bash(git show:*)"
+            --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr review:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(git log:*),Bash(git show:*)"
 
       - name: Usage
         if: always() && steps.claude.outputs.execution_file != ''
