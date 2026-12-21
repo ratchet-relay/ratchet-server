@@ -320,6 +320,26 @@ static void on_wake(void *ctx)
 }
 
 #ifdef RR_TEST_HOOKS
+static rr_apply_t *step_apply; /* armed: the next step of its store begins a checkpoint */
+static const rr_txlog_entry_t *step_entry;
+static uint64_t step_index;
+static rr_status_t step_begin_st;
+static rr_status_t step_entry_st;
+
+/* Once, between the due directives and the next entry: a checkpoint, then the entry after it. */
+static void test_step(void *ctx, int where)
+{
+	rr_apply_t *a = step_apply;
+
+	if (ctx != &app || where != 0 || a == NULL) {
+		return;
+	}
+
+	step_apply = NULL;
+	step_begin_st = rr_apply_checkpoint_begin(a, &step_index);
+	step_entry_st = rr_apply_entry(a, step_entry);
+}
+
 /* Any thread that writes. Only the store's side fails: the reference writes every run. */
 static rr_status_t test_fail(void *ctx)
 {
@@ -412,6 +432,7 @@ static int new_apply(side_t *s, uint8_t *buf, const mode_t *m, const rr_topic_de
 
 #ifdef RR_TEST_HOOKS
 		wc.test_fail = test_fail;
+		sc.test_step = test_step;
 #endif
 		CHECK(rr_apply_writers_start(*a, &wc) == RR_OK);
 		CHECK(rr_apply_store_start(*a, &sc) == RR_OK);
@@ -1056,6 +1077,57 @@ static int test_written_follows_the_runs(void)
 }
 
 #ifdef RR_TEST_HOOKS
+/*
+ * A checkpoint begun at 10 and entry 11, both queued after the store ran its due directives and
+ * before it takes the next entry: the checkpoint holds the offsets and sizes of entry 10.
+ */
+static int test_checkpoint_before_the_next_entry(void)
+{
+	for (size_t mi = 0; mi < MODE_COUNT; mi++) {
+		if (!modes[mi].manual) {
+			continue;
+		}
+
+		rr_topic_def_t d = make_def(4, 128u * KB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		rr_meta_t mr;
+		rr_meta_t mw;
+		rr_txlog_entry_t e;
+		bool ready = false;
+
+		CHECK(setup() == 0);
+		CHECK(new_apply(&ref, ref_buf, NULL, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, &modes[mi], &d, &w) == 0);
+		CHECK(apply_range(r, w, 2, 11) == 0);
+		rr_meta_init(&mr, GROUP);
+		rr_meta_init(&mw, GROUP);
+		CHECK(rr_apply_checkpoint(r, &mr) == RR_OK && mr.applied_index == 10);
+		CHECK(rr_apply_store_drain(w) == RR_OK && rr_apply_store_index(w) == 10);
+		CHECK(make_commit(w, 11, 40, KB, &e) == 0);
+		step_entry = &e;
+		step_index = 0;
+		step_begin_st = RR_ERR_INVALID;
+		step_entry_st = RR_ERR_INVALID;
+		step_apply = w;
+		CHECK(rr_apply_store_poll(w) == RR_OK);
+		CHECK(step_apply == NULL && step_begin_st == RR_OK && step_index == 10);
+		CHECK(step_entry_st == RR_OK);
+		CHECK(rr_apply_store_drain(w) == RR_OK);
+		CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+		CHECK(rr_apply_checkpoint_finish(w, &mw) == RR_OK);
+		CHECK(same_checkpoint(&mr, &mw, 4) == 0);
+		CHECK(rr_apply_store_index(w) == 11);
+		rr_meta_free(&mr);
+		rr_meta_free(&mw);
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		clean();
+	}
+
+	return 0;
+}
+
 /* A run that fails stops the store: poll returns it, the next entry is refused, visible stays. */
 static int test_store_failure(void)
 {
@@ -1394,6 +1466,7 @@ int main(void)
 	failed |= test_bursts();
 	failed |= test_written_follows_the_runs();
 #ifdef RR_TEST_HOOKS
+	failed |= test_checkpoint_before_the_next_entry();
 	failed |= test_store_failure();
 	failed |= test_stop_fires_pending_events();
 	failed |= test_stall_drain_and_stop();

@@ -419,6 +419,13 @@ typedef struct rr_apply_store_config {
 	uint32_t ring_entries;   /* a power of two, 2 or more; 0 for the default */
 	void (*wake)(void *ctx); /* the store moved something for the apply thread. Store thread */
 	void *ctx;
+#ifdef RR_TEST_HOOKS
+	/*
+	 * A point in the store's step, on the store thread or the manual caller. where 0: after the
+	 * due directives ran, before the next entry is taken.
+	 */
+	void (*test_step)(void *ctx, int where);
+#endif
 } rr_apply_store_config_t;
 
 /*
