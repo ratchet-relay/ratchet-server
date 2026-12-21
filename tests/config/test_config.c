@@ -122,7 +122,7 @@ static int test_example_file(void)
 	CHECK(strcmp(cfg.global.kek_path, RR_EXAMPLE_ETC "/keys/kek.bin") == 0);
 	CHECK(cfg.global.listen_port == 7443 && cfg.global.network_threads == 4);
 	CHECK(cfg.global.node_connection_threads == 1);
-	CHECK(cfg.global.flusher_idle_poll_ms == 100 && cfg.global.log_level == RR_LOG_TRACE);
+	CHECK(cfg.global.flusher_idle_poll_ms == 100 && cfg.global.log_level == RR_LOG_INFO);
 	CHECK(cfg.global.log_format == RR_LOG_FORMAT_TEXT);
 	CHECK(cfg.global.flusher_queue_entries == 4096);
 	CHECK(cfg.global.txn_timeout_ms == 30000 && cfg.global.txn_max_bytes == (16ull << 20));
