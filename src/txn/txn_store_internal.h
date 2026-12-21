@@ -298,6 +298,9 @@ typedef struct apply_store {
 	bool woke_notes;         /* the store: notes were posted since it last woke the server */
 	void (*wake)(void *ctx); /* rr_apply_store_config_t.wake */
 	void *wake_ctx;
+#ifdef RR_TEST_HOOKS
+	void (*test_step)(void *ctx, int where); /* rr_apply_store_config_t.test_step, wake_ctx */
+#endif
 	void (*writer_wake)(void *ctx); /* the writers' wake before the store started */
 	void *writer_wake_ctx;
 	rr_mutex_t mu;

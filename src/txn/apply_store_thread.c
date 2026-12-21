@@ -275,10 +275,18 @@ static void step(apply_store_t *s)
 {
 	do {
 		for (;;) {
-			run_due(s);
+			/* Read before run_due: what must run before an entry is queued before its push. */
+			uint64_t pushed = atomic_load_explicit(&s->pushed, memory_order_acquire);
 
-			if (s->failed || s->gave_up ||
-			    s->applied_index >= atomic_load_explicit(&s->pushed, memory_order_acquire)) {
+			run_due(s);
+#ifdef RR_TEST_HOOKS
+
+			if (s->test_step != NULL) {
+				s->test_step(s->wake_ctx, 0);
+			}
+#endif
+
+			if (s->failed || s->gave_up || s->applied_index >= pushed) {
 				break;
 			}
 
@@ -433,6 +441,9 @@ rr_status_t rr_apply_store_start(rr_apply_t *a, const rr_apply_store_config_t *c
 	s->manual = cfg->manual;
 	s->wake = cfg->wake;
 	s->wake_ctx = cfg->ctx;
+#ifdef RR_TEST_HOOKS
+	s->test_step = cfg->test_step;
+#endif
 	s->woke_epoch = atomic_load(&s->visible_epoch);
 	a->detach_wait = 0;
 
