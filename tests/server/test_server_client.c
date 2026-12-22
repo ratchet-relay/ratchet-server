@@ -11695,6 +11695,8 @@ static int test_real_threads_snapshot_install(void)
 /* Above what the two buffers of a store hold of entries read from the log, 4 MB each. */
 #define COLD_BIG_PUBLISHES 300u
 #define COLD_BIG_BYTES (64u * 1024u)
+/* More than consensus keeps for the store and the store's buffers hold: an entry has no room. */
+#define COLD_STUCK_PUBLISHES 1400u
 
 static atomic_int g_cold_behind;
 static atomic_int g_cold_skipped;
@@ -11904,14 +11906,14 @@ static int cold_publishes_answered_while_a_writer_is_held(void)
 
 	CHECK(cold_held_start(&admin, &user, &first) == 0);
 	rr_server_test_writer_hold(srv[0], true);
-	CHECK(publish_keyed(&user, 21, 20 + COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
+	CHECK(publish_keyed(&user, 21, 20 + COLD_STUCK_PUBLISHES, COLD_BIG_BYTES) == 0);
 	sleep_ms(300);
 	CHECK(saved_index() == first && atomic_load(&g_cold_behind) > 0);
 	rr_server_test_writer_hold(srv[0], false);
-	CHECK(wait_saved(first + COLD_BIG_PUBLISHES) == 0);
+	CHECK(wait_saved(first + COLD_STUCK_PUBLISHES) == 0);
 	CHECK(subscribe_ok(&user, 100000, RR_NET_SUB_BATCH, "app", &ok) == 0);
-	CHECK(consume_to(&user, &ok, 20 + COLD_BIG_PUBLISHES, &acked) == 0);
-	CHECK(acked == 20 + COLD_BIG_PUBLISHES);
+	CHECK(consume_to(&user, &ok, 20 + COLD_STUCK_PUBLISHES, &acked) == 0);
+	CHECK(acked == 20 + COLD_STUCK_PUBLISHES);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	return 0;
@@ -11943,7 +11945,7 @@ static int stop_with_a_gap(bool stalled)
 		rr_server_test_writer_fail(srv[0], 1000000u, RR_ERR_NOSPACE);
 	}
 
-	CHECK(publish_keyed(&user, 21, 20 + COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
+	CHECK(publish_keyed(&user, 21, 20 + COLD_STUCK_PUBLISHES, COLD_BIG_BYTES) == 0);
 	sleep_ms(300);
 	CHECK(saved_index() == first && atomic_load(&g_cold_behind) > 0);
 	rrt_client_close(&admin);
@@ -11951,9 +11953,9 @@ static int stop_with_a_gap(bool stalled)
 	stop_nodes(1);
 	CHECK(atomic_load(&g_cold_skipped) == 1 && atomic_load(&g_cold_final_failed) == 0);
 	CHECK(atomic_load(&g_cold_stop_failed) == (stalled ? 1 : 0));
-	CHECK(saved_index() < first + COLD_BIG_PUBLISHES);
+	CHECK(saved_index() < first + COLD_STUCK_PUBLISHES);
 	CHECK(start_nodes(1, ADMIN) == 0);
-	CHECK(consume_all("app", 20 + COLD_BIG_PUBLISHES) == 0);
+	CHECK(consume_all("app", 20 + COLD_STUCK_PUBLISHES) == 0);
 	return 0;
 }
 
@@ -11992,7 +11994,7 @@ static int group_delete_while_cold(void)
 	clean_nodes();
 	CHECK(group_start(&admin, &user, 1, false) == 0);
 	rr_server_test_writer_hold(srv[0], true);
-	CHECK(publish_keyed(&user, 1, COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
+	CHECK(publish_keyed(&user, 1, COLD_STUCK_PUBLISHES, COLD_BIG_BYTES) == 0);
 	CHECK(atomic_load(&g_cold_behind) > 0);
 	CHECK(drop_for(&admin, 10, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
 	rr_server_test_writer_hold(srv[0], false);
