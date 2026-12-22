@@ -19,6 +19,11 @@ static rr_status_t cut_active(rr_txlog_t *log, uint64_t from)
 		st = rr_storage_zero_fill(&f->file, off, f->size, RR_MEM_TXLOG);
 	}
 
+	/* An entry that is cut must not come back inside a later torn write: the open reports it. */
+	if (st == RR_OK) {
+		st = rr_file_sync(&f->file);
+	}
+
 	if (st != RR_OK) {
 		return st;
 	}

@@ -10,6 +10,7 @@
 #include "ratchet/format/synced_mark.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/io_stats.h"
 #include "ratchet/storage/storage_test.h"
 #include "ratchet/storage/txlog.h"
 
@@ -271,6 +272,26 @@ static int test_rolling_and_drop(const uint8_t *kek)
 	CHECK(rr_txlog_last_index(log) == 104 && check_all(log) == 0);
 	CHECK(rr_txlog_truncate_suffix(log, rr_txlog_first_index(log)) == RR_ERR_INVALID);
 	CHECK(rr_txlog_truncate_suffix(log, 1) == RR_ERR_INVALID);
+	rr_txlog_close(log);
+	clean();
+	return 0;
+}
+
+/* The zeros of a cut reach the disk before the next append can write over them. */
+static int test_truncate_synced(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	rr_io_stats_t before;
+	rr_io_stats_t after;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0);
+	CHECK(append_n(log, 9, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	rr_io_stats_get(&before);
+	CHECK(rr_txlog_truncate_suffix(log, 5) == RR_OK);
+	rr_io_stats_get(&after);
+	CHECK(after.sync_calls == before.sync_calls + 1);
+	CHECK(rr_txlog_last_index(log) == 4 && check_all(log) == 0);
 	rr_txlog_close(log);
 	clean();
 	return 0;
@@ -1495,9 +1516,10 @@ int main(void)
 		if (test_basic(k) != 0 || test_rolling_and_drop(k) != 0 || test_truncate(k) != 0 ||
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
-		    test_length_past_end(k) != 0 || test_synced_damage(k) != 0 ||
-		    test_synced_mark(k) != 0 || test_no_plaintext_leak(k) != 0 ||
-		    test_largest_entry(k) != 0 || test_install(k) != 0 || test_payload_at_least(k) != 0) {
+		    test_length_past_end(k) != 0 || test_truncate_synced(k) != 0 ||
+		    test_synced_damage(k) != 0 || test_synced_mark(k) != 0 ||
+		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0 ||
+		    test_payload_at_least(k) != 0) {
 			return 1;
 		}
 	}
