@@ -1116,6 +1116,34 @@ static int publish(rrt_client_t *c, uint32_t rid, uint8_t mode, const char *topi
 	return recv_reply(c, r);
 }
 
+/* One transaction of count messages in one frame, with ids from id up. */
+static int publish_txn_of(rrt_client_t *c, uint32_t rid, const char *topic, uint8_t id,
+                          uint16_t count, uint32_t value_len, reply_t *r)
+{
+	static uint8_t value[2048];
+	rr_net_publish_t head = {rid, RR_NET_PUBLISH_IN_TXN, RR_NET_ACK_COMMIT, count};
+	size_t len = RR_NET_PUBLISH_FIXED;
+
+	CHECK(value_len <= sizeof(value));
+	memset(value, 'v', sizeof(value));
+	rr_net_publish_head_encode(&head, frame_buf);
+
+	for (uint16_t i = 0; i < count; i++) {
+		rr_record_t rec = {0};
+		size_t n = 0;
+
+		memset(rec.idem_key, (uint8_t) (id + i), RR_IDEM_KEY_BYTES);
+		rec.value = value;
+		rec.value_len = value_len;
+		CHECK(rr_net_publish_msg_encode(topic, &rec, frame_buf + len, sizeof(frame_buf) - len,
+		                                &n) == RR_OK);
+		len += n;
+	}
+
+	CHECK(rrt_client_send_frame(c, RR_NET_FRAME_PUBLISH, frame_buf, len) == 0);
+	return recv_reply(c, r);
+}
+
 /* Two messages in one frame: ids id and id + 1. */
 static int publish_two(rrt_client_t *c, uint32_t rid, const char *topic, uint8_t id, uint8_t id2,
                        reply_t *r)
@@ -7480,6 +7508,74 @@ static int test_window_and_batch(void)
 	return 0;
 }
 
+/* A delivery buffer that cannot grow in a batch sends the messages it read: none is skipped. */
+static int test_batch_buffer_cannot_grow(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t c;
+	reply_t r;
+	delivered_t d;
+	rr_net_subscribe_ok_t ok;
+	rr_mem_stats_t ms;
+	uint32_t id = 0;
+
+	clean_nodes();
+	limit_window = 16;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	/* The first small message gives the subscription its buffer of 8 KB. */
+	CHECK(publish(&user, 10, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 10, 1, RR_NET_MSG_OK, 0));
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c, 30, RR_NET_SUB_BATCH, "app", &ok) == 0);
+	CHECK(recv_delivered(&c, &d) == 0 && d.count == 1 && d.seq[0] == 1);
+
+	CHECK(begin_on(&user, 11, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish_txn_of(&user, 12, "events", 2, 4, 1600, &r) == 0);
+	CHECK(is_publish_ok(&r, 12, 4, RR_NET_MSG_OK, RR_NET_MSG_OK));
+
+	/* Two messages of 1,600 bytes fit in 8 KB with the spare 4 KB; the third needs 16 KB. */
+	rr_mem_get_stats(RR_MEM_DELIVERY, &ms);
+	rr_mem_set_tag_limit(RR_MEM_DELIVERY, ms.used_bytes + 4096u);
+
+	uint64_t denied = ms.denied_calls;
+	delivered_t d2;
+	int sent = simple(&user, RR_NET_FRAME_COMMIT, 13, &r);
+	int got = sent == 0 ? recv_delivered(&c, &d) : 1;
+	int got2 = got == 0 ? recv_delivered(&c, &d2) : 1;
+
+	rr_mem_get_stats(RR_MEM_DELIVERY, &ms);
+	rr_mem_set_tag_limit(RR_MEM_DELIVERY, 0);
+	CHECK(sent == 0 && is_commit_ok(&r, 13));
+	CHECK(ms.denied_calls > denied);
+	CHECK(got == 0 && d.count == 2 && d.seq[0] == 2 && d.seq[1] == 3);
+	CHECK(d.flags[0] == RR_NET_DELIVER_TXN_FIRST && d.flags[1] == 0);
+	CHECK(got2 == 0 && d2.count == 2 && d2.seq[0] == 4 && d2.seq[1] == 5);
+	CHECK(d2.flags[0] == 0 && d2.flags[1] == RR_NET_DELIVER_TXN_LAST);
+
+	CHECK(send_ack(&c, ok.subscription_id, 0, 5) == 0);
+	CHECK(publish(&user, 14, RR_NET_PUBLISH_ALONE, "events", 9, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 14, 1, RR_NET_MSG_OK, 0));
+	CHECK(recv_delivered(&c, &d) == 0 && d.count == 1 && d.seq[0] == 6);
+
+	limit_window = 0;
+	limit_batch = 0;
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	rrt_client_close(&c);
+	stop_nodes(1);
+	return 0;
+}
+
 static int test_seek(void)
 {
 	rrt_client_t admin;
@@ -12087,6 +12183,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(flush_on_disconnect),
     RRT_CASE(keepalive),
     RRT_CASE(window_and_batch),
+    RRT_CASE(batch_buffer_cannot_grow),
     RRT_CASE(feed_no_stall),
     RRT_CASE(ack_before_reset),
     RRT_CASE(ack_before_reset_full),
