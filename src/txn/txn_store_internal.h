@@ -167,6 +167,7 @@ bool rr_apply_verdict_empty(const apply_verdict_t *v);
 #define APPLY_COLD_BUF_BYTES (4u * 1024u * 1024u)
 
 /* A guess, not measured; S7 revisits. The buffers of a store that reads entries from the log. */
+/* COLD_STUCK_PUBLISHES in tests/server/test_server_client.c counts on the bytes of both. */
 #define APPLY_COLD_BUFS 2u
 
 /* The least time between two behind lines, or from the last skip to a caught-up line: 1 s. */
