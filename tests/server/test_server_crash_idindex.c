@@ -223,13 +223,20 @@ static rr_status_t list_files(const char *name, void *ctx)
 
 	snprintf(path, sizeof(path), "%s/%s", PART_DIR, name);
 
-	if (rr_segment_reader_open(path, NULL, &r) != RR_OK) {
+	rr_status_t st = rr_segment_reader_open(path, NULL, &r);
+
+	if (st != RR_OK) {
+		fprintf(stderr, "%s: open failed, status %d\n", path, (int) st);
 		c->bad = 1;
 		return RR_OK;
 	}
 
 	while (got) {
-		if (rr_segment_reader_next(r, &v, &got) != RR_OK) {
+		st = rr_segment_reader_next(r, &v, &got);
+
+		if (st != RR_OK) {
+			fprintf(stderr, "%s: block read failed, status %d, after %llu records\n", path,
+			        (int) st, (unsigned long long) c->records);
 			c->bad = 1;
 			break;
 		}
@@ -245,6 +252,7 @@ static rr_status_t list_files(const char *name, void *ctx)
 				uint64_t id = 0;
 
 				if (rr_record_decode(v.records + off, v.records_len - off, &rec, &used) != RR_OK) {
+					fprintf(stderr, "%s: record %u of a block does not decode\n", path, k);
 					c->bad = 1;
 					break;
 				}
@@ -328,6 +336,11 @@ static int check_indexes(const list_ctx_t *c)
 		}
 
 		CHECK(rr_idindex_path(TOPIC_DIR, 0, c->sealed[i], path, sizeof(path)) == RR_OK);
+
+		if (rr_path_kind(path, &kind) != RR_OK || kind != RR_PATH_FILE) {
+			fprintf(stderr, "%s: no index file for a sealed segment\n", path);
+		}
+
 		CHECK(rr_path_kind(path, &kind) == RR_OK && kind == RR_PATH_FILE);
 	}
 
@@ -352,8 +365,12 @@ static int verify(const uint32_t *acked, uint32_t rounds, uint64_t acked_total)
 	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
 	CHECK(rr_server_topic_find(srv, TOPIC_NAME, &topic_id) == RR_OK);
 
+	/* Real writer threads still write the replayed entries after the create. */
+	CHECK(run_to(srv, rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID)) == 0);
 	CHECK(rr_dir_list(PART_DIR, list_files, &start) == RR_OK);
-	CHECK(start.bad == 0 && wait_indexes(srv, &start) == 0 && check_indexes(&start) == 0);
+	CHECK(start.bad == 0);
+	CHECK(wait_indexes(srv, &start) == 0);
+	CHECK(check_indexes(&start) == 0);
 
 	/* A new id waits behind every entry that the killed child had proposed, so they are applied. */
 	barrier_id++;
