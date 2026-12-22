@@ -172,6 +172,7 @@ rr_status_t rr_consensus_create(const rr_consensus_config_t *cfg, rr_consensus_t
 	c->ops = cfg->ops;
 	c->window_bytes =
 	    cfg->window_bytes != 0 ? cfg->window_bytes : RR_CONSENSUS_WINDOW_BYTES_DEFAULT;
+	c->pin_bytes = cfg->pin_bytes != 0 ? cfg->pin_bytes : RR_CONSENSUS_PIN_BYTES_DEFAULT;
 	c->append_bytes =
 	    cfg->append_bytes != 0 ? cfg->append_bytes : RR_CONSENSUS_APPEND_BYTES_DEFAULT;
 	rr_cons_window_init(&c->win, cfg->applied_index);

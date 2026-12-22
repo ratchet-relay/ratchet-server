@@ -101,6 +101,11 @@ typedef struct node {
 	uint64_t loaded_index;
 	int hold_written; /* the written index is written, not every applied entry */
 	uint64_t written;
+	int keep_all;          /* the apply keeps every entry it may keep, whatever the written index */
+	int never_keep;        /* the apply keeps no entry */
+	size_t no_keep;        /* applies told may_keep false */
+	size_t tick_bytes;     /* payload bytes applied in the tick that runs */
+	size_t tick_bytes_max; /* the most of any tick */
 } node_t;
 
 #define SNAP_MAX 8192u
@@ -143,8 +148,9 @@ struct sim {
 	size_t append_msgs;
 	size_t append_tries[MAXN + 1]; /* AppendEntries with entries, by target, even if lost */
 	snap_rx_t rx;
-	int joiner_rx;     /* a joiner starts with the receiving ops */
-	int32_t snap_drop; /* the voter that a loaded snapshot's group leaves out, 0 for node 3 */
+	int joiner_rx;      /* a joiner starts with the receiving ops */
+	int32_t snap_drop;  /* the voter that a loaded snapshot's group leaves out, 0 for node 3 */
+	uint64_t pin_bytes; /* of the nodes that start, 0 for the default */
 };
 
 static node_t *node_by_id(sim_t *s, int32_t id)
@@ -198,12 +204,20 @@ static uint64_t op_written_index(void *ctx)
 	return n->hold_written ? n->written : UINT64_MAX;
 }
 
-static rr_status_t op_apply(void *ctx, const rr_consensus_entry_t *e)
+static rr_status_t op_apply(void *ctx, const rr_consensus_entry_t *e, bool may_keep, bool *kept)
 {
 	node_t *n = ctx;
 
 	if (n->applied_n == MAX_LOG) {
 		return RR_ERR_IO;
+	}
+
+	*kept = may_keep && (n->hold_written || n->keep_all) && !n->never_keep;
+	n->no_keep += may_keep ? 0u : 1u;
+	n->tick_bytes += e->payload_len;
+
+	if (n->tick_bytes > n->tick_bytes_max) {
+		n->tick_bytes_max = n->tick_bytes;
 	}
 
 	applied_entry_t *a = &n->applied[n->applied_n++];
@@ -620,6 +634,7 @@ static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t appe
 	cfg.peers = peers;
 	cfg.peer_count = pc;
 	cfg.window_bytes = window_bytes;
+	cfg.pin_bytes = s->pin_bytes;
 	cfg.append_bytes = append_bytes;
 	cfg.ops.write = op_write;
 	cfg.ops.wait_synced = op_wait_synced;
@@ -735,6 +750,7 @@ static int sim_step(sim_t *s)
 			msg_free(q);
 		}
 
+		n->tick_bytes = 0;
 		CHECK(rr_consensus_tick(n->c) == RR_OK);
 	}
 
@@ -1136,6 +1152,139 @@ static int test_unwritten_entries_stay_until_written(void)
 	CHECK(consensus_bytes() - before > 40u * PAYLOAD);
 
 	/* The rest stay kept at destroy. */
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/* An entry the apply did not keep is not held past the window's byte cap, written or not. */
+static int test_an_entry_not_kept_is_trimmed(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	l->hold_written = 1;
+	l->never_keep = 1;
+	l->written = l->applied[l->applied_n - 1].index;
+	lag->down = 1;
+
+	uint64_t before = consensus_bytes();
+
+	for (uint8_t t = 1; t <= 100; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(l->applied_n == 101 && l->no_keep == 0);
+	CHECK(consensus_bytes() - before < 50u * PAYLOAD);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/*
+ * The apply is told may_keep false once the kept entries reach pin_bytes, and not before: a tick
+ * that applies more than the budget while the written index follows never hears it.
+ */
+static int test_kept_entries_stay_within_the_budget(void)
+{
+	sim_t *s = &g_sim;
+	const uint64_t budget = 4u * PAYLOAD;
+
+	memset(s, 0, sizeof(*s));
+	s->pin_bytes = budget;
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+	l->keep_all = 1;
+	l->tick_bytes_max = 0;
+	CHECK(rr_consensus_set_apply_enabled(l->c, false) == RR_OK);
+
+	for (uint8_t t = 1; t <= 30; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->applied_n == 1);
+	CHECK(rr_consensus_set_apply_enabled(l->c, true) == RR_OK);
+	CHECK(sim_run(s, 100) == 0);
+	CHECK(l->applied_n == 31);
+
+	/* The premise: one tick applied more than three budgets. */
+	CHECK(l->tick_bytes_max > 3u * budget);
+	CHECK(l->no_keep == 0);
+
+	/* The written index stands: four entries fit the budget, the next six are refused. */
+	l->keep_all = 0;
+	l->hold_written = 1;
+	l->written = l->applied[l->applied_n - 1].index;
+	CHECK(sim_run(s, 100) == 0);
+
+	for (uint8_t t = 31; t <= 40; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->applied_n == 41 && l->no_keep == 6);
+
+	/* It passes them: the next entry may be kept again. */
+	l->written = l->applied[l->applied_n - 1].index;
+	CHECK(propose_tag(l, 41) == 0);
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->applied_n == 42 && l->no_keep == 6);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/* An entry larger than the budget may be kept when nothing else is. */
+static int test_an_entry_above_the_budget_is_kept_alone(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+	s->pin_bytes = PAYLOAD / 2u;
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+	l->hold_written = 1;
+	l->written = l->applied[l->applied_n - 1].index;
+	CHECK(propose_tag(l, 1) == 0);
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->applied_n == 2 && l->no_keep == 0);
+	CHECK(propose_tag(l, 2) == 0);
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->applied_n == 3 && l->no_keep == 1);
+
 	sim_free(s);
 
 	return mem_clean();
@@ -2735,12 +2884,13 @@ int main(void)
 
 	int rc = test_election_and_replication() | test_failover_truncates_stale_tail() |
 	         test_lagging_follower_reads_the_log() | test_unwritten_entries_stay_until_written() |
-	         test_catch_up_reads_once_per_tick() | test_log_floor_needs_snapshot() |
-	         test_snapshot_transfer() | test_snapshot_install() | test_snapshot_load_stops() |
-	         test_readd_replays_removal() | test_readd_reaches_lagging_follower() |
-	         test_seeded_voter_replays_its_add() | test_seed_floor_ends() |
-	         test_genuine_removal_stops() | test_committed_conflict() | test_committed_floor() |
-	         test_inflight_limit() | test_inflight_limit_changes() |
+	         test_an_entry_not_kept_is_trimmed() | test_kept_entries_stay_within_the_budget() |
+	         test_an_entry_above_the_budget_is_kept_alone() | test_catch_up_reads_once_per_tick() |
+	         test_log_floor_needs_snapshot() | test_snapshot_transfer() | test_snapshot_install() |
+	         test_snapshot_load_stops() | test_readd_replays_removal() |
+	         test_readd_reaches_lagging_follower() | test_seeded_voter_replays_its_add() |
+	         test_seed_floor_ends() | test_genuine_removal_stops() | test_committed_conflict() |
+	         test_committed_floor() | test_inflight_limit() | test_inflight_limit_changes() |
 	         test_leader_alive_holds_off_election() | test_follower_replies_after_sync() |
 	         test_membership() | test_voter_that_lost_its_log_is_sent_it_again() |
 	         test_not_electable() | test_learner_never_leads() | test_apply_disabled() |

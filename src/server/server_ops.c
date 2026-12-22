@@ -140,7 +140,7 @@ static bool cluster_only_kind(int kind)
 	       kind == RR_TXLOG_GROUP_SET || kind == RR_TXLOG_FOUNDING_LIST;
 }
 
-static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
+static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e, bool may_keep, bool *kept)
 {
 	rr_server_group_t *g = ctx;
 	rr_txlog_entry_t te = {0};
@@ -171,7 +171,7 @@ static rr_status_t ops_apply(void *ctx, const rr_consensus_entry_t *e)
 	}
 
 	rr_srvext_apply_role(g);
-	return rr_apply_entry(g->replay.apply, &te);
+	return rr_apply_entry_keep(g->replay.apply, &te, may_keep, kept);
 }
 
 static void end_hold(rr_server_group_t *g)
@@ -255,11 +255,15 @@ static bool ops_apply_ready(void *ctx, const rr_consensus_entry_t *e)
 }
 
 /* The cluster group applies only these kinds: it holds no messages. */
-static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e)
+static rr_status_t ops_apply_cluster(void *ctx, const rr_consensus_entry_t *e, bool may_keep,
+                                     bool *kept)
 {
 	rr_server_group_t *g = ctx;
 	rr_txlog_entry_t te = {0};
 	rr_status_t st;
+
+	RR_UNUSED(may_keep);
+	*kept = false;
 
 	if (e->kind != RR_TXLOG_NOOP && e->kind != RR_TXLOG_CONFIG && e->kind != RR_TXLOG_SETTING &&
 	    e->kind != RR_TXLOG_TOPIC_EXT && !cluster_only_kind(e->kind)) {

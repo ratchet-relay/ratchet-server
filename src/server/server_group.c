@@ -192,6 +192,7 @@ static void discard(rr_server_group_t *g)
 	rr_srvidx_drop_group(g);
 	rr_replay_result_free(&g->replay);
 	rr_server_close_segments(g);
+	rr_txlog_reader_close(g->cold_reader);
 	rr_txlog_close(g->log);
 	rr_free(g);
 }

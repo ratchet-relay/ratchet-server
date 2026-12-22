@@ -147,6 +147,7 @@ void rr_apply_store_free(apply_store_t *s)
 		s->dir_head = NULL;
 	}
 
+	rr_apply_store_cold_free(s);
 	rr_free(s->own_segment_buf);
 	s->own_segment_buf = NULL;
 	s->topics = NULL;

@@ -71,3 +71,8 @@ void rr_cons_pins_release_upto(rr_cons_pins_t *p, uint64_t index)
 		p->count--;
 	}
 }
+
+bool rr_cons_pins_room(const rr_cons_pins_t *p, uint64_t budget, uint64_t bytes)
+{
+	return p->count == 0 || p->bytes + bytes <= budget;
+}

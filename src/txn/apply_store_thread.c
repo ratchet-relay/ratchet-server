@@ -5,6 +5,7 @@
 #include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
+#include "ratchet/platform/clock.h"
 #include "ratchet/storage/segment.h"
 #include "txn_writer_internal.h"
 
@@ -85,29 +86,26 @@ static void run_due(apply_store_t *s)
 	}
 }
 
-static void store_one(apply_store_t *s, uint64_t index)
+/* Store te. se: its ring entry; NULL for an entry read from the log, whose role a directive has. */
+static void store_one(apply_store_t *s, const rr_txlog_entry_t *te, const apply_sentry_t *se)
 {
-	const apply_sentry_t *se = &s->ring[index & s->ring_mask];
 	apply_directive_t *d = peek(s);
-	apply_verdict_t none = {.index = index};
+	apply_verdict_t none = {.index = te->index};
 	apply_verdict_t *v = &none;
 
-	RR_ASSERT(d == NULL || d->kind != APPLY_DIRECT_VERDICT || d->index >= index);
+	RR_ASSERT(d == NULL || d->kind != APPLY_DIRECT_VERDICT || d->index >= te->index);
 
-	if (d != NULL && d->kind == APPLY_DIRECT_VERDICT && d->index == index) {
+	if (d != NULL && d->kind == APPLY_DIRECT_VERDICT && d->index == te->index) {
 		v = &d->verdict;
 	}
 
-	rr_txlog_entry_t te = {.index = index,
-	                       .term = se->term,
-	                       .kind = se->kind,
-	                       .group_id = s->group_id,
-	                       .payload = se->payload,
-	                       .payload_len = se->payload_len};
+	if (se != NULL) {
+		s->role = se->group_role;
+	} else if (v != &none) {
+		s->role = d->group_role;
+	}
 
-	s->role = se->group_role;
-
-	rr_status_t st = rr_apply_store_entry(s, &te, v);
+	rr_status_t st = rr_apply_store_entry(s, te, v);
 
 	if (v != &none) {
 		rr_apply_verdict_free(v);
@@ -119,8 +117,152 @@ static void store_one(apply_store_t *s, uint64_t index)
 	}
 
 	if (st == RR_OK) {
-		atomic_store_explicit(&s->stored, index, memory_order_release);
+		atomic_store_explicit(&s->stored, te->index, memory_order_release);
 	}
+}
+
+static void store_hot(apply_store_t *s, const apply_sentry_t *se)
+{
+	rr_txlog_entry_t te = {.index = se->index,
+	                       .term = se->term,
+	                       .kind = se->kind,
+	                       .group_id = s->group_id,
+	                       .payload = se->payload,
+	                       .payload_len = se->payload_len};
+
+	s->cold_open = false;
+	store_one(s, &te, se);
+}
+
+static bool drain_pending(apply_store_t *s)
+{
+	return atomic_load_explicit(&s->drain_req, memory_order_acquire) >
+	       atomic_load_explicit(&s->drained, memory_order_relaxed);
+}
+
+/* No memory for the entry the store must read: say so each second, answer a drain, try again. */
+static void cold_nomem(apply_store_t *s, size_t need)
+{
+	uint64_t now = 0;
+
+	if (rr_clock_monotonic_us(&now) == RR_OK &&
+	    (!s->cold_nomem || now - s->cold_nomem_us >= APPLY_COLD_LOG_US)) {
+		RR_LOG_ERROR("the store of a group has no memory for an entry of %zu bytes read from the "
+		             "log; it tries again each second (group = %u)",
+		             need, (unsigned) s->group_id);
+		s->cold_nomem_us = now;
+	}
+
+	s->cold_nomem = true;
+	rr_apply_store_answer_stalled(s, RR_ERR_NOMEM);
+}
+
+/*
+ * Every cold buffer holds entries not yet written. A pending drain writes them, and is answered
+ * here when a writer is stalled. True: there is room now. False: come back at the next kick.
+ */
+static bool cold_wait(apply_store_t *s)
+{
+	if (!drain_pending(s)) {
+		return false;
+	}
+
+	rr_status_t st = rr_apply_writer_drain(s);
+
+	if (s->failed) {
+		fail(s, st);
+		return false;
+	}
+
+	if (st != RR_OK) {
+		rr_apply_store_answer_stalled(s, st);
+		return false;
+	}
+
+	return true;
+}
+
+/* Store the entry at index, which is not in the ring, from the log. False: leave the loop. */
+static bool store_cold(apply_store_t *s, uint64_t index)
+{
+	rr_txlog_entry_t got = {0};
+	bool wait = false;
+	size_t need = 0;
+
+	if (atomic_load(&s->no_cold)) {
+		s->gave_up = true;
+		return false;
+	}
+
+	rr_status_t st = rr_apply_store_cold_next(s, index, &got, &wait, &need);
+
+	if (st == RR_ERR_NOMEM) {
+		cold_nomem(s, need);
+		return false;
+	}
+
+	if (st == RR_OK && wait) {
+		return cold_wait(s);
+	}
+
+	/* The log reader checks both itself: this guards any other cold read. */
+	if (st == RR_OK && (got.index != index || got.group_id != s->group_id)) {
+		st = RR_ERR_CORRUPT;
+	}
+
+	if (st != RR_OK) {
+		RR_LOG_ERROR("the store of a group cannot read log index %llu, status %d (group = %u)",
+		             (unsigned long long) index, (int) st, (unsigned) s->group_id);
+		fail(s, st);
+		return false;
+	}
+
+	if (s->cold_nomem) {
+		RR_LOG_INFO("the store of a group has memory again for the entries it reads from the log "
+		            "(group = %u)",
+		            (unsigned) s->group_id);
+		s->cold_nomem = false;
+	}
+
+	rr_txlog_entry_t te = {.index = index,
+	                       .term = got.term,
+	                       .kind = got.kind,
+	                       .group_id = s->group_id,
+	                       .payload = got.payload,
+	                       .payload_len = got.payload_len};
+
+	if (!s->cold_open) {
+		s->cold_open = true;
+		atomic_fetch_add_explicit(&s->cold_episodes, 1u, memory_order_relaxed);
+	}
+
+	atomic_fetch_add_explicit(&s->cold_entries, 1u, memory_order_relaxed);
+	store_one(s, &te, NULL);
+	return true;
+}
+
+/* The store has caught up: free the cold buffers once no queued run reads them. */
+static void cold_end(apply_store_t *s, uint64_t decided)
+{
+	if (s->applied_index < decided) {
+		return;
+	}
+
+	s->cold_open = false;
+
+	if (s->cold_bufs[0].data == NULL) {
+		return;
+	}
+
+	uint64_t written = rr_apply_writer_written(s);
+
+	for (uint32_t i = 0; i < APPLY_COLD_BUFS; i++) {
+		if (s->cold_bufs[i].used != 0 && written < s->cold_bufs[i].last) {
+			return;
+		}
+	}
+
+	rr_apply_store_cold_free(s);
 }
 
 /* Publish the written index; wake the server for what moved. */
@@ -182,7 +324,7 @@ static bool answer_drain(apply_store_t *s)
 
 	/* Entries pushed before the request may have come after the store loop last looked. */
 	if (!s->failed && !s->gave_up &&
-	    s->applied_index < atomic_load_explicit(&s->pushed, memory_order_acquire)) {
+	    s->applied_index < atomic_load_explicit(&s->decided, memory_order_acquire)) {
 		return false;
 	}
 
@@ -204,10 +346,14 @@ static bool answer_drain(apply_store_t *s)
 
 static void step(apply_store_t *s)
 {
+	bool waits = false;
+
 	do {
+		uint64_t decided = 0;
+
 		for (;;) {
 			/* Read before run_due: what must run before an entry is queued before its push. */
-			uint64_t pushed = atomic_load_explicit(&s->pushed, memory_order_acquire);
+			decided = atomic_load_explicit(&s->decided, memory_order_acquire);
 
 			run_due(s);
 #ifdef RR_TEST_HOOKS
@@ -217,17 +363,28 @@ static void step(apply_store_t *s)
 			}
 #endif
 
-			if (s->failed || s->gave_up || s->applied_index >= pushed) {
+			if (s->failed || s->gave_up || s->applied_index >= decided) {
 				break;
 			}
 
-			store_one(s, s->applied_index + 1u);
+			uint64_t index = s->applied_index + 1u;
+			const apply_sentry_t *se = &s->ring[index & s->ring_mask];
+
+			/* A skipped entry left its slot to an older one: indexes never repeat in a store. */
+			if (se->index == index) {
+				store_hot(s, se);
+			} else if (!store_cold(s, index)) {
+				waits = !s->failed && !s->gave_up;
+				break;
+			}
+
 			poll_writers(s);
 			publish(s);
 		}
 
 		poll_writers(s);
 		run_due(s);
+		cold_end(s, decided);
 
 		if (s->failed) {
 			fail(s, RR_ERR_IO);
@@ -238,7 +395,7 @@ static void step(apply_store_t *s)
 			s->test_step(s->wake_ctx, 1);
 		}
 #endif
-	} while (!answer_drain(s));
+	} while (!answer_drain(s) && !waits);
 
 	publish(s);
 }
@@ -263,7 +420,18 @@ void rr_apply_store_run(apply_store_t *s, bool wait)
 		rr_status_t st = rr_cond_broadcast(&s->raft_cv);
 
 		while (st == RR_OK && !atomic_load(&s->stopping) && atomic_load(&s->kicks) == seen) {
-			st = rr_cond_wait(&s->cv, &s->mu);
+			if (!s->cold_nomem) {
+				st = rr_cond_wait(&s->cv, &s->mu);
+				continue;
+			}
+
+			/* Nothing kicks the store when memory is back. */
+			st = rr_cond_timedwait(&s->cv, &s->mu, APPLY_COLD_LOG_US / 1000u);
+
+			if (st == RR_ERR_TIMEOUT) {
+				st = RR_OK;
+				break;
+			}
 		}
 
 		bool stop = atomic_load(&s->stopping);
@@ -369,8 +537,13 @@ rr_status_t rr_apply_store_start(rr_apply_t *a, const rr_apply_store_config_t *c
 	s->ring_mask = entries - 1u;
 	s->dir_tail = s->dir_head;
 	atomic_init(&s->dir_head->next, NULL);
-	atomic_store(&s->pushed, s->applied_index);
+	atomic_store(&s->decided, s->applied_index);
 	atomic_store(&s->stored, s->applied_index);
+	atomic_store(&s->no_cold, false);
+	s->cold_read = cfg->cold_read;
+	s->cold_ctx = cfg->cold_ctx;
+	s->now = cfg->now != NULL ? cfg->now : rr_clock_monotonic_us;
+	s->role_told = UINT8_MAX;
 	atomic_store(&s->written, rr_apply_writer_written(s));
 	atomic_store(&s->fail_st, (int) RR_OK);
 	atomic_store(&s->stopping, false);
@@ -452,7 +625,9 @@ void rr_apply_store_stop(rr_apply_t *a)
 
 	apply_store_t *s = &a->store;
 
-	if (rr_apply_store_drain(a) != RR_OK) {
+	uint64_t left = 0;
+
+	if (rr_apply_store_settle(a, &left) != RR_OK) {
 		RR_LOG_WARN("the store of a group stops after a failure (group = %u)",
 		            (unsigned) s->group_id);
 	}
@@ -471,8 +646,8 @@ void rr_apply_store_stop(rr_apply_t *a)
 		            (unsigned) s->group_id);
 	}
 
-	uint64_t left = atomic_load_explicit(&s->pushed, memory_order_relaxed) -
-	                atomic_load_explicit(&s->stored, memory_order_acquire);
+	left = atomic_load_explicit(&s->decided, memory_order_relaxed) -
+	       atomic_load_explicit(&s->stored, memory_order_acquire);
 
 	if (left > 0) {
 		RR_LOG_INFO("the store of a group stops with %llu decided entries not stored: the next "

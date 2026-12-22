@@ -87,6 +87,8 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 	rr_srvtomb_clear(g);
 	rr_replay_result_free(&g->replay);
 	rr_server_close_segments(g);
+	rr_txlog_reader_close(g->cold_reader);
+	g->cold_reader = NULL;
 	rr_txlog_close(g->log);
 	g->log = NULL;
 	st = rr_snapshot_install(&ic, index, term);

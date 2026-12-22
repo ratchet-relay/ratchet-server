@@ -12,6 +12,9 @@
 #include "ratchet/format/config_payload.h"
 
 #define RR_CONSENSUS_WINDOW_BYTES_DEFAULT (64ull * 1024 * 1024)
+
+/* A guess, not measured; S7 revisits. Payload bytes of applied entries kept for the apply. */
+#define RR_CONSENSUS_PIN_BYTES_DEFAULT (64ull * 1024 * 1024)
 #define RR_CONSENSUS_APPEND_BYTES_DEFAULT (1024u * 1024u)
 #define RR_CONSENSUS_INFLIGHT_DEFAULT 4u
 #define RR_CONSENSUS_ELECTION_MS_DEFAULT 1000u
@@ -95,6 +98,7 @@ struct rr_consensus {
 	rr_consensus_member_t members[RR_CONSENSUS_MEMBERS_MAX]; /* as of the applied index */
 	size_t member_count;
 	uint64_t window_bytes;
+	uint64_t pin_bytes;
 	uint32_t append_bytes;
 	uint32_t inflight_cap;
 	uint64_t inflight_timeout_us;
@@ -244,6 +248,9 @@ rr_status_t rr_cons_pin_push(rr_cons_pins_t *p, raft_entry_t *e, uint64_t index)
 
 /* Release the pins at or below index. */
 void rr_cons_pins_release_upto(rr_cons_pins_t *p, uint64_t index);
+
+/* True when an entry of bytes may be pinned within budget: always when nothing is pinned. */
+bool rr_cons_pins_room(const rr_cons_pins_t *p, uint64_t budget, uint64_t bytes);
 
 /* Map a library entry to a log entry. False for a type that has no kind. */
 bool rr_cons_entry_view(const raft_entry_t *e, uint64_t index, rr_consensus_entry_t *out);

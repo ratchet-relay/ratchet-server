@@ -233,7 +233,9 @@ typedef struct bench_report {
 	bench_cons_report_t cons;
 	/* Of each transaction, connect or publish request, or of each consumed message from commit. */
 	bench_hist_t latency;
-	bench_hist_t e2e; /* consume: of each message, from the planned send time of its publish */
+	bench_hist_t e2e;      /* consume: of each message, from the planned send time of its publish */
+	uint64_t cold_entries; /* apply --cold=on: entries the store read from the log */
+	uint64_t cold_episodes; /* apply --cold=on: times the store began to read from the log */
 } bench_report_t;
 
 void bench_report_add(bench_report_t *r, const bench_sample_t *before, const bench_sample_t *after);
@@ -267,6 +269,7 @@ typedef struct bench_apply {
 	uint64_t count;   /* messages; 0 means all of the fixture */
 	uint32_t writers; /* writer threads of the apply; 0 writes on the apply thread */
 	bool store;       /* the store half of the apply runs on its own thread */
+	bool cold;        /* a store thread that reads every entry from the log again */
 } bench_apply_t;
 
 /*

@@ -41,6 +41,7 @@ enum {
 	OPT_IDLE,
 	OPT_WRITERS,
 	OPT_STORE,
+	OPT_COLD,
 	OPT_CLIENT
 };
 
@@ -267,6 +268,10 @@ static void apply_usage(FILE *out)
 	             "      --store=on|off       store the decided entries on their own thread, as\n"
 	             "                           a server does (default off: the apply thread\n"
 	             "                           stores them)\n"
+	             "      --cold=on|off        store on a thread that reads every entry from the\n"
+	             "                           log again, as the store of a group that is\n"
+	             "                           behind does; the run prints how many it read\n"
+	             "                           (default off)\n"
 	             "      --budget=KEY=LIMIT   fail with exit 6 when a count per message passes\n"
 	             "                           LIMIT. KEY is allocs, alloc-bytes, reads,\n"
 	             "                           read-bytes, writes, write-bytes or syncs, with\n"
@@ -887,6 +892,8 @@ static int take_apply(bench_apply_t *a, int code, const char *arg)
 			return take_u32(cli_parse_u64, arg, &a->writers) != 0 || a->writers > 64u ? -1 : 0;
 		case OPT_STORE:
 			return on_off(arg, &a->store);
+		case OPT_COLD:
+			return on_off(arg, &a->cold);
 		default:
 			return -1;
 	}
@@ -1242,6 +1249,7 @@ int bench_apply(int argc, char **argv)
 	                                         {"output", required_argument, NULL, 'o'},
 	                                         {"writers", required_argument, NULL, OPT_WRITERS},
 	                                         {"store", required_argument, NULL, OPT_STORE},
+	                                         {"cold", required_argument, NULL, OPT_COLD},
 	                                         {"budget", required_argument, NULL, OPT_BUDGET},
 	                                         {NULL, 0, NULL, 0}};
 	static apply_opts_t o;
@@ -1276,6 +1284,11 @@ int bench_apply(int argc, char **argv)
 		fprintf(stderr, "rr_bench: apply failed, status %d (--fixture = %s, --dir = %s)\n",
 		        (int) st, a->fixture, a->dir);
 		return CLI_EXIT_FAIL;
+	}
+
+	if (a->cold) {
+		printf("entries read from the log by the store: %" PRIu64 " in %" PRIu64 " episodes\n",
+		       r.cold_entries, r.cold_episodes);
 	}
 
 	return finish("apply", "apply", argc, argv, true, &o.run, &r);

@@ -47,6 +47,7 @@ if(RR_TEST_HOOKS)
 		server_cluster.recreate_held_over_a_restart
 		server_cluster.recreate_hold_hands_off
 		server_cluster.failed_close_then_group_delete
+		server_cluster.cold_leader_change
 		PROPERTIES LABELS "slow;real_clock")
 endif()
 

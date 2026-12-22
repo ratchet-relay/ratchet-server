@@ -1006,7 +1006,9 @@ static const char *const watch_needles[] = {
     "the new topic opens after",
     "group closed (group = 2)",
     "still waits for its checkpoint after",
-    "the held topic attach is no longer the next entry"};
+    "the held topic attach is no longer the next entry",
+    "is behind: entries are stored from the log (group = 2",
+    "the final checkpoint failed"};
 /* Indexes of the needles of the held attach and the failed close. */
 #define W_HOLD_START 37
 #define W_HOLD_ERROR 38
@@ -1014,6 +1016,8 @@ static const char *const watch_needles[] = {
 #define W_CLOSED_2 40
 #define W_CLOSE_WAIT 41
 #define W_HOLD_STALE 42
+#define W_COLD_BEHIND 43
+#define W_FINAL_FAILED 44
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
@@ -13294,6 +13298,121 @@ static int test_failed_close_then_group_delete(void)
 	return with_writers(2, failed_close_then_group_delete);
 }
 
+/* Propose n one-message entries in group 2 with no tick between them: one tick decides them all. */
+static int propose_burst(int leader, uint32_t topic_id, uint8_t first_key, uint8_t n, uint64_t *at)
+{
+	static const uint8_t value[1] = {7};
+
+	for (uint8_t key = first_key; key < first_key + n; key++) {
+		uint8_t buf[256];
+		rr_txn_msg_t m = {.topic_id = topic_id};
+		rr_txn_payload_t p = {1, key, 1000u * key, &m, 1};
+		size_t len = 0;
+
+		memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+		m.rec.value = value;
+		m.rec.value_len = 1;
+		CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
+		CHECK(rr_server_test_propose(srv[leader], 2, RR_TXLOG_COMMIT, buf, len, at) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* The running node that leads group 2, once one does. */
+static int wait_group2_leader(int *leader)
+{
+	for (uint64_t end = now_ms() + rrt_ms(20000);; tick_for(5)) {
+		static rr_server_test_group_t t;
+
+		CHECK(now_ms() < end);
+
+		for (int i = 0; i < SLOTS; i++) {
+			if (srv[i] != NULL && rr_server_test_group(srv[i], 2, &t) == RR_OK && t.leader) {
+				*leader = i;
+				return 0;
+			}
+		}
+	}
+}
+
+/*
+ * Group 2 has stores with a ring of 4 entries, and bursts of 40 are decided: every node stores
+ * most of them from its log. The leader stops in the middle of a burst, another node leads and the
+ * old one comes back: every node ends with the same entries written and the same partition file.
+ */
+static int cold_leader_change(void)
+{
+	static uint8_t files[NODES][64u * 1024u];
+	rr_server_topic_spec_t spec = {
+	    .name = "bills", .partition_count = 1, .group = "billing", .create_group = true};
+	uint64_t index = 0;
+	uint64_t last = 0;
+	uint32_t bills = 0;
+	int leader = -1;
+	int g2 = -1;
+	bool written = false;
+
+	hold_clock();
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_test_store_ring(srv[i], 4);
+	}
+
+	CHECK(new_topic(&spec, &bills, &index) == 0);
+	CHECK(wait_group(1, NODES, &g2) == 0);
+	CHECK(commit_group(g2, bills, 1) == 0);
+	watch_start();
+	CHECK(propose_burst(g2, bills, 2, 40, &last) == 0);
+	CHECK(wait_group_applied(last) == 0);
+	CHECK(atomic_load(&watch_seen[W_COLD_BEHIND]) == NODES);
+
+	/* The leader goes with a burst proposed and not yet decided by all. */
+	int old = g2;
+
+	CHECK(propose_burst(g2, bills, 42, 40, &last) == 0);
+	tick_for(2);
+	rr_server_destroy(srv[old]);
+	srv[old] = NULL;
+	CHECK(wait_group2_leader(&g2) == 0 && g2 != old);
+	CHECK(propose_burst(g2, bills, 82, 40, &last) == 0);
+	CHECK(wait_group_applied(last) == 0);
+	CHECK(rr_server_create(&cfgs[old], &srv[old]) == RR_OK);
+	rr_server_test_store_ring(srv[old], 4);
+	CHECK(propose_burst(g2, bills, 122, 40, &last) == 0);
+	CHECK(wait_group_applied(last) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(20000); !written; tick_for(5)) {
+		CHECK(now_ms() < end);
+		written = true;
+
+		for (int i = 0; i < NODES; i++) {
+			written = written && rr_server_written_index(srv[i], 2) >= last;
+		}
+	}
+
+	watch_stop();
+	CHECK(atomic_load(&watch_seen[W_FINAL_FAILED]) == 0);
+
+	size_t lens[NODES] = {0};
+
+	for (int i = 0; i < NODES; i++) {
+		char path[RR_PATH_MAX];
+
+		snprintf(path, sizeof(path), ROOT "/n%d/topics/2/bills/00000/%020d.prt", i + 1, 0);
+		CHECK(read_all(path, files[i], sizeof(files[i]), &lens[i]) == 0);
+		CHECK(lens[i] > 0 && lens[i] == lens[0] && memcmp(files[i], files[0], lens[0]) == 0);
+	}
+
+	return 0;
+}
+
+static int test_cold_leader_change(void)
+{
+	return with_writers(2, cold_leader_change);
+}
+
 static int test_cluster_writers_3(void)
 {
 	return with_writers(3, test_cluster);
@@ -13382,6 +13501,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(recreate_held_over_a_restart),
     RRT_HOOK_CASE(recreate_hold_hands_off),
     RRT_HOOK_CASE(failed_close_then_group_delete),
+    RRT_HOOK_CASE(cold_leader_change),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(stale_copy),
     RRT_HOOK_CASE(stale_copy_learner),

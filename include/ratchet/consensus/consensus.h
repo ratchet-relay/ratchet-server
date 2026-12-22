@@ -113,8 +113,13 @@ typedef struct rr_consensus_ops {
 	rr_status_t (*wait_synced)(void *ctx, uint64_t index);
 	/* The last durable index. May be called often. */
 	uint64_t (*synced_index)(void *ctx);
-	/* Apply a committed entry. Entries arrive in index order. A failure stops the node. */
-	rr_status_t (*apply)(void *ctx, const rr_consensus_entry_t *e);
+	/*
+	 * Apply a committed entry. Entries arrive in index order. A failure stops the node. may_keep
+	 * false: the kept entries are at the budget (pin_bytes), the apply should not read the bytes
+	 * of this one after it returns. *kept true: it still reads them: the entry stays in memory
+	 * until written_index passes it, whatever may_keep said. Without written_index nothing is kept.
+	 */
+	rr_status_t (*apply)(void *ctx, const rr_consensus_entry_t *e, bool may_keep, bool *kept);
 	/* Make the term and the vote durable before it returns. vote is a node id, or -1 for none. */
 	rr_status_t (*persist)(void *ctx, uint64_t term, int32_t vote);
 	/* A monotonic clock in microseconds. */
@@ -186,8 +191,8 @@ typedef struct rr_consensus_ops {
 	void *ctx;
 	/*
 	 * Optional. The last applied index whose entry bytes nothing outside the library still reads:
-	 * an applied entry above it stays in memory until this index passes it. NULL means the
-	 * applied index.
+	 * an applied entry that the apply kept stays in memory until this index passes it. NULL means
+	 * the applied index.
 	 */
 	uint64_t (*written_index)(void *ctx);
 	/*
@@ -220,6 +225,11 @@ typedef struct rr_consensus_config {
 	size_t member_count;
 	/* Entries kept in memory after they are synced and applied. 0 means 64 MB. */
 	uint64_t window_bytes;
+	/*
+	 * Payload bytes of applied entries that the apply may keep: past it the apply is told
+	 * may_keep false. One entry may always be kept when none is. 0 means 64 MB.
+	 */
+	uint64_t pin_bytes;
 	/* Most payload bytes in one AppendEntries message. At least one entry. 0 means 1 MB. */
 	uint32_t append_bytes;
 	/* Most AppendEntries with entries that one follower may leave unanswered. 0 means 4. */

@@ -157,23 +157,29 @@ check src/txn/apply_writer.c test_apply_writers tests/txn/test_apply_writers \
 
 check src/txn/apply_store_queue.c test_apply_store tests/txn/test_apply_store \
 	"an entry is handed to the store relaxed" \
-	"atomic_store_explicit(&s->pushed, e->index, memory_order_release);" \
-	"atomic_store_explicit(&s->pushed, e->index, memory_order_relaxed);" \
+	"atomic_store_explicit(&s->decided, e->index, memory_order_release);" \
+	"atomic_store_explicit(&s->decided, e->index, memory_order_relaxed);" \
+	"the push reads the stored index relaxed" \
+	"return atomic_load_explicit(&s->stored, memory_order_acquire);" \
+	"return atomic_load_explicit(&s->stored, memory_order_relaxed);" \
 	"a directive is linked relaxed" \
 	"atomic_store_explicit(&s->dir_tail->next, d, memory_order_release);" \
 	"atomic_store_explicit(&s->dir_tail->next, d, memory_order_relaxed);"
 
 check src/txn/apply_store_thread.c test_apply_store tests/txn/test_apply_store \
 	"the store publishes the stored index relaxed" \
-	"atomic_store_explicit(&s->stored, index, memory_order_release);" \
-	"atomic_store_explicit(&s->stored, index, memory_order_relaxed);" \
+	"atomic_store_explicit(&s->stored, te->index, memory_order_release);" \
+	"atomic_store_explicit(&s->stored, te->index, memory_order_relaxed);" \
+	"the store reads the decided index relaxed" \
+	"decided = atomic_load_explicit(&s->decided, memory_order_acquire);" \
+	"decided = atomic_load_explicit(&s->decided, memory_order_relaxed);" \
 	"the store publishes the written index relaxed" \
 	"atomic_store_explicit(&s->written, written, memory_order_release);" \
 	"atomic_store_explicit(&s->written, written, memory_order_relaxed);" \
 	"the store frees a ring slot before it read the entry" \
-	"	rr_txlog_entry_t te = {.index = index," \
-	"	atomic_store_explicit(&s->stored, index, memory_order_release);
-	rr_txlog_entry_t te = {.index = index,"
+	"	rr_txlog_entry_t te = {.index = se->index," \
+	"	atomic_store_explicit(&s->stored, se->index, memory_order_release);
+	rr_txlog_entry_t te = {.index = se->index,"
 
 check src/txn/apply_store_note.c test_apply_store tests/txn/test_apply_store \
 	"the store posts a note relaxed" \

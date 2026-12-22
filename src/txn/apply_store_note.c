@@ -184,6 +184,36 @@ static rr_status_t store_status(const apply_store_t *s, rr_status_t st)
 	return fail != RR_OK ? fail : st;
 }
 
+/*
+ * The Raft thread, with a running store: a group that gets no more entries leaves the cold state
+ * here, and the caught-up line that a behind line owes is printed once no skip began for a while.
+ */
+static void caught_up(rr_apply_t *a)
+{
+	apply_store_t *s = &a->store;
+
+	if (s->cold &&
+	    rr_apply_store_index(a) == atomic_load_explicit(&s->decided, memory_order_relaxed)) {
+		s->cold = false;
+	}
+
+	if (!s->cold_told || s->cold) {
+		return;
+	}
+
+	/* After a settle nothing more is decided: the line does not wait. */
+	if (!atomic_load(&s->no_cold)) {
+		uint64_t now = 0;
+
+		if (s->now(&now) != RR_OK || now - s->cold_started_us < APPLY_COLD_LOG_US) {
+			return;
+		}
+	}
+
+	RR_LOG_INFO("the store of a group caught up (group = %u)", (unsigned) s->group_id);
+	s->cold_told = false;
+}
+
 rr_status_t rr_apply_store_poll(rr_apply_t *a)
 {
 	apply_store_t *s = &a->store;
@@ -198,6 +228,7 @@ rr_status_t rr_apply_store_poll(rr_apply_t *a)
 
 	rr_status_t st = rr_apply_store_take_notes(a);
 
+	caught_up(a);
 	return store_status(s, st != RR_OK || !a->broken ? st : RR_ERR_IO);
 }
 
@@ -256,7 +287,38 @@ rr_status_t rr_apply_store_drain(rr_apply_t *a)
 
 	first = first == RR_OK ? st : first;
 	first = first == RR_OK ? s->drain_st : first;
+	caught_up(a);
 	return store_status(s, first);
+}
+
+rr_status_t rr_apply_store_settle(rr_apply_t *a, uint64_t *left)
+{
+	apply_store_t *s = &a->store;
+
+	if (!s->running) {
+		*left = a->applied_index - s->applied_index;
+		return rr_apply_writers_drain(a);
+	}
+
+	atomic_store(&s->no_cold, true);
+
+	rr_status_t st = rr_apply_store_drain(a);
+
+	*left = atomic_load_explicit(&s->decided, memory_order_relaxed) - rr_apply_store_index(a);
+	s->behind = *left > 0;
+	caught_up(a);
+	return st;
+}
+
+bool rr_apply_store_behind(const rr_apply_t *a)
+{
+	return a->store.running ? a->store.behind : a->store.applied_index != a->applied_index;
+}
+
+void rr_apply_store_stats(const rr_apply_t *a, rr_apply_store_stats_t *out)
+{
+	out->cold_entries = atomic_load_explicit(&a->store.cold_entries, memory_order_relaxed);
+	out->cold_episodes = atomic_load_explicit(&a->store.cold_episodes, memory_order_relaxed);
 }
 
 uint64_t rr_apply_store_index(const rr_apply_t *a)

@@ -53,7 +53,12 @@ void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 
 	remove_row(a, ti, a->applied_index, 0);
 
-	if (rr_apply_store_remove_topic(&a->store, topic_id, a->applied_index) != RR_OK) {
+	rr_status_t st = rr_apply_store_remove_topic(&a->store, topic_id, a->applied_index);
+
+	if (st != RR_OK && rr_apply_store_behind(a)) {
+		RR_LOG_DEBUG("a removed group had a topic its store never reached (topic_id = %u)",
+		             (unsigned) topic_id);
+	} else if (st != RR_OK) {
 		RR_LOG_WARN("a removed group keeps the files of a topic (topic_id = %u)",
 		            (unsigned) topic_id);
 	}

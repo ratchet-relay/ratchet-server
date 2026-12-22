@@ -86,9 +86,12 @@ static uint64_t env_synced_index(void *ctx)
 	return rr_flusher_synced_index(env->flusher);
 }
 
-static rr_status_t env_apply(void *ctx, const rr_consensus_entry_t *e)
+static rr_status_t env_apply(void *ctx, const rr_consensus_entry_t *e, bool may_keep, bool *kept)
 {
 	env_t *env = ctx;
+
+	RR_UNUSED(may_keep);
+	*kept = false;
 
 	if (e->index != env->last_index + 1) {
 		env->order_ok = 0;
