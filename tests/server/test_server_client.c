@@ -11695,7 +11695,7 @@ static int test_real_threads_snapshot_install(void)
 /* Above what the two buffers of a store hold of entries read from the log, 4 MB each. */
 #define COLD_BIG_PUBLISHES 300u
 #define COLD_BIG_BYTES (64u * 1024u)
-/* Above RR_CONSENSUS_PIN_BYTES_DEFAULT + APPLY_COLD_BUFS * APPLY_COLD_BUF_BYTES in 64 KB messages. */
+/* Over RR_CONSENSUS_PIN_BYTES_DEFAULT + APPLY_COLD_BUFS * APPLY_COLD_BUF_BYTES, in 64 KB messages. */
 #define COLD_STUCK_PUBLISHES 1400u
 
 static atomic_int g_cold_behind;
