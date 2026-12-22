@@ -209,6 +209,7 @@ static uint64_t create_segment_bytes; /* segment_bytes that create() asks for. Z
 static uint32_t writer_threads;       /* [resources] writer_threads */
 static bool real_threads;             /* every group stores and writes on its threads */
 static uint32_t store_ring;           /* slots of the ring of every store. Zero: the default */
+static uint64_t pin_bytes;            /* pin budget of every consensus. Zero: the default */
 static const char *create_group;      /* when set, create() makes the topic in this new group */
 
 /* nodes is 1 for a single node, or NODES for a group. */
@@ -375,6 +376,7 @@ static int start_nodes(int nodes, const char *admin)
 #ifdef RR_TEST_HOOKS
 		CHECK(rr_server_test_create(&cfgs[i], real_threads, &srv[i]) == RR_OK);
 		rr_server_test_store_ring(srv[i], store_ring);
+		rr_server_test_pin_bytes(srv[i], pin_bytes);
 #else
 		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
 #endif
@@ -11695,8 +11697,6 @@ static int test_real_threads_snapshot_install(void)
 /* Above what the two buffers of a store hold of entries read from the log, 4 MB each. */
 #define COLD_BIG_PUBLISHES 300u
 #define COLD_BIG_BYTES (64u * 1024u)
-/* Over RR_CONSENSUS_PIN_BYTES_DEFAULT + APPLY_COLD_BUFS * APPLY_COLD_BUF_BYTES, 64 KB each. */
-#define COLD_STUCK_PUBLISHES 1400u
 
 static atomic_int g_cold_behind;
 static atomic_int g_cold_skipped;
@@ -11748,6 +11748,7 @@ static void cold_end(void)
 	cold_sink_end();
 	real_end();
 	store_ring = 0;
+	pin_bytes = 0;
 	use_kek = false;
 }
 
@@ -11850,8 +11851,8 @@ static int test_real_threads_cold_publish_consume(void)
 	return failed;
 }
 
-/* One node, one topic "events" with one partition in the default group, a ring of 4 entries. */
-static int cold_held_start(rrt_client_t *admin, rrt_client_t *user, uint64_t *first)
+/* One node, one topic "events" with one partition in the default group, a ring of ring entries. */
+static int held_start(rrt_client_t *admin, rrt_client_t *user, uint64_t *first, uint32_t ring)
 {
 	reply_t r;
 	uint32_t id = 0;
@@ -11860,7 +11861,7 @@ static int cold_held_start(rrt_client_t *admin, rrt_client_t *user, uint64_t *fi
 	writer_threads = 1;
 	limit_window = 16;
 	limit_batch = 8;
-	store_ring = 4;
+	store_ring = ring;
 	cold_sink_begin();
 	CHECK(start_nodes(1, ADMIN) == 0);
 	CHECK(connect_as(admin, ports[0], "admin") == 0);
@@ -11881,6 +11882,14 @@ static int cold_held_start(rrt_client_t *admin, rrt_client_t *user, uint64_t *fi
 	return 0;
 }
 
+/* A ring of 4 entries and a pin budget of one large entry: with the writers held, later ones skip.
+ */
+static int cold_held_start(rrt_client_t *admin, rrt_client_t *user, uint64_t *first)
+{
+	pin_bytes = COLD_BIG_BYTES;
+	return held_start(admin, user, first, 4);
+}
+
 static void cold_held_end(void)
 {
 	cold_sink_end();
@@ -11889,6 +11898,7 @@ static void cold_held_end(void)
 	limit_batch = 0;
 	writer_threads = 0;
 	store_ring = 0;
+	pin_bytes = 0;
 }
 
 /*
@@ -11906,14 +11916,14 @@ static int cold_publishes_answered_while_a_writer_is_held(void)
 
 	CHECK(cold_held_start(&admin, &user, &first) == 0);
 	rr_server_test_writer_hold(srv[0], true);
-	CHECK(publish_keyed(&user, 21, 20 + COLD_STUCK_PUBLISHES, COLD_BIG_BYTES) == 0);
+	CHECK(publish_keyed(&user, 21, 20 + COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
 	sleep_ms(300);
 	CHECK(saved_index() == first && atomic_load(&g_cold_behind) > 0);
 	rr_server_test_writer_hold(srv[0], false);
-	CHECK(wait_saved(first + COLD_STUCK_PUBLISHES) == 0);
+	CHECK(wait_saved(first + COLD_BIG_PUBLISHES) == 0);
 	CHECK(subscribe_ok(&user, 100000, RR_NET_SUB_BATCH, "app", &ok) == 0);
-	CHECK(consume_to(&user, &ok, 20 + COLD_STUCK_PUBLISHES, &acked) == 0);
-	CHECK(acked == 20 + COLD_STUCK_PUBLISHES);
+	CHECK(consume_to(&user, &ok, 20 + COLD_BIG_PUBLISHES, &acked) == 0);
+	CHECK(acked == 20 + COLD_BIG_PUBLISHES);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	return 0;
@@ -11945,7 +11955,7 @@ static int stop_with_a_gap(bool stalled)
 		rr_server_test_writer_fail(srv[0], 1000000u, RR_ERR_NOSPACE);
 	}
 
-	CHECK(publish_keyed(&user, 21, 20 + COLD_STUCK_PUBLISHES, COLD_BIG_BYTES) == 0);
+	CHECK(publish_keyed(&user, 21, 20 + COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
 	sleep_ms(300);
 	CHECK(saved_index() == first && atomic_load(&g_cold_behind) > 0);
 	rrt_client_close(&admin);
@@ -11953,9 +11963,9 @@ static int stop_with_a_gap(bool stalled)
 	stop_nodes(1);
 	CHECK(atomic_load(&g_cold_skipped) == 1 && atomic_load(&g_cold_final_failed) == 0);
 	CHECK(atomic_load(&g_cold_stop_failed) == (stalled ? 1 : 0));
-	CHECK(saved_index() < first + COLD_STUCK_PUBLISHES);
+	CHECK(saved_index() < first + COLD_BIG_PUBLISHES);
 	CHECK(start_nodes(1, ADMIN) == 0);
-	CHECK(consume_all("app", 20 + COLD_STUCK_PUBLISHES) == 0);
+	CHECK(consume_all("app", 20 + COLD_BIG_PUBLISHES) == 0);
 	return 0;
 }
 
@@ -11976,6 +11986,78 @@ static int test_stop_with_a_gap_stalled(void)
 }
 
 /*
+ * A stop while a writer is stalled on the table item of a new topic, the store not behind: the
+ * runs queued behind the item are dropped, so no final checkpoint is saved and the stop reports
+ * it failed. The next start stores them from the log.
+ */
+static int stop_with_a_stalled_table_add(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint64_t first = 0;
+
+	CHECK(held_start(&admin, &user, &first, 0) == 0);
+	rr_server_test_writer_hold(srv[0], true);
+	CHECK(create(&admin, 3, "events2", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 3, &id));
+	CHECK(publish_keyed(&user, 21, 40, 10) == 0);
+	rr_server_test_table_fail(srv[0], 1000000u, RR_ERR_NOMEM);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	CHECK(atomic_load(&g_cold_stop_failed) == 1 && atomic_load(&g_cold_skipped) == 0);
+	CHECK(atomic_load(&g_cold_behind) == 0);
+	CHECK(atomic_load(&g_cold_final_failed) == 1);
+	CHECK(saved_index() < first + 21u);
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(consume_all("app", 40) == 0);
+	return 0;
+}
+
+static int test_stop_with_a_stalled_table_add(void)
+{
+	int failed = stop_with_a_stalled_table_add();
+
+	cold_held_end();
+	return failed;
+}
+
+/*
+ * A pin budget of one large entry and the default ring, the writers held: the first entry is kept,
+ * the next ones skip the ring however slowly they come. Every message is read once the writers run.
+ */
+static int pin_budget_skips_the_ring(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	uint64_t first = 0;
+
+	pin_bytes = COLD_BIG_BYTES;
+	CHECK(held_start(&admin, &user, &first, 0) == 0);
+	rr_server_test_writer_hold(srv[0], true);
+
+	for (uint32_t k = 21; k <= 23; k++) {
+		CHECK(publish_keyed(&user, k, k, COLD_BIG_BYTES) == 0);
+	}
+
+	CHECK(atomic_load(&g_cold_behind) > 0);
+	rr_server_test_writer_hold(srv[0], false);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	CHECK(consume_all("app", 23) == 0);
+	return 0;
+}
+
+static int test_pin_budget_skips_the_ring(void)
+{
+	int failed = pin_budget_skips_the_ring();
+
+	cold_held_end();
+	return failed;
+}
+
+/*
  * A group is deleted while its store is behind: the drop of its last topic is itself read from the
  * log. The folders go, the node keeps serving, and a stop finds nothing left.
  */
@@ -11990,11 +12072,12 @@ static int group_delete_while_cold(void)
 	bool gone = false;
 
 	store_ring = 4;
+	pin_bytes = COLD_BIG_BYTES;
 	cold_sink_begin();
 	clean_nodes();
 	CHECK(group_start(&admin, &user, 1, false) == 0);
 	rr_server_test_writer_hold(srv[0], true);
-	CHECK(publish_keyed(&user, 1, COLD_STUCK_PUBLISHES, COLD_BIG_BYTES) == 0);
+	CHECK(publish_keyed(&user, 1, COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
 	CHECK(atomic_load(&g_cold_behind) > 0);
 	CHECK(drop_for(&admin, 10, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
 	rr_server_test_writer_hold(srv[0], false);
@@ -12122,6 +12205,8 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(cold_publishes_answered_while_a_writer_is_held),
     RRT_HOOK_CASE(stop_with_a_gap),
     RRT_HOOK_CASE(stop_with_a_gap_stalled),
+    RRT_HOOK_CASE(stop_with_a_stalled_table_add),
+    RRT_HOOK_CASE(pin_budget_skips_the_ring),
     RRT_HOOK_CASE(group_delete_while_cold),
     RRT_HOOK_CASE(retention_while_checkpoint_waits),
     RRT_HOOK_CASE(topic_drop_held),

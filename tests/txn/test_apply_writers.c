@@ -35,6 +35,7 @@
 #define DIR_NAME "test_apply_writers.d"
 #define GROUP 3u
 #define TOPIC 1u
+#define SECOND (TOPIC + 1u)
 #define PARTS_MAX 64u
 #define FILES_MAX 256u
 #define MSGS_MAX 40000u
@@ -53,6 +54,7 @@ typedef struct job {
 typedef struct side {
 	const char *dir;
 	rr_segment_t *seg[PARTS_MAX];
+	rr_segment_t *second[PARTS_MAX]; /* the files of topic SECOND, in their own folder */
 	uint64_t bases[PARTS_MAX][FILES_MAX];
 	uint32_t files[PARTS_MAX];
 	int fail_roll_part; /* the partition whose roll fails, -1 for none */
@@ -125,7 +127,12 @@ static void close_side(side_t *s)
 			rr_segment_close(s->seg[p]);
 		}
 
+		if (s->second[p] != NULL) {
+			rr_segment_close(s->second[p]);
+		}
+
 		s->seg[p] = NULL;
+		s->second[p] = NULL;
 		s->files[p] = 0;
 	}
 
@@ -159,24 +166,21 @@ static void clean(void)
 	stall_seals = 0;
 }
 
-static rr_status_t make_file(side_t *s, uint32_t part, uint64_t base, rr_segment_t **out)
+static rr_status_t create_file(const char *dir, uint32_t topic_id, uint32_t part, uint64_t base,
+                               rr_segment_t **out)
 {
 	char pdir[256];
 	char path[256];
 	rr_segment_config_t cfg = {0};
 
-	if (s->files[part] == FILES_MAX) {
-		return RR_ERR_LIMIT;
-	}
-
-	rr_status_t st = rr_segment_part_dir(s->dir, part, pdir, sizeof(pdir));
+	rr_status_t st = rr_segment_part_dir(dir, part, pdir, sizeof(pdir));
 
 	if (st == RR_OK) {
 		st = rr_dir_create_all(pdir);
 	}
 
 	if (st == RR_OK) {
-		st = rr_segment_file_path(s->dir, part, base, path, sizeof(path));
+		st = rr_segment_file_path(dir, part, base, path, sizeof(path));
 	}
 
 	if (st != RR_OK) {
@@ -188,9 +192,18 @@ static rr_status_t make_file(side_t *s, uint32_t part, uint64_t base, rr_segment
 	cfg.segment_id = part;
 	cfg.base_offset = base;
 	cfg.partition_map_version = 1;
-	cfg.topic_id = TOPIC;
+	cfg.topic_id = topic_id;
 	cfg.kek = encrypted ? kek : NULL;
-	st = rr_segment_create(&cfg, out);
+	return rr_segment_create(&cfg, out);
+}
+
+static rr_status_t make_file(side_t *s, uint32_t part, uint64_t base, rr_segment_t **out)
+{
+	if (s->files[part] == FILES_MAX) {
+		return RR_ERR_LIMIT;
+	}
+
+	rr_status_t st = create_file(s->dir, TOPIC, part, base, out);
 
 	if (st == RR_OK) {
 		s->bases[part][s->files[part]++] = base;
@@ -205,6 +218,24 @@ static rr_status_t op_open(void *ctx, const rr_topic_def_t *def, const uint64_t 
 	side_t *s = ctx;
 
 	RR_UNUSED(synced_next);
+
+	if (def->topic_id == SECOND) {
+		char dir[256];
+
+		snprintf(dir, sizeof(dir), "%s/second", s->dir);
+
+		for (uint32_t p = 0; p < def->partition_count; p++) {
+			rr_status_t st = create_file(dir, SECOND, p, 0, &s->second[p]);
+
+			if (st != RR_OK) {
+				return st;
+			}
+
+			segments[p] = s->second[p];
+		}
+
+		return RR_OK;
+	}
 
 	for (uint32_t p = 0; p < def->partition_count; p++) {
 		rr_status_t st = make_file(s, p, 0, &s->seg[p]);
@@ -1273,6 +1304,67 @@ static int test_stop_stalled(void)
 }
 
 /*
+ * A writer stalled on the table item of a new topic stops with that item, and the runs behind it
+ * when there are any, not done: no checkpoint may follow.
+ */
+static int test_stop_stalled_on_a_table_add(void)
+{
+	for (int runs = 2; runs >= 0; runs -= 2) {
+		for (int manual = 1; manual >= 0; manual--) {
+			rr_topic_def_t d = make_def(1, MB);
+			rr_topic_def_t d2 = make_def(1, MB);
+			rr_apply_t *w;
+			rr_txlog_entry_t e;
+			size_t len = 0;
+			rr_status_t why = RR_OK;
+			uint64_t since = 0;
+			uint64_t index = 0;
+			rr_mem_stats_t before;
+			rr_mem_stats_t now;
+			rr_mem_stats_t after;
+
+			CHECK(setup(0, 0) == 0);
+			rr_mem_get_stats(RR_MEM_TXN, &before);
+			CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+			atomic_store(&fail_st, (int) RR_ERR_NOSPACE);
+			atomic_store(&fail_runs, 1u);
+			CHECK(apply_range(NULL, w, 2, 3) == 0);
+			CHECK(drain_until(w, RR_ERR_NOSPACE) == 0);
+
+			d2.topic_id = SECOND;
+			snprintf(d2.name, sizeof(d2.name), "second");
+			CHECK(rr_topic_create_encode(&d2, "", topic_pay, &len) == RR_OK);
+			e = entry_of(3, RR_TXLOG_TOPIC_CREATE, topic_pay, len);
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+			CHECK(apply_range(NULL, w, 4, 4u + (uint64_t) runs) == 0);
+
+			/* The retry writes the run of index 2; the table of the writer then cannot grow. */
+			rr_mem_get_stats(RR_MEM_TXN, &now);
+			rr_mem_set_tag_limit(RR_MEM_TXN, now.used_bytes);
+			atomic_store(&clock_us, atomic_load(&clock_us) + 1000000u);
+
+			int stalled = drain_until(w, RR_ERR_NOMEM);
+
+			rr_mem_set_tag_limit(RR_MEM_TXN, 0);
+			CHECK(stalled == 0);
+			CHECK(rr_apply_writers_stalled(w, &why, &since) && why == RR_ERR_NOMEM);
+			CHECK(rr_apply_written_index(w) == 2u);
+
+			rr_apply_writers_stop(w);
+			CHECK(rr_apply_checkpoint_begin(w, &index) == RR_ERR_IO);
+			rr_apply_destroy(w);
+			free_kept();
+			close_side(&app);
+			rr_mem_get_stats(RR_MEM_TXN, &after);
+			CHECK(after.used_bytes == before.used_bytes);
+			clean();
+		}
+	}
+
+	return 0;
+}
+
+/*
  * A drop that finds a stalled writer is applied: the writer holds the topic's table until it passes
  * the entry, and the destroy forgets the drop with nothing left behind.
  */
@@ -1348,6 +1440,7 @@ int main(void)
 	failed |= test_roll_kept();
 	failed |= test_stalled_ring();
 	failed |= test_stop_stalled();
+	failed |= test_stop_stalled_on_a_table_add();
 	failed |= test_drop_after_stall();
 #endif
 

@@ -80,7 +80,8 @@ typedef struct apply_wenv {
 	uint32_t group_id;
 	rr_status_t (*now)(uint64_t *us); /* the clock of the retry of a stalled run */
 #ifdef RR_TEST_HOOKS
-	rr_status_t (*test_fail)(void *ctx); /* the status a run fails with before it writes */
+	rr_status_t (*test_fail)(void *ctx);       /* the status a run fails with before it writes */
+	rr_status_t (*test_table_fail)(void *ctx); /* the status a table addition fails with */
 	void *test_ctx;
 #endif
 } apply_wenv_t;
@@ -167,7 +168,7 @@ bool rr_apply_verdict_empty(const apply_verdict_t *v);
 #define APPLY_COLD_BUF_BYTES (4u * 1024u * 1024u)
 
 /* A guess, not measured; S7 revisits. The buffers of a store that reads entries from the log. */
-/* COLD_STUCK_PUBLISHES in tests/server/test_server_client.c counts on the bytes of both. */
+/* COLD_BIG_PUBLISHES in tests/server/test_server_client.c must publish more than both hold. */
 #define APPLY_COLD_BUFS 2u
 
 /* The least time between two behind lines, or from the last skip to a caught-up line: 1 s. */
@@ -246,7 +247,8 @@ typedef struct apply_store {
 	_Atomic uint64_t visible_epoch; /* counts the publishes of a visible sequence, release */
 	uint32_t group_id;
 	uint8_t role; /* RR_EXT_ROLE_* of this node in group_id, for the after_roll hook */
-	bool failed;  /* a run or a table change failed: nothing more is stored */
+	/* A run or table change failed, or the writers stopped with items queued: no more is stored. */
+	bool failed;
 	bool gave_up; /* the store thread: told to stop, it left the entry after the stored one */
 	apply_slot_t *slots;
 	rr_message_view_t *views;

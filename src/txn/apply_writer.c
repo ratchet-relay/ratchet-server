@@ -470,7 +470,15 @@ static void exec_table(apply_writer_t *w, const apply_wrun_t *r, apply_wreport_t
 	} else if (r->kind == APPLY_WRUN_TABLE_DEF) {
 		table_def(w, &r->own.table->def);
 	} else {
-		out->status = table_add(w, r->own.table);
+#ifdef RR_TEST_HOOKS
+		if (w->env.test_table_fail != NULL) {
+			out->status = w->env.test_table_fail(w->env.test_ctx);
+		}
+#endif
+
+		if (out->status == RR_OK) {
+			out->status = table_add(w, r->own.table);
+		}
 	}
 }
 
@@ -1257,6 +1265,7 @@ static rr_status_t writer_init(apply_store_t *s, apply_writer_t *w,
 	                         .now = cfg->now != NULL ? cfg->now : rr_clock_monotonic_us};
 #ifdef RR_TEST_HOOKS
 	w->env.test_fail = cfg->test_fail;
+	w->env.test_table_fail = cfg->test_table_fail;
 	w->env.test_ctx = cfg->ctx;
 #endif
 	w->wake = cfg->wake;
@@ -1394,13 +1403,19 @@ bool rr_apply_writers_stalled(const rr_apply_t *a, rr_status_t *st, uint64_t *si
 }
 
 /*
- * After the join: the runs a stalled writer left. Its head run's report holds a roll it made,
- * which the apply takes; the rest only free their copies. The log still holds every one.
+ * After the join: the items a writer left, counted in the result. Any one fails the store, so the
+ * apply saves no checkpoint. A stalled head run's report holds a roll it made, which the apply
+ * takes; the rest only free their copies. The log still holds every one.
  */
-static void drop_queued(apply_store_t *s, apply_writer_t *w)
+static uint64_t drop_queued(apply_store_t *s, apply_writer_t *w)
 {
 	/* A try between the drain and the join may have written more. Its failures are logged. */
 	rr_status_t st = take_reports(s, w);
+	uint64_t left = w->run_next - w->run_taken;
+
+	if (left != 0) {
+		s->failed = true;
+	}
 
 	if (w->run_taken < w->run_next && stall_of(w) != RR_OK &&
 	    w->runs[w->run_taken & (APPLY_WRITER_RUNS - 1u)].kind == APPLY_WRUN_RUN) {
@@ -1416,6 +1431,8 @@ static void drop_queued(apply_store_t *s, apply_writer_t *w)
 	for (; w->run_taken < w->run_next; w->run_taken++) {
 		free_own(&w->runs[w->run_taken & (APPLY_WRITER_RUNS - 1u)]);
 	}
+
+	return left;
 }
 
 void rr_apply_writers_stop(rr_apply_t *a)
@@ -1430,6 +1447,8 @@ void rr_apply_writers_stop(rr_apply_t *a)
 		RR_LOG_WARN("the writers of a group stop after a failed run (group = %u)",
 		            (unsigned) s->group_id);
 	}
+
+	uint64_t left = 0;
 
 	for (uint32_t i = 0; i < s->writer_count; i++) {
 		apply_writer_t *w = &s->writers[i];
@@ -1448,8 +1467,14 @@ void rr_apply_writers_stop(rr_apply_t *a)
 			RR_LOG_ERROR("cannot join a writer (group = %u)", (unsigned) s->group_id);
 		}
 
-		drop_queued(s, w);
+		left += drop_queued(s, w);
 		writer_free(w);
+	}
+
+	if (left != 0) {
+		RR_LOG_WARN("the writers of a group stopped with %llu queued items not written: no "
+		            "checkpoint is saved, the next start writes them from the log (group = %u)",
+		            (unsigned long long) left, (unsigned) s->group_id);
 	}
 
 	rr_free(s->writers);

@@ -206,6 +206,13 @@ void rr_server_test_writer_hold(rr_server_t *srv, bool hold);
 void rr_server_test_store_ring(rr_server_t *srv, uint32_t entries);
 
 /*
+ * Tests only: the consensus of each group started from now on has a pin budget of bytes
+ * (rr_consensus_config_t.pin_bytes); 0 is the default. Before rr_server_start, or on the server's
+ * thread.
+ */
+void rr_server_test_pin_bytes(rr_server_t *srv, uint64_t bytes);
+
+/*
  * Tests only: rr_server_create for a node whose groups, opened at the start or later, run their
  * store and writers on threads when real_threads is set, as production does, not on the tick.
  */
@@ -216,6 +223,12 @@ rr_status_t rr_server_test_create(const rr_config_t *cfg, bool real_threads, rr_
  * write; with writer_threads 0, the runs written inline. Any thread.
  */
 void rr_server_test_writer_fail(rr_server_t *srv, uint32_t runs, rr_status_t st);
+
+/*
+ * Tests only: the next adds table additions of the writers of every group of this node fail with
+ * st before they change the table; with writer_threads 0 there are none. Any thread.
+ */
+void rr_server_test_table_fail(rr_server_t *srv, uint32_t adds, rr_status_t st);
 
 /* Tests only: the save time of a checkpoint round in one tick. 0 saves one group a tick. */
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us);

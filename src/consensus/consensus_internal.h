@@ -14,7 +14,6 @@
 #define RR_CONSENSUS_WINDOW_BYTES_DEFAULT (64ull * 1024 * 1024)
 
 /* A guess, not measured; S7 revisits. Payload bytes of applied entries kept for the apply. */
-/* COLD_STUCK_PUBLISHES in tests/server/test_server_client.c must publish more than this. */
 #define RR_CONSENSUS_PIN_BYTES_DEFAULT (64ull * 1024 * 1024)
 #define RR_CONSENSUS_APPEND_BYTES_DEFAULT (1024u * 1024u)
 #define RR_CONSENSUS_INFLIGHT_DEFAULT 4u

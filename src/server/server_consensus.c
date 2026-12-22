@@ -349,6 +349,9 @@ static rr_status_t start_group(rr_server_group_t *g, const rr_consensus_member_t
 	ccfg.committed_floor = rr_txlog_marked_committed(g->log);
 	ccfg.term = g->vote.term > g->replay.term ? g->vote.term : g->replay.term;
 	ccfg.vote = g->vote.voted_for == 0 ? -1 : (int32_t) g->vote.voted_for;
+#ifdef RR_TEST_HOOKS
+	ccfg.pin_bytes = srv->test_pin_bytes;
+#endif
 	rr_server_make_ops(g, &ccfg.ops);
 
 	rr_status_t st = rr_crypto_random(&ccfg.random_seed, sizeof(ccfg.random_seed));
