@@ -277,6 +277,7 @@ static int test_rolling_and_drop(const uint8_t *kek)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
 /* The zeros of a cut reach the disk before the next append can write over them. */
 static int test_truncate_synced(const uint8_t *kek)
 {
@@ -296,6 +297,8 @@ static int test_truncate_synced(const uint8_t *kek)
 	clean();
 	return 0;
 }
+
+#endif
 
 static int test_truncate(const uint8_t *kek)
 {
@@ -1516,10 +1519,9 @@ int main(void)
 		if (test_basic(k) != 0 || test_rolling_and_drop(k) != 0 || test_truncate(k) != 0 ||
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
-		    test_length_past_end(k) != 0 || test_truncate_synced(k) != 0 ||
-		    test_synced_damage(k) != 0 || test_synced_mark(k) != 0 ||
-		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0 ||
-		    test_payload_at_least(k) != 0) {
+		    test_length_past_end(k) != 0 || test_synced_damage(k) != 0 ||
+		    test_synced_mark(k) != 0 || test_no_plaintext_leak(k) != 0 ||
+		    test_largest_entry(k) != 0 || test_install(k) != 0 || test_payload_at_least(k) != 0) {
 			return 1;
 		}
 	}
@@ -1530,7 +1532,8 @@ int main(void)
 
 #ifdef RR_TEST_HOOKS
 	if (test_openssl_failure(kek_a) != 0 || test_disk_full(NULL) != 0 ||
-	    test_disk_full(kek_a) != 0) {
+	    test_disk_full(kek_a) != 0 || test_truncate_synced(NULL) != 0 ||
+	    test_truncate_synced(kek_a) != 0) {
 		return 1;
 	}
 #endif
