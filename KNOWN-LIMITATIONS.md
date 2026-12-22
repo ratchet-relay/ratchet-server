@@ -204,7 +204,8 @@ What happens: when rrd opens a group, the last block of the log and of each topi
 fail its check. A block at or below the group's last checkpoint, or a log entry at or below its
 synced mark (`synced.mta`), was synced, so the damage is reported: the group is held out (the
 cluster group stops the node) and no byte is changed. A log entry written after both cannot be told
-apart from a write that a crash cut short, so it is cut off as a torn write, with no error. With
+apart from a write that a crash cut short, so it is cut off as a torn write, with no error. Damage
+with a valid entry after it is no torn write: it is reported the same way. With
 the default `[storage] synced_mark_interval = 1s` that is up to one second of the newest writes. A
 segment block cut after the checkpoint is written again from the log, so it loses nothing.
 

@@ -3,12 +3,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ratchet/core/endian.h"
 #include "ratchet/crypto/crypto.h"
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/synced_mark.h"
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
+#include "ratchet/platform/io_stats.h"
 #include "ratchet/storage/storage_test.h"
 #include "ratchet/storage/txlog.h"
 
@@ -274,6 +276,29 @@ static int test_rolling_and_drop(const uint8_t *kek)
 	clean();
 	return 0;
 }
+
+#ifdef RR_TEST_HOOKS
+/* The zeros of a cut reach the disk before the next append can write over them. */
+static int test_truncate_synced(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	rr_io_stats_t before;
+	rr_io_stats_t after;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0);
+	CHECK(append_n(log, 9, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	rr_io_stats_get(&before);
+	CHECK(rr_txlog_truncate_suffix(log, 5) == RR_OK);
+	rr_io_stats_get(&after);
+	CHECK(after.sync_calls == before.sync_calls + 1);
+	CHECK(rr_txlog_last_index(log) == 4 && check_all(log) == 0);
+	rr_txlog_close(log);
+	clean();
+	return 0;
+}
+
+#endif
 
 static int test_truncate(const uint8_t *kek)
 {
@@ -806,6 +831,55 @@ static int test_length_past_end(const uint8_t *kek)
 
 	/* Only zeros follow the damaged header: it is a torn write. */
 	memset(orig + s9 + RR_BLOCK_HEADER_BYTES, 0, len - s9 - RR_BLOCK_HEADER_BYTES);
+	CHECK(store_file(path, orig, len) == 0);
+	CHECK(open_log(kek, 0, &log) == 0 && rr_txlog_last_index(log) == 9 && check_all(log) == 0);
+	rr_txlog_close(log);
+	CHECK(tail_is_zero(path, s9) == 0);
+
+	/* A wrong length that ends in the zero tail holds entries 11 to 14: nothing is cut. */
+	memcpy(orig, work, len);
+	orig[s9 + 1] ^= 0x40;
+	CHECK(store_file(path, orig, len) == 0);
+	memcpy(kept, orig, len);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_ERR_CORRUPT);
+	CHECK(load_file(path, &kept_len) == 0 && kept_len == len && memcmp(orig, kept, len) == 0);
+
+	/* The same holds for a wrong length that ends at the end of the file. */
+	uint32_t to_end = (uint32_t) (len - s9 - RR_BLOCK_HEADER_BYTES);
+
+	if (kek != NULL) {
+		to_end -= RR_AEAD_TAG_BYTES;
+	}
+
+	memcpy(orig, work, len);
+	rr_put_le32(orig + s9, to_end);
+	CHECK(store_file(path, orig, len) == 0);
+	memcpy(kept, orig, len);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_ERR_CORRUPT);
+	CHECK(load_file(path, &kept_len) == 0 && kept_len == len && memcmp(orig, kept, len) == 0);
+
+	/* A torn block that holds a copy of an older block is still a torn write. */
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0);
+	CHECK(append_n(log, 9, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	s9 = (size_t) rr_txlog_active_bytes(log);
+	memset(&e, 0, sizeof(e));
+	e.term = 1;
+	e.kind = RR_TXLOG_COMMIT;
+	e.payload = big;
+	e.payload_len = 5000;
+	CHECK(rr_txlog_append(log, &e, 1, &first) == RR_OK && rr_txlog_sync(log) == RR_OK);
+	rr_txlog_close(log);
+	CHECK(load_file(path, &len) == 0);
+
+	size_t older = RR_BLOCK_HEADER_BYTES + rr_get_le32(orig + RR_FILE_HEADER_BYTES);
+
+	if (kek != NULL) {
+		older += RR_AEAD_TAG_BYTES;
+	}
+
+	CHECK(older < 4000);
+	memcpy(orig + s9 + RR_BLOCK_HEADER_BYTES + 8, orig + RR_FILE_HEADER_BYTES, older);
 	CHECK(store_file(path, orig, len) == 0);
 	CHECK(open_log(kek, 0, &log) == 0 && rr_txlog_last_index(log) == 9 && check_all(log) == 0);
 	rr_txlog_close(log);
@@ -1458,7 +1532,8 @@ int main(void)
 
 #ifdef RR_TEST_HOOKS
 	if (test_openssl_failure(kek_a) != 0 || test_disk_full(NULL) != 0 ||
-	    test_disk_full(kek_a) != 0) {
+	    test_disk_full(kek_a) != 0 || test_truncate_synced(NULL) != 0 ||
+	    test_truncate_synced(kek_a) != 0) {
 		return 1;
 	}
 #endif

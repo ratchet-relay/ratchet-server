@@ -76,6 +76,58 @@ static int all_zero(const uint8_t *p, size_t len)
 	return 1;
 }
 
+/* *found is true when the block at s->pos holds a whole next block that passes its check. */
+static rr_status_t block_inside(rr_block_scan_t *s, const rr_block_header_t *h, size_t tail,
+                                bool *found)
+{
+	uint64_t want = s->next_offset + h->record_count;
+	bool loaded = false;
+
+	*found = false;
+
+	for (size_t i = 0; i + RR_BLOCK_HEADER_BYTES < tail; i++) {
+		rr_block_header_t c;
+		size_t n = 0;
+		size_t len;
+
+		/* A failed open may have changed the bytes it worked on. */
+		if (!loaded) {
+			rr_status_t st =
+			    rr_file_pread(s->file, s->buf, tail, s->pos + RR_BLOCK_HEADER_BYTES, &n);
+
+			if (st != RR_OK || n < tail) {
+				return st != RR_OK ? st : RR_ERR_IO;
+			}
+
+			loaded = true;
+		}
+
+		if (rr_block_header_decode(s->buf + i, &c) != RR_OK || c.base_offset != want) {
+			continue;
+		}
+
+		if (rr_block_tail_len(&c, s->aead != NULL) > tail - i - RR_BLOCK_HEADER_BYTES) {
+			continue;
+		}
+
+		rr_status_t st =
+		    rr_block_open(&c, s->buf + i, s->aead, s->buf + i + RR_BLOCK_HEADER_BYTES, &len);
+
+		if (st == RR_OK) {
+			*found = true;
+			return RR_OK;
+		}
+
+		if (st != RR_ERR_CORRUPT) {
+			return st;
+		}
+
+		loaded = s->aead == NULL;
+	}
+
+	return RR_OK;
+}
+
 rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_block_header_t *h,
                                const uint8_t **records, size_t *records_len)
 {
@@ -170,18 +222,26 @@ rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_blo
 			return st;
 		}
 
-		if (s->pos + need == s->file_size) {
-			return RR_OK;
+		bool at_end = s->pos + need == s->file_size;
+
+		if (!s->zero_tail) {
+			return at_end ? RR_OK : st;
 		}
 
-		if (s->zero_tail) {
+		if (!at_end) {
 			rr_status_t zst =
 			    rr_storage_range_zero(s->file, s->pos + need, s->file_size, s->tag, &zero);
 
-			return zst == RR_OK && !zero ? st : zst;
+			if (zst != RR_OK || !zero) {
+				return zst == RR_OK ? st : zst;
+			}
 		}
 
-		return st;
+		/* A wrong length can reach past the blocks that follow, into the zero tail. */
+		bool inside;
+		rr_status_t ist = block_inside(s, h, tail, &inside);
+
+		return ist == RR_OK && inside ? st : ist;
 	}
 
 	if (h->base_offset != s->next_offset) {
