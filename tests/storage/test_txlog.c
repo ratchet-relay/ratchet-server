@@ -775,6 +775,60 @@ static int refuse_then_cut(const uint8_t *kek, const char *path, uint64_t file_b
 	return 0;
 }
 
+/* A block length that passes the end of a reserved file is damage when data follows its header. */
+static int test_length_past_end(const uint8_t *kek)
+{
+	rr_txlog_t *log;
+	rr_txlog_entry_t e;
+	char path[256];
+	uint64_t first;
+	size_t len;
+	size_t kept_len;
+
+	clean();
+	CHECK(open_log(kek, 0, &log) == 0);
+	CHECK(append_n(log, 9, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+
+	size_t s9 = (size_t) rr_txlog_active_bytes(log);
+
+	CHECK(append_n(log, 5, 1) == 0 && rr_txlog_sync(log) == RR_OK);
+	rr_txlog_close(log);
+	file_path(path, sizeof(path), 1);
+	CHECK(load_file(path, &len) == 0 && len == TEST_FILE);
+	memcpy(work, orig, len);
+
+	/* Entries 11 to 14 follow the damaged header of entry 10: nothing is cut. */
+	orig[s9 + 2] ^= 0x01;
+	CHECK(store_file(path, orig, len) == 0);
+	memcpy(kept, orig, len);
+	CHECK(open_synced(kek, TEST_FILE, 0, &log) == RR_ERR_CORRUPT);
+	CHECK(load_file(path, &kept_len) == 0 && kept_len == len && memcmp(orig, kept, len) == 0);
+
+	/* Only zeros follow the damaged header: it is a torn write. */
+	memset(orig + s9 + RR_BLOCK_HEADER_BYTES, 0, len - s9 - RR_BLOCK_HEADER_BYTES);
+	CHECK(store_file(path, orig, len) == 0);
+	CHECK(open_log(kek, 0, &log) == 0 && rr_txlog_last_index(log) == 9 && check_all(log) == 0);
+	rr_txlog_close(log);
+	CHECK(tail_is_zero(path, s9) == 0);
+
+	/* The first block of a file may pass the reserved size: its torn write is cut. */
+	clean();
+	CHECK(open_log(kek, SMALL_FILE, &log) == 0);
+	memset(&e, 0, sizeof(e));
+	e.term = 1;
+	e.kind = RR_TXLOG_COMMIT;
+	e.payload = big;
+	e.payload_len = 5000;
+	CHECK(rr_txlog_append(log, &e, 1, &first) == RR_OK && rr_txlog_sync(log) == RR_OK);
+	rr_txlog_close(log);
+	CHECK(load_file(path, &len) == 0 && len > 3000);
+	CHECK(store_file(path, orig, 3000) == 0);
+	CHECK(open_log(kek, SMALL_FILE, &log) == 0 && rr_txlog_last_index(log) == 0);
+	rr_txlog_close(log);
+	clean();
+	return 0;
+}
+
 /* Damage to an entry at or below synced_through is never taken for a torn write. */
 static int test_synced_damage(const uint8_t *kek)
 {
@@ -1391,9 +1445,9 @@ int main(void)
 		if (test_basic(k) != 0 || test_rolling_and_drop(k) != 0 || test_truncate(k) != 0 ||
 		    test_torn_tail(k) != 0 || test_prealloc(k) != 0 || test_oversize_entry(k) != 0 ||
 		    test_compact(k) != 0 || test_torn_new_file(k) != 0 || test_damage(k) != 0 ||
-		    test_synced_damage(k) != 0 || test_synced_mark(k) != 0 ||
-		    test_no_plaintext_leak(k) != 0 || test_largest_entry(k) != 0 || test_install(k) != 0 ||
-		    test_payload_at_least(k) != 0) {
+		    test_length_past_end(k) != 0 || test_synced_damage(k) != 0 ||
+		    test_synced_mark(k) != 0 || test_no_plaintext_leak(k) != 0 ||
+		    test_largest_entry(k) != 0 || test_install(k) != 0 || test_payload_at_least(k) != 0) {
 			return 1;
 		}
 	}

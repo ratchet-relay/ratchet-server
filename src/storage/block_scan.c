@@ -134,6 +134,7 @@ rr_status_t rr_block_scan_next(rr_block_scan_t *s, rr_scan_result_t *res, rr_blo
 	uint64_t need = RR_BLOCK_HEADER_BYTES + (uint64_t) tail;
 
 	if (remaining < need) {
+		s->past_end = true;
 		return RR_OK;
 	}
 
