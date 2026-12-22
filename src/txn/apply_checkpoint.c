@@ -325,6 +325,8 @@ void rr_apply_store_ckpt_done(apply_store_t *s, apply_ckpt_t *ck)
 	if (s->running) {
 		apply_note_t n = {.kind = (uint8_t) APPLY_NOTE_CKPT};
 
+		/* Who takes the note reads a written index that covers the checkpoint. */
+		rr_apply_store_written(s);
 		n.u.own = ck;
 		rr_apply_store_note(s, &n);
 	}
