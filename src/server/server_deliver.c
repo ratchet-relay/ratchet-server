@@ -481,8 +481,13 @@ static bool build(rr_delivery_t *d, const delivery_ctl_t *c, uint64_t visible,
 			break;
 		}
 
+		/* The messages already read are gone from the reader: they go out as a shorter batch. */
 		if (!reserve(d, pos + head + rsize + BUF_MIN_BYTES)) {
-			return false;
+			if (count == 0) {
+				return false;
+			}
+
+			break;
 		}
 
 		size_t used = 0;
