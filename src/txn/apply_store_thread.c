@@ -265,12 +265,17 @@ static void cold_end(apply_store_t *s, uint64_t decided)
 	rr_apply_store_cold_free(s);
 }
 
-/* Publish the written index; wake the server for what moved. */
-static void publish(apply_store_t *s)
+void rr_apply_store_written(apply_store_t *s)
 {
 	uint64_t written = rr_apply_writer_written(s);
 
 	atomic_store_explicit(&s->written, written, memory_order_release);
+}
+
+/* Publish the written index; wake the server for what moved. */
+static void publish(apply_store_t *s)
+{
+	rr_apply_store_written(s);
 
 	uint64_t epoch = atomic_load_explicit(&s->visible_epoch, memory_order_relaxed);
 

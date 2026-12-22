@@ -406,6 +406,9 @@ void rr_apply_store_kick(apply_store_t *s);
 /* The store thread, waiting on a stalled writer inside an entry: answer a pending drain with st. */
 void rr_apply_store_answer_stalled(apply_store_t *s, rr_status_t st);
 
+/* The store thread publishes the written index: a note posted after it is taken with it. */
+void rr_apply_store_written(apply_store_t *s);
+
 /* The Raft thread takes the notes in: the first failure of a callback is returned. */
 rr_status_t rr_apply_store_take_notes(rr_apply_t *a);
 

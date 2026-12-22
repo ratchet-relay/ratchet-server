@@ -131,6 +131,9 @@ static _Atomic int fail_st;
 static _Atomic bool split;
 static _Atomic uint32_t split_claimed;
 static _Atomic bool hold;
+static _Atomic bool gate;     /* the writers of the app side wait before a run */
+static _Atomic uint32_t park; /* the store waits at the end of a step: 1 the next, 2 once saved */
+static _Atomic bool parked;
 static _Thread_local uint32_t split_role;
 #endif
 
@@ -471,6 +474,17 @@ static rr_apply_t *answer_apply; /* armed: its store's next drain answer follows
  */
 static void test_step(void *ctx, int where)
 {
+	uint32_t want = ctx == &app && where == 1 ? atomic_load(&park) : 0u;
+
+	if (want == 1u || (want == 2u && atomic_load(&saves) != 0u)) {
+		atomic_store(&park, 0u);
+		atomic_store(&parked, true);
+
+		while (atomic_load(&parked)) {
+			rr_clock_sleep_ms(1);
+		}
+	}
+
 	rr_apply_t *a = where == 0 ? step_apply : answer_apply;
 
 	if (ctx != &app || a == NULL) {
@@ -491,6 +505,10 @@ static void test_step(void *ctx, int where)
 /* Any thread that writes. Only the store's side fails: the reference writes every run. */
 static rr_status_t test_fail(void *ctx)
 {
+	while (ctx == &app && atomic_load(&gate)) {
+		rr_clock_sleep_ms(1);
+	}
+
 	if (ctx == &app && atomic_load(&split)) {
 		if (split_role == 0) {
 			split_role = atomic_fetch_add(&split_claimed, 1u) + 1u;
@@ -1661,6 +1679,60 @@ static int test_checkpoint_drain_order(void)
 	CHECK(answer_apply == NULL && step_begin_st == RR_OK && step_index == 5);
 	CHECK(atomic_load(&saves) == 1u && saved_image.applied_index == 5);
 	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+	rr_apply_destroy(w);
+	clean();
+	with_save = false;
+	return 0;
+}
+
+/* The store of the app side waits in its step hook. False after 10 s. */
+static bool store_parked(void)
+{
+	for (uint32_t ms = 0; ms < 10000u && !atomic_load(&parked); ms++) {
+		rr_clock_sleep_ms(1);
+	}
+
+	return atomic_load(&parked);
+}
+
+/*
+ * A store thread whose writers end the runs and the SYNC of a checkpoint while it waits: once the
+ * checkpoint is ready for the caller, the written index covers it.
+ */
+static int test_checkpoint_ready_is_written(void)
+{
+	/* One writer takes its queued runs and the SYNC in one pass, then wakes the store once. */
+	static const mode_t m = {.writers = 1, .manual = false, .ring = 8};
+	rr_topic_def_t d = make_def(4, 128u * KB);
+	rr_apply_t *w;
+	uint64_t index = 0;
+	bool ready = false;
+
+	CHECK(setup() == 0);
+	save_reset(RR_OK);
+	CHECK(new_apply(&app, app_buf, &m, &d, &w) == 0);
+	atomic_store(&gate, true);
+	atomic_store(&park, 1u);
+	CHECK(apply_range(NULL, w, 2, 3) == 0);
+	CHECK(store_parked());
+
+	/* Decided while the store waits: its next step stores them all and posts the SYNC. */
+	CHECK(apply_range(NULL, w, 3, 7) == 0);
+	CHECK(rr_apply_checkpoint_begin(w, &index) == RR_OK && index == 6);
+	atomic_store(&park, 1u);
+	atomic_store(&parked, false);
+	CHECK(store_parked());
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && !ready);
+	CHECK(rr_apply_written_index(w) == 1);
+	atomic_store(&park, 2u);
+	atomic_store(&parked, false);
+	atomic_store(&gate, false);
+	CHECK(store_parked());
+	CHECK(rr_apply_checkpoint_poll(w, &ready) == RR_OK && ready);
+	CHECK(rr_apply_written_index(w) >= index);
+	atomic_store(&parked, false);
+	CHECK(rr_apply_store_drain(w) == RR_OK);
+	CHECK(atomic_load(&saves) == 1u && saved_image.applied_index == 6);
 	rr_apply_destroy(w);
 	clean();
 	with_save = false;
@@ -3016,6 +3088,7 @@ int main(void)
 #ifdef RR_TEST_HOOKS
 	failed |= test_checkpoint_before_the_next_entry();
 	failed |= test_checkpoint_drain_order();
+	failed |= test_checkpoint_ready_is_written();
 	failed |= test_store_failure();
 	failed |= test_stall_drain_and_stop();
 	failed |= test_stop_takes_notes();
