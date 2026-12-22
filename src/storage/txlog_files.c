@@ -227,8 +227,25 @@ rr_status_t rr_txlog_check_entry(rr_block_scan_t *s, const rr_block_header_t *h,
 	return RR_OK;
 }
 
-static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t synced_through, uint64_t *term,
-                             bool *has_term, rr_aead_t *aead)
+/* *damaged is true when a block after the first passes the end of a file of the reserved size. */
+static rr_status_t length_damaged(const txlog_file_t *f, const rr_block_scan_t *scan,
+                                  uint64_t file_bytes, bool *damaged)
+{
+	bool zero = true;
+	rr_status_t st = RR_OK;
+
+	/* Append never lets such a block pass file_bytes, so a write cannot have torn it there. */
+	if (scan->past_end && f->count > 0 && scan->file_size >= file_bytes) {
+		st = rr_storage_range_zero(&f->file, scan->pos + RR_BLOCK_HEADER_BYTES, scan->file_size,
+		                           RR_MEM_TXLOG, &zero);
+	}
+
+	*damaged = !zero;
+	return st;
+}
+
+static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t synced_through,
+                             uint64_t file_bytes, uint64_t *term, bool *has_term, rr_aead_t *aead)
 {
 	rr_block_scan_t scan;
 	rr_scan_result_t res = RR_SCAN_END;
@@ -271,6 +288,16 @@ static rr_status_t scan_file(txlog_file_t *f, bool is_last, uint64_t synced_thro
 
 	if (st == RR_OK && res == RR_SCAN_TORN && !is_last) {
 		st = RR_ERR_CORRUPT;
+	}
+
+	if (st == RR_OK && is_last) {
+		bool damaged;
+
+		st = length_damaged(f, &scan, file_bytes, &damaged);
+
+		if (st == RR_OK && damaged) {
+			st = RR_ERR_CORRUPT;
+		}
 	}
 
 	/* The tail of the last file is cut off below, so it must hold no entry that was synced. */
@@ -345,7 +372,7 @@ rr_status_t rr_txlog_file_load(rr_txlog_t *log, uint64_t first_index, bool is_la
 	}
 
 	if (st == RR_OK) {
-		st = scan_file(&f, is_last, log->synced_through, term, has_term, f.aead);
+		st = scan_file(&f, is_last, log->synced_through, log->file_bytes, term, has_term, f.aead);
 	}
 
 	if (st == RR_OK) {
