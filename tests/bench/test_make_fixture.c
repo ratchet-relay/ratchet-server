@@ -166,6 +166,38 @@ static int test_large_messages(void)
 	return 0;
 }
 
+/* One message per transaction: more transactions than the request pool holds are in flight. */
+static int test_small_transactions(void)
+{
+	bench_fixture_t f;
+	rr_topic_reader_t *r = NULL;
+	rr_topic_msg_t m;
+	bool got = true;
+	uint64_t count = 0;
+
+	clean();
+	bench_fixture_defaults(&f);
+	f.dir = DIR;
+	f.message_bytes = 16;
+	f.data_bytes = 16u * 20000u;
+	f.segment_bytes = 16u << 20;
+	f.partitions = 1;
+	f.batch = 1;
+	f.encryption = false;
+	CHECK(bench_fixture_build(&f) == RR_OK);
+	CHECK(rr_topic_reader_open(TOPIC_DIR, f.partitions, NULL, 1, &r) == RR_OK);
+
+	while (got) {
+		CHECK(rr_topic_reader_next(r, UINT64_MAX, &m, &got) == RR_OK);
+		CHECK(!got || m.topic_seq == ++count);
+	}
+
+	rr_topic_reader_close(r);
+	CHECK(count == 20000u);
+	clean();
+	return 0;
+}
+
 int main(void)
 {
 	rr_log_set_level(RR_LOG_ERROR);
@@ -174,5 +206,6 @@ int main(void)
 	CHECK(test_build(false) == 0);
 	CHECK(test_build(true) == 0);
 	CHECK(test_large_messages() == 0);
+	CHECK(test_small_transactions() == 0);
 	return 0;
 }

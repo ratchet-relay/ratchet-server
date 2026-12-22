@@ -135,6 +135,20 @@ static rr_status_t create_topic(rr_server_t *srv, const bench_fixture_t *f, uint
 	return st;
 }
 
+/* Propose p. A full request pool answers NOMEM: wait for what is in flight, then try once more. */
+static rr_status_t commit_one(rr_server_t *srv, const rr_txn_payload_t *p, uint64_t *index)
+{
+	rr_status_t st = rr_server_commit(srv, RR_GROUP_DEFAULT_ID, p, index);
+
+	if (st != RR_ERR_NOMEM) {
+		return st;
+	}
+
+	st = wait_applied(srv, *index);
+
+	return st != RR_OK ? st : rr_server_commit(srv, RR_GROUP_DEFAULT_ID, p, index);
+}
+
 static rr_status_t commit_all(rr_server_t *srv, const bench_fixture_t *f, uint32_t topic_id,
                               uint32_t batch)
 {
@@ -160,7 +174,7 @@ static rr_status_t commit_all(rr_server_t *srv, const bench_fixture_t *f, uint32
 			msgs[i].rec.value_len = f->message_bytes;
 		}
 
-		st = rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index);
+		st = commit_one(srv, &p, &index);
 		done += n;
 
 		if (st == RR_OK && index > inflight) {
