@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-#include "ratchet/abi/hooks.h"
 #include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/core/mem.h"
@@ -27,59 +26,6 @@ static void wake_raft(apply_store_t *s)
 	}
 }
 
-static void fire(const apply_store_t *s, const apply_hook_pending_t *h, int result)
-{
-	rr_ext_apply_event_t ev = {0};
-
-	ev.size = (uint32_t) sizeof(ev);
-	ev.kind = h->kind;
-	ev.messages = h->messages;
-	ev.payload_bytes = h->payload_bytes;
-	ev.index = h->index;
-	ev.term = h->term;
-	ev.start_us = h->start_us;
-	ev.group_id = s->group_id;
-	ev.group_role = h->group_role;
-	rr_hooks_after_apply(&ev, result);
-}
-
-/* Fire the events of the entries at or below written, oldest first; result 1 for every one. */
-static void fire_due(apply_store_t *s, uint64_t written, int result)
-{
-	while (s->hook_count > 0 && (result != 0 || s->hooks[s->hook_head].index <= written)) {
-		fire(s, &s->hooks[s->hook_head], result);
-		s->hook_head = (s->hook_head + 1u) % s->hook_cap;
-		s->hook_count--;
-	}
-}
-
-/* Keep the event of an entry until the written index passes it. */
-static void hook_add(apply_store_t *s, const apply_hook_pending_t *h)
-{
-	if (s->hook_count == s->hook_cap) {
-		size_t cap = s->hook_cap == 0 ? 64u : s->hook_cap * 2u;
-		apply_hook_pending_t *grown = rr_alloc(RR_MEM_TXN, cap * sizeof(*grown));
-
-		/* The event is not lost: it fires early, before its runs are written. */
-		if (grown == NULL) {
-			fire(s, h, 0);
-			return;
-		}
-
-		for (size_t i = 0; i < s->hook_count; i++) {
-			grown[i] = s->hooks[(s->hook_head + i) % s->hook_cap];
-		}
-
-		rr_free(s->hooks);
-		s->hooks = grown;
-		s->hook_head = 0;
-		s->hook_cap = cap;
-	}
-
-	s->hooks[(s->hook_head + s->hook_count) % s->hook_cap] = *h;
-	s->hook_count++;
-}
-
 /* Nothing more is stored: the Raft thread hears of st. */
 static void fail(apply_store_t *s, rr_status_t st)
 {
@@ -95,7 +41,6 @@ static void fail(apply_store_t *s, rr_status_t st)
 	             (int) s->fail_first, (unsigned) s->group_id,
 	             (unsigned long long) s->applied_index + 1u);
 	atomic_store_explicit(&s->fail_st, (int) s->fail_first, memory_order_release);
-	fire_due(s, 0, 1);
 	wake_raft(s);
 	s->woke_notes = true;
 }
@@ -173,31 +118,17 @@ static void store_one(apply_store_t *s, uint64_t index)
 		fail(s, st);
 	}
 
-	/* An entry not stored fires at the stop, with the ones behind it. */
-	if (se->start_us != 0 && st == RR_OK) {
-		apply_hook_pending_t h = {.index = index,
-		                          .term = se->term,
-		                          .start_us = se->start_us,
-		                          .payload_bytes = se->payload_len,
-		                          .messages = s->entry_messages,
-		                          .kind = se->kind,
-		                          .group_role = se->group_role};
-
-		hook_add(s, &h);
-	}
-
 	if (st == RR_OK) {
 		atomic_store_explicit(&s->stored, index, memory_order_release);
 	}
 }
 
-/* Publish the written index and fire what it passed; wake the server for what moved. */
+/* Publish the written index; wake the server for what moved. */
 static void publish(apply_store_t *s)
 {
 	uint64_t written = rr_apply_writer_written(s);
 
 	atomic_store_explicit(&s->written, written, memory_order_release);
-	fire_due(s, written, 0);
 
 	uint64_t epoch = atomic_load_explicit(&s->visible_epoch, memory_order_relaxed);
 
@@ -511,12 +442,6 @@ static void take_leftovers(rr_apply_t *a)
 		rr_apply_ckpt_free(s->ckpt);
 		s->ckpt = NULL;
 	}
-
-	rr_free(s->hooks);
-	s->hooks = NULL;
-	s->hook_head = 0;
-	s->hook_count = 0;
-	s->hook_cap = 0;
 }
 
 void rr_apply_store_stop(rr_apply_t *a)
@@ -553,31 +478,6 @@ void rr_apply_store_stop(rr_apply_t *a)
 		RR_LOG_INFO("the store of a group stops with %llu decided entries not stored: the next "
 		            "start stores them from the log (group = %u)",
 		            (unsigned long long) left, (unsigned) s->group_id);
-	}
-
-	fire_due(s, atomic_load_explicit(&s->written, memory_order_acquire), 0);
-
-	if (s->hook_count > 0) {
-		RR_LOG_WARN("the store of a group stops with %zu entries not written to the segment "
-		            "files: their after_apply events report a failure (group = %u)",
-		            s->hook_count, (unsigned) s->group_id);
-		fire_due(s, 0, 1);
-	}
-
-	/* Decided entries the store left: their events report a failure, in log order. */
-	for (uint64_t i = s->applied_index + 1u; i <= atomic_load(&s->pushed); i++) {
-		const apply_sentry_t *se = &s->ring[i & s->ring_mask];
-
-		if (se->start_us != 0) {
-			apply_hook_pending_t h = {.index = i,
-			                          .term = se->term,
-			                          .start_us = se->start_us,
-			                          .payload_bytes = se->payload_len,
-			                          .kind = se->kind,
-			                          .group_role = se->group_role};
-
-			fire(s, &h, 1);
-		}
 	}
 
 	take_leftovers(a);

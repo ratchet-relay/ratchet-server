@@ -2,27 +2,12 @@
 
 #include <stdbool.h>
 
-#include "ratchet/abi/hooks.h"
 #include "ratchet/core/assert.h"
 #include "ratchet/core/log.h"
 #include "ratchet/format/partition.h"
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/txn_payload.h"
 #include "txn_writer_internal.h"
-
-_Static_assert(RR_EXT_ENTRY_NOOP == RR_TXLOG_NOOP && RR_EXT_ENTRY_CONFIG == RR_TXLOG_CONFIG &&
-                   RR_EXT_ENTRY_PREPARE == RR_TXLOG_PREPARE &&
-                   RR_EXT_ENTRY_COMMIT == RR_TXLOG_COMMIT && RR_EXT_ENTRY_ABORT == RR_TXLOG_ABORT &&
-                   RR_EXT_ENTRY_TOPIC_CREATE == RR_TXLOG_TOPIC_CREATE &&
-                   RR_EXT_ENTRY_ACL == RR_TXLOG_ACL && RR_EXT_ENTRY_CURSOR == RR_TXLOG_CURSOR &&
-                   RR_EXT_ENTRY_LEASE == RR_TXLOG_LEASE && RR_EXT_ENTRY_DETACH == RR_TXLOG_DETACH &&
-                   RR_EXT_ENTRY_TOPIC_DROP == RR_TXLOG_TOPIC_DROP &&
-                   RR_EXT_ENTRY_TOPIC_ALTER == RR_TXLOG_TOPIC_ALTER &&
-                   RR_EXT_ENTRY_TOPIC_EXT == RR_TXLOG_TOPIC_EXT &&
-                   RR_EXT_ENTRY_EXT_FILE == RR_TXLOG_EXT_FILE &&
-                   RR_EXT_ENTRY_TOPIC_ATTACH == RR_TXLOG_TOPIC_ATTACH &&
-                   RR_EXT_ENTRY_TOPIC_DETACH == RR_TXLOG_TOPIC_DETACH,
-               "the extension entry kinds match the log format");
 
 /* Check every message of the payload names a live topic. Nothing changes. */
 static rr_status_t check_topics(const rr_apply_t *a, rr_txn_reader_t r)
@@ -133,8 +118,7 @@ rr_status_t rr_apply_messages(rr_apply_t *a, const rr_txn_reader_t *r, uint64_t 
 	return st != RR_OK ? RR_ERR_CORRUPT : RR_OK;
 }
 
-static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
-                                uint32_t *messages)
+static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	rr_txn_reader_t r;
 
@@ -144,8 +128,6 @@ static rr_status_t apply_commit(rr_apply_t *a, const rr_txlog_entry_t *e, apply_
 
 	uint32_t dropped = 0;
 	rr_status_t st = rr_apply_messages(a, &r, r.commit_ts_us, 0, v, &dropped);
-
-	*messages = (uint32_t) r.msg_count - dropped;
 
 	if (st == RR_OK) {
 		st = rr_apply_result_add(a, e->index, dropped, false, 0);
@@ -159,7 +141,6 @@ static bool is_decision(const rr_txlog_entry_t *e)
 	return e->payload_len >= 2 && e->payload[1] == RR_TXN_FLAG_DECISION;
 }
 
-/* The entries the after_apply hook hears of. */
 static bool is_timed(const rr_txlog_entry_t *e)
 {
 	return e->kind == RR_TXLOG_COMMIT || e->kind == RR_TXLOG_TOPIC_CREATE ||
@@ -179,14 +160,12 @@ static bool is_untimed(const rr_txlog_entry_t *e)
 
 /*
  * The decide half of an entry: the tables in memory and the outcome for the client. v gets what
- * the store half cannot derive from the entry. *messages gets the messages of a plain COMMIT that
- * are not duplicates.
+ * the store half cannot derive from the entry.
  */
-static rr_status_t decide_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
-                                uint32_t *messages)
+static rr_status_t decide_entry(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	if (e->kind == RR_TXLOG_COMMIT && !is_decision(e)) {
-		return apply_commit(a, e, v, messages);
+		return apply_commit(a, e, v);
 	}
 
 	switch (e->kind) {
@@ -247,36 +226,14 @@ static void check_sequences(const rr_apply_t *a)
 }
 #endif
 
-static void after_apply(const rr_apply_t *a, const rr_txlog_entry_t *e, uint32_t messages,
-                        uint64_t start_us, rr_status_t st)
-{
-	rr_ext_apply_event_t ev = {0};
-
-	ev.size = (uint32_t) sizeof(ev);
-	ev.kind = (uint32_t) e->kind;
-	ev.messages = messages;
-	ev.payload_bytes = (uint32_t) e->payload_len;
-	ev.index = e->index;
-	ev.term = e->term;
-	ev.start_us = start_us;
-	ev.group_id = a->ext_group_id;
-	ev.group_role = a->ext_role;
-	rr_hooks_after_apply(&ev, st == RR_OK ? 0 : 1);
-}
-
-/* Hand a decided entry to the store thread, which fires its after_apply once it is written. */
-static rr_status_t pass_on(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
-                           uint64_t start_us)
+/* Hand a decided entry to the store thread. */
+static rr_status_t pass_on(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
 {
 	bool detach = e->kind == RR_TXLOG_DETACH && (v->flags & APPLY_VERDICT_IGNORED) == 0;
-	rr_status_t st = rr_apply_store_push(&a->store, e, v, start_us, a->ext_role);
+	rr_status_t st = rr_apply_store_push(&a->store, e, v, a->ext_role);
 
 	if (st == RR_OK && detach) {
 		a->detach_wait++;
-	}
-
-	if (st != RR_OK && start_us != 0) {
-		after_apply(a, e, 0, start_us, st);
 	}
 
 	return st;
@@ -303,19 +260,17 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	}
 
 	apply_verdict_t v = {.index = e->index};
-	uint32_t messages = 0;
 	bool hooks = timed && !a->topic_ops.definitions_only;
-	uint64_t start_us = hooks && rr_hooks_active() ? rr_hooks_now_us() : 0;
 
 	if (timed) {
 		a->entry_refused = RR_OK;
 	}
 
-	rr_status_t st = decide_entry(a, e, &v, &messages);
+	rr_status_t st = decide_entry(a, e, &v);
 	bool decided = st == RR_OK;
 
 	if (decided && a->store.running) {
-		st = pass_on(a, e, &v, start_us);
+		st = pass_on(a, e, &v);
 		decided = st == RR_OK;
 	} else {
 		if (decided) {
@@ -323,10 +278,6 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 		}
 
 		rr_apply_verdict_free(&v);
-
-		if (start_us != 0) {
-			after_apply(a, e, messages, start_us, st);
-		}
 	}
 
 	if (st == RR_OK && hooks &&

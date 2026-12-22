@@ -419,12 +419,12 @@ typedef rr_status_t (*rr_apply_checkpoint_save_fn)(void *ctx, const rr_meta_t *i
 /*
  * The store thread of a data group: the apply thread decides each entry (sequences, tables, the
  * outcome for the client) and hands it over in a ring; the store thread stores it (runs to the
- * writers, or written inline with no writers), publishes visible and the written index, and fires
- * after_apply once the written index passes the entry. What the store finds for the apply thread
- * (a rolled file, a DETACH or a drop the writers passed, the store half of a checkpoint) comes back
- * as a note that rr_apply_store_poll or _drain runs on the apply thread, with the topic ops. The
- * payload of an entry stays in the consensus window until the written index passes it. A store
- * failure holds every later entry: poll returns it and rr_apply_entry refuses.
+ * writers, or written inline with no writers) and publishes visible and the written index. What
+ * the store finds for the apply thread (a rolled file, a DETACH or a drop the writers passed, the
+ * store half of a checkpoint) comes back as a note that rr_apply_store_poll or _drain runs on the
+ * apply thread, with the topic ops. The payload of an entry stays in the consensus window until the
+ * written index passes it. A store failure holds every later entry: poll returns it and
+ * rr_apply_entry refuses.
  */
 typedef struct rr_apply_store_config {
 	bool manual;             /* no thread: poll and drain run the store on the caller */

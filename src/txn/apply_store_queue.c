@@ -85,7 +85,7 @@ static rr_status_t wait_room(apply_store_t *s, uint64_t index)
 }
 
 rr_status_t rr_apply_store_push(apply_store_t *s, const rr_txlog_entry_t *e, apply_verdict_t *v,
-                                uint64_t start_us, uint8_t group_role)
+                                uint8_t group_role)
 {
 	if (!rr_apply_verdict_empty(v)) {
 		apply_directive_t *d = rr_zalloc(RR_MEM_TXN, 1, sizeof(*d));
@@ -111,7 +111,6 @@ rr_status_t rr_apply_store_push(apply_store_t *s, const rr_txlog_entry_t *e, app
 	s->ring[e->index & s->ring_mask] = (apply_sentry_t) {.index = e->index,
 	                                                     .term = e->term,
 	                                                     .payload = e->payload,
-	                                                     .start_us = start_us,
 	                                                     .payload_len = (uint32_t) e->payload_len,
 	                                                     .kind = e->kind,
 	                                                     .group_role = group_role};

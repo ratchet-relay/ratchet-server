@@ -299,7 +299,6 @@ static rr_status_t store_messages(apply_store_t *s, const uint8_t *payload, size
 		return st;
 	}
 
-	s->entry_messages = (uint32_t) kept;
 	qsort(s->slots, kept, sizeof(s->slots[0]), slot_cmp);
 
 	size_t first = 0;
@@ -374,7 +373,6 @@ static rr_status_t store_commit(apply_store_t *s, const rr_txlog_entry_t *e,
 
 	if (st == RR_OK) {
 		st = store_messages(s, buf->data, v->prepare_len, &p, r.commit_ts_us, v, buf);
-		s->entry_messages = 0;
 	}
 
 	rr_apply_prepared_buf_release(buf);
@@ -589,8 +587,6 @@ rr_status_t rr_apply_store_entry(apply_store_t *s, const rr_txlog_entry_t *e,
 	if (e->index != s->applied_index + 1u || v->index != e->index) {
 		return RR_ERR_INVALID;
 	}
-
-	s->entry_messages = 0;
 
 	rr_status_t st = store_kind(s, e, v);
 

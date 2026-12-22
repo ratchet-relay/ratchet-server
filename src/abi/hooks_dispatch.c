@@ -90,10 +90,9 @@ bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks)
 			const rr_ext_hooks_t *h = &s->hooks;
 
 			*apply_hooks =
-			    s->has_hooks &&
-			    (h->after_apply != NULL || h->after_roll != NULL || h->after_detach != NULL ||
-				 h->after_drop != NULL || h->after_alter != NULL ||
-				 h->on_topic_ext_changed != NULL || h->on_file_changed != NULL);
+			    s->has_hooks && (h->after_roll != NULL || h->after_detach != NULL ||
+				                 h->after_drop != NULL || h->after_alter != NULL ||
+				                 h->on_topic_ext_changed != NULL || h->on_file_changed != NULL);
 			return true;
 		}
 	}
@@ -333,7 +332,6 @@ RR_DEFINE_BEFORE(rr_hooks_before_commit, rr_ext_commit_event_t, before_commit)
 RR_DEFINE_AFTER(rr_hooks_after_commit, rr_ext_commit_event_t, after_commit)
 
 RR_DEFINE_AFTER(rr_hooks_after_flush, rr_ext_flush_event_t, after_flush)
-RR_DEFINE_AFTER(rr_hooks_after_apply, rr_ext_apply_event_t, after_apply)
 RR_DEFINE_AFTER(rr_hooks_after_checkpoint, rr_ext_checkpoint_event_t, after_checkpoint)
 RR_DEFINE_AFTER(rr_hooks_after_compact, rr_ext_compact_event_t, after_compact)
 RR_DEFINE_TOPIC_AFTER(rr_hooks_after_roll, rr_ext_roll_event_t, after_roll)

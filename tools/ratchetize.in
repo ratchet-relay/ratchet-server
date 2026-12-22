@@ -27,7 +27,6 @@ commit after_commit after commit
 txn on_txn_begin on txn
 txn on_txn_abort on txn
 storage after_flush after flush
-storage after_apply after apply
 storage after_checkpoint after checkpoint
 storage after_compact after compact
 storage after_roll after roll

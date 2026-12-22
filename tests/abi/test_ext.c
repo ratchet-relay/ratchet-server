@@ -406,7 +406,6 @@ static int test_hooks(void)
 	/* The storage hooks: each reaches the extension with its event. */
 	{
 		rr_ext_flush_event_t fl = {0};
-		rr_ext_apply_event_t ap = {0};
 		rr_ext_checkpoint_event_t cp = {0};
 		rr_ext_compact_event_t co = {0};
 		rr_ext_roll_event_t ro = {0};
@@ -415,12 +414,8 @@ static int test_hooks(void)
 		fl.appended = 3;
 		fl.synced_index = 9;
 		fl.start_us = rr_hooks_now_us();
-		ap.kind = RR_EXT_ENTRY_TOPIC_CREATE;
-		ap.messages = 4;
-		ap.start_us = rr_hooks_now_us();
 		co.floor_index = 42;
 		rr_hooks_after_flush(&fl, 0);
-		rr_hooks_after_apply(&ap, 0);
 		rr_hooks_after_checkpoint(&cp, 0);
 		rr_hooks_after_compact(&co, 1);
 		ro.base_offset = 77;
@@ -452,9 +447,6 @@ static int test_hooks(void)
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 31) == 5);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 22) == 1);
-		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
-		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 23) == RR_EXT_ENTRY_TOPIC_CREATE);
-		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 24) == 4);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 20) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 21) == 1);
 		CHECK(call_int1(&dl, "rr_test_ext_hook_count", 25) == 42);
@@ -717,7 +709,6 @@ static int test_event_role(void)
 {
 	rr_ext_manager_t *m = NULL;
 	rr_ext_roll_event_t ro = {.group_id = 7, .group_role = RR_EXT_ROLE_FOLLOWER};
-	rr_ext_apply_event_t ap = {.group_id = 7, .group_role = RR_EXT_ROLE_LEARNER};
 	rr_ext_flush_event_t fl = {.group_id = 8, .group_role = RR_EXT_ROLE_LEADER};
 	rr_dl_t dl;
 
@@ -726,18 +717,15 @@ static int test_event_role(void)
 	CHECK(call_int1(&dl, "rr_test_ext_role_group", 7) == 0);
 
 	rr_hooks_after_roll(&ro, 0, RR_EXT_MASK_ALL);
-	rr_hooks_after_apply(&ap, 0);
 	rr_hooks_after_flush(&fl, 0);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 26) == 1);
 	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 18) == 1);
-	CHECK(call_int1(&dl, "rr_test_ext_hook_count", 19) == 1);
 
-	/* Roll as a follower and apply as a learner of group 7; the flush of group 8 is not counted. */
+	/* Roll as a follower of group 7; the flush of group 8 is not counted. */
 	CHECK(call_int1(&dl, "rr_test_ext_role_count", 0 * 4 + 2) == 1);
-	CHECK(call_int1(&dl, "rr_test_ext_role_count", 1 * 4 + 3) == 1);
 
 	for (int which = 0; which < 5 * 4; which++) {
-		CHECK(call_int1(&dl, "rr_test_ext_role_count", which) == (which == 2 || which == 7));
+		CHECK(call_int1(&dl, "rr_test_ext_role_count", which) == (which == 2));
 	}
 
 	rr_ext_unload(m);
@@ -1405,7 +1393,7 @@ static int test_scope(void)
 	rr_ext_manager_t *m = NULL;
 	rr_ext_spec_t specs[2] = {{EXT_SCOPED}, {EXT_LATE_A}};
 	rr_ext_roll_event_t ro = {0};
-	rr_ext_apply_event_t ap = {0};
+	rr_ext_flush_event_t fl = {0};
 	rr_dl_t scoped;
 	rr_dl_t node;
 
@@ -1432,8 +1420,8 @@ static int test_scope(void)
 	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 26) == 2);
 
 	/* A hook with no topic always runs. */
-	rr_hooks_after_apply(&ap, 0);
-	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 19) == 1);
+	rr_hooks_after_flush(&fl, 0);
+	CHECK(call_int1(&scoped, "rr_test_ext_hook_count", 18) == 1);
 
 	rr_ext_unload(m);
 	CHECK(!rr_hooks_has_scoped() && rr_hooks_ext_bit("test_scoped") == 0);

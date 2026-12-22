@@ -12914,13 +12914,11 @@ static int test_ext_role(void)
 	CHECK(rr_server_test_group(srv[g2], 2, &t) == RR_OK);
 	CHECK(wait_group_applied(t.applied) == 0);
 
-	/* Rolls (kind 0) and applies (kind 1): leader, followers and learner, never no role. */
-	for (int kind = 0; kind < 2; kind++) {
-		int lead = role_n(&dl, kind, 1);
+	/* Rolls (kind 0): leader, followers and learner, never no role. */
+	int lead = role_n(&dl, 0, 1);
 
-		CHECK(lead >= 1 && role_n(&dl, kind, 0) == 0);
-		CHECK(role_n(&dl, kind, 2) == 2 * lead && role_n(&dl, kind, 3) == lead);
-	}
+	CHECK(lead >= 1 && role_n(&dl, 0, 0) == 0);
+	CHECK(role_n(&dl, 0, 2) == 2 * lead && role_n(&dl, 0, 3) == lead);
 
 	/* Every flush has a role; each kind of member flushed. */
 	CHECK(role_n(&dl, 2, 0) == 0 && role_n(&dl, 2, 1) >= 1);

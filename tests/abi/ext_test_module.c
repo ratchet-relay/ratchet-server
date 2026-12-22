@@ -27,10 +27,8 @@ static _Atomic int g_last_kind;
 static _Atomic int g_last_reason;
 static _Atomic int g_last_index;
 static _Atomic int g_last_timing;
-static _Atomic int g_store[4]; /* flush, apply, checkpoint and compact calls */
+static _Atomic int g_store[4]; /* flush, unused, checkpoint and compact calls */
 static _Atomic int g_flush_synced;
-static _Atomic int g_apply_kind;
-static _Atomic int g_apply_messages;
 static _Atomic int g_compact_floor;
 
 RR_EXT_EXPORT int rr_test_ext_lines(void);
@@ -107,7 +105,7 @@ static void on_disconnect(void *ext_ctx, const rr_ext_disconnect_event_t *ev)
 	g_last_established = ev->end_us >= ev->start_us ? ev->established : 99u;
 }
 
-/* Events of one group by kind (0 roll, 1 apply, 2 flush, 3 publish, 4 commit) and role (0 none). */
+/* Events of one group by kind (0 roll, 1 free, 2 flush, 3 publish, 4 commit) and role (0 none). */
 #define ROLE_KINDS 5
 
 static _Atomic int g_role_group = -1;
@@ -225,16 +223,6 @@ static void after_flush(void *ext_ctx, const rr_ext_flush_event_t *ev, int resul
 	count_role(2, ev->group_id, ev->group_role);
 	g_flush_synced =
 	    result == 0 && ev->appended > 0 && ev->synced_index > 0 && end_us >= ev->start_us;
-}
-
-static void after_apply(void *ext_ctx, const rr_ext_apply_event_t *ev, int result, uint64_t end_us)
-{
-	(void) ext_ctx;
-
-	g_store[1]++;
-	count_role(1, ev->group_id, ev->group_role);
-	g_apply_kind = result == 0 && end_us >= ev->start_us ? (int) ev->kind : -1;
-	g_apply_messages = (int) ev->messages;
 }
 
 static void after_checkpoint(void *ext_ctx, const rr_ext_checkpoint_event_t *ev, int result,
@@ -434,7 +422,6 @@ static const rr_ext_hooks_t g_hooks = {.size = sizeof(rr_ext_hooks_t),
                                        .on_txn_begin = on_txn_begin,
                                        .on_txn_abort = on_txn_abort,
                                        .after_flush = after_flush,
-                                       .after_apply = after_apply,
                                        .after_checkpoint = after_checkpoint,
                                        .after_compact = after_compact,
                                        .after_roll = after_roll,
@@ -543,8 +530,8 @@ int rr_test_ext_log_macros(int which)
  * 0 accept before, 1 accept after, 2 disconnect, 3 last accept result, 4 last connections, 5 last
  * established, 6 to 11 counts of publish before and after, commit before and after, txn begin and
  * abort, 12 last publish result, 13 last commit result, 14 last commit kind, 15 last abort reason,
- * 16 last commit index set, 17 last event timing sane, 18 to 21 counts of flush, apply, checkpoint
- * and compact, 22 last flush sane, 23 last apply kind, 24 last apply messages, 25 last compact
+ * 16 last commit index set, 17 last event timing sane, 18, 20 and 21 counts of flush, checkpoint
+ * and compact, 22 last flush sane, 25 last compact
  * floor, 26 and 27 counts of roll and detach, 28 base offset of the last roll, 29 files deleted, 30
  * count of drop, 31 files deleted by drop, 32 count of alter, 33 settings version of the last
  * alter, 39 count of sample, 40 sequence of the last sample, 41 value size of the last sample
@@ -577,16 +564,11 @@ int rr_test_ext_hook_count(int which)
 		case 17:
 			return g_last_timing;
 		case 18:
-		case 19:
 		case 20:
 		case 21:
 			return g_store[which - 18];
 		case 22:
 			return g_flush_synced;
-		case 23:
-			return g_apply_kind;
-		case 24:
-			return g_apply_messages;
 		case 25:
 			return g_compact_floor;
 		case 26:
