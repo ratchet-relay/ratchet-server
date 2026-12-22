@@ -542,6 +542,11 @@ void rr_server_test_store_ring(rr_server_t *srv, uint32_t entries)
 	srv->test_store_ring = entries;
 }
 
+void rr_server_test_pin_bytes(rr_server_t *srv, uint64_t bytes)
+{
+	srv->test_pin_bytes = bytes;
+}
+
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold)
 {
 	atomic_store(&srv->test_writer_hold, hold);
@@ -551,6 +556,12 @@ void rr_server_test_writer_fail(rr_server_t *srv, uint32_t runs, rr_status_t st)
 {
 	atomic_store(&srv->test_writer_st, (int) st);
 	atomic_store(&srv->test_writer_fail, runs);
+}
+
+void rr_server_test_table_fail(rr_server_t *srv, uint32_t adds, rr_status_t st)
+{
+	atomic_store(&srv->test_table_st, (int) st);
+	atomic_store(&srv->test_table_fail, adds);
 }
 
 void rr_server_test_checkpoint_budget(rr_server_t *srv, uint64_t us)

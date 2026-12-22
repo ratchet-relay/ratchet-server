@@ -31,6 +31,21 @@ static rr_status_t test_writer_fail(void *ctx)
 
 	return RR_OK;
 }
+
+/* Any writer thread: the status of rr_server_test_table_fail while it has additions left. */
+static rr_status_t test_table_fail(void *ctx)
+{
+	struct rr_server *srv = ctx;
+	uint32_t n = atomic_load(&srv->test_table_fail);
+
+	while (n != 0) {
+		if (atomic_compare_exchange_weak(&srv->test_table_fail, &n, n - 1u)) {
+			return (rr_status_t) atomic_load(&srv->test_table_st);
+		}
+	}
+
+	return RR_OK;
+}
 #endif
 
 /* Sync every folder from dir up to and including base, so that a new folder survives a crash. */
@@ -251,6 +266,7 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 			/* Tests tick the server by hand: the tick stores and writes the queued runs. */
 			wcfg.manual = !srv->test_real_threads;
 			wcfg.test_fail = test_writer_fail;
+			wcfg.test_table_fail = test_table_fail;
 			scfg.manual = !srv->test_real_threads;
 			scfg.ring_entries = srv->test_store_ring;
 #endif

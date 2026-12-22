@@ -367,6 +367,10 @@ typedef struct rr_apply_writers_config {
 #ifdef RR_TEST_HOOKS
 	/* The status that the next run fails with before it writes, RR_OK for none. Any thread. */
 	rr_status_t (*test_fail)(void *ctx);
+	/*
+	 * The status that the next table addition of a writer fails with, RR_OK for none. Any thread.
+	 */
+	rr_status_t (*test_table_fail)(void *ctx);
 #endif
 } rr_apply_writers_config_t;
 
@@ -391,7 +395,7 @@ rr_status_t rr_apply_writers_poll(rr_apply_t *a);
 
 /*
  * Drain, stop and join the writers and free them. The runs of a stalled writer are dropped: the log
- * still holds them. NULL or no writers is a no-op.
+ * still holds them, and the apply saves no checkpoint after that. NULL or no writers is a no-op.
  */
 void rr_apply_writers_stop(rr_apply_t *a);
 
