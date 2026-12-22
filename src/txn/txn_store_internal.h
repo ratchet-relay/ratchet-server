@@ -173,7 +173,6 @@ typedef struct apply_sentry {
 	uint64_t index;
 	uint64_t term;
 	const uint8_t *payload; /* in the consensus window until the written index passes it */
-	uint64_t start_us;      /* when its decide began, for after_apply; 0 for no event */
 	uint32_t payload_len;
 	uint8_t kind;
 	uint8_t group_role; /* RR_EXT_ROLE_* as of the decide */
@@ -216,17 +215,6 @@ typedef struct apply_note {
 	uint8_t kind; /* apply_note_kind_t */
 } apply_note_t;
 
-/* An after_apply event that waits until the written index passes its entry. */
-typedef struct apply_hook_pending {
-	uint64_t index;
-	uint64_t term;
-	uint64_t start_us;
-	uint32_t payload_bytes;
-	uint32_t messages;
-	uint8_t kind;
-	uint8_t group_role;
-} apply_hook_pending_t;
-
 /* The store half of an apply: the segment files of its topics, the runs and their writers. */
 typedef struct apply_store {
 	rr_apply_t *owner;           /* told of each sealed file, see rr_apply_note_sealed */
@@ -236,7 +224,6 @@ typedef struct apply_store {
 	rr_apply_log_ops_t log_ops;
 	uint64_t applied_index;         /* the last entry stored */
 	_Atomic uint64_t visible_epoch; /* counts the publishes of a visible sequence, release */
-	uint32_t entry_messages;        /* the messages of the last plain COMMIT stored */
 	uint32_t group_id;
 	uint8_t role; /* RR_EXT_ROLE_* of this node in group_id, for the after_roll hook */
 	bool failed;  /* a run or a table change failed: nothing more is stored */
@@ -291,13 +278,9 @@ typedef struct apply_store {
 	apply_note_t *notes;         /* APPLY_STORE_NOTES */
 	apply_directive_t *dir_head; /* the store: the last directive taken, a stub */
 	apply_directive_t *dir_tail; /* the Raft thread: the last directive appended */
-	apply_hook_pending_t *hooks; /* the store: a ring of hook_cap */
-	size_t hook_head;
-	size_t hook_count;
-	size_t hook_cap;
-	uint64_t woke_epoch;     /* the store: the visible epoch when it last woke the server */
-	bool woke_notes;         /* the store: notes were posted since it last woke the server */
-	void (*wake)(void *ctx); /* rr_apply_store_config_t.wake */
+	uint64_t woke_epoch;         /* the store: the visible epoch when it last woke the server */
+	bool woke_notes;             /* the store: notes were posted since it last woke the server */
+	void (*wake)(void *ctx);     /* rr_apply_store_config_t.wake */
 	void *wake_ctx;
 	rr_apply_checkpoint_save_fn save; /* rr_apply_store_config_t.save, kept after the stop */
 	void *save_ctx;
@@ -337,10 +320,10 @@ void rr_apply_store_set_def(apply_store_t *s, const rr_topic_def_t *def);
 
 /*
  * The Raft thread hands the entry e that it decided, with what v says of it, to the store, and
- * waits while the ring is full. v's memory goes with it. start_us: see apply_sentry_t.
+ * waits while the ring is full. v's memory goes with it.
  */
 rr_status_t rr_apply_store_push(apply_store_t *s, const rr_txlog_entry_t *e, apply_verdict_t *v,
-                                uint64_t start_us, uint8_t group_role);
+                                uint8_t group_role);
 
 /* The Raft thread appends d, which the store frees, behind the directives before it. */
 void rr_apply_store_direct(apply_store_t *s, apply_directive_t *d);

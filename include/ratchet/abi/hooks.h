@@ -51,7 +51,7 @@ bool rr_hooks_has_scoped(void);
 
 /*
  * True when an extension of this name is loaded. *apply_hooks is set when it has a hook that runs
- * on a topic change (after_apply, roll, detach, drop or alter).
+ * on a topic change (roll, detach, drop or alter).
  */
 bool rr_hooks_ext_loaded(const char *name, bool *apply_hooks);
 
@@ -138,7 +138,6 @@ uint64_t rr_hooks_now_us(void);
 
 /* The storage hooks run after the work, on the thread that did it. The end time is taken here. */
 void rr_hooks_after_flush(const rr_ext_flush_event_t *ev, int result);
-void rr_hooks_after_apply(const rr_ext_apply_event_t *ev, int result);
 void rr_hooks_after_checkpoint(const rr_ext_checkpoint_event_t *ev, int result);
 void rr_hooks_after_compact(const rr_ext_compact_event_t *ev, int result);
 void rr_hooks_after_roll(const rr_ext_roll_event_t *ev, int result, uint32_t topic_mask);

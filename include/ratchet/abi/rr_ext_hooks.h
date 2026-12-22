@@ -142,28 +142,10 @@ typedef struct rr_ext_txn_event {
 /*
  * Storage events. They are read-only and come after the work: they run on the thread that did it
  * (the flusher thread, the Raft thread, a data group's store thread or the flusher thread for a
- * compaction; or, at a stop that could not drain, the stopping thread), so they must be quick.
+ * compaction), so they must be quick.
  * result is 0, or 1 when the work failed. A replicated path has no before hook, because a node must
  * write the same bytes as every other node.
  */
-
-/* The kinds of a log entry, as seen by after_apply. They match the log format. */
-#define RR_EXT_ENTRY_NOOP 1
-#define RR_EXT_ENTRY_CONFIG 2
-#define RR_EXT_ENTRY_PREPARE 3
-#define RR_EXT_ENTRY_COMMIT 4
-#define RR_EXT_ENTRY_ABORT 5
-#define RR_EXT_ENTRY_TOPIC_CREATE 6
-#define RR_EXT_ENTRY_ACL 7
-#define RR_EXT_ENTRY_CURSOR 8
-#define RR_EXT_ENTRY_LEASE 9
-#define RR_EXT_ENTRY_DETACH 10
-#define RR_EXT_ENTRY_TOPIC_DROP 11
-#define RR_EXT_ENTRY_TOPIC_ALTER 12
-#define RR_EXT_ENTRY_TOPIC_EXT 13
-#define RR_EXT_ENTRY_EXT_FILE 14
-#define RR_EXT_ENTRY_TOPIC_ATTACH 16
-#define RR_EXT_ENTRY_TOPIC_DETACH 17
 
 /* A batch of the flusher that made entries durable: one fsync for all of them. */
 typedef struct rr_ext_flush_event {
@@ -178,25 +160,6 @@ typedef struct rr_ext_flush_event {
 	uint32_t group_id;       /* 0 when the event has no group */
 	uint32_t group_role;     /* RR_EXT_ROLE_* of this node in that group */
 } rr_ext_flush_event_t;
-
-/*
- * One log entry that the apply step applied. In a data group the event comes on the group's store
- * thread, once the messages of the entry are written to the segment files: after the client has
- * its answer. Or, at a stop that could not drain, on the stopping thread, with result 1 for an
- * entry that is not written. A replay after a restart applies entries too, on the thread that
- * starts the node.
- */
-typedef struct rr_ext_apply_event {
-	uint32_t size;
-	uint32_t kind;          /* RR_EXT_ENTRY_* */
-	uint32_t messages;      /* messages written by a COMMIT of a transaction, else 0 */
-	uint32_t payload_bytes; /* bytes of the entry payload */
-	uint64_t index;         /* log index */
-	uint64_t term;
-	uint64_t start_us;
-	uint32_t group_id;   /* 0 when the event has no group */
-	uint32_t group_role; /* RR_EXT_ROLE_* of this node in that group */
-} rr_ext_apply_event_t;
 
 /* The checkpoint (meta.mta) was saved, or the save failed. */
 typedef struct rr_ext_checkpoint_event {
@@ -444,8 +407,6 @@ typedef void (*rr_ext_after_commit_fn)(void *ext_ctx, const rr_ext_commit_event_
 typedef void (*rr_ext_on_txn_fn)(void *ext_ctx, const rr_ext_txn_event_t *ev);
 typedef void (*rr_ext_after_flush_fn)(void *ext_ctx, const rr_ext_flush_event_t *ev, int result,
                                       uint64_t end_us);
-typedef void (*rr_ext_after_apply_fn)(void *ext_ctx, const rr_ext_apply_event_t *ev, int result,
-                                      uint64_t end_us);
 typedef void (*rr_ext_after_checkpoint_fn)(void *ext_ctx, const rr_ext_checkpoint_event_t *ev,
                                            int result, uint64_t end_us);
 typedef void (*rr_ext_after_compact_fn)(void *ext_ctx, const rr_ext_compact_event_t *ev, int result,
@@ -516,7 +477,6 @@ typedef struct rr_ext_hooks {
 	rr_ext_on_txn_fn on_txn_begin;
 	rr_ext_on_txn_fn on_txn_abort;
 	rr_ext_after_flush_fn after_flush;
-	rr_ext_after_apply_fn after_apply;
 	rr_ext_after_checkpoint_fn after_checkpoint;
 	rr_ext_after_compact_fn after_compact;
 	rr_ext_after_roll_fn after_roll;

@@ -1959,10 +1959,8 @@ static int test_ext_hooks(void)
 	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_ALONE && hook_count(&dl, 16) == 1);
 	CHECK(hook_count(&dl, 17) == 1);
 
-	/* The flusher made the entry durable, and the apply step applied a COMMIT of one message. */
+	/* The flusher made the entry durable. */
 	CHECK(hook_count(&dl, 18) >= 1 && hook_count(&dl, 22) == 1);
-	CHECK(hook_count(&dl, 19) >= 1 && hook_count(&dl, 23) == RR_EXT_ENTRY_COMMIT);
-	CHECK(hook_count(&dl, 24) == 1);
 
 	/* A sample reaches the after_sample hook: the sequence and the value size, no content. */
 	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 30, 1, RR_NET_ACL_CONSUME, USER, "*", &r) == 0);
@@ -1983,7 +1981,6 @@ static int test_ext_hooks(void)
 	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 8, &r) == 0 && is_commit_ok(&r, 8));
 	CHECK(hooks_are(&dl, 4, 4, 2, 2, 1, 0));
 	CHECK(hook_count(&dl, 14) == RR_EXT_COMMIT_TXN && hook_count(&dl, 16) == 1);
-	CHECK(hook_count(&dl, 24) == 2);
 
 	/* A repeated message id is a soft conflict that the after hook reports. */
 	CHECK(begin_on(&user, 9, "hk", &r) == 0);
@@ -4972,51 +4969,6 @@ static int saved_size_is_last_file(void)
 	CHECK(rr_file_size(&f, &size) == RR_OK);
 	rr_file_close(&f);
 	CHECK(active == size);
-	return 0;
-}
-
-/*
- * after_apply comes once the messages of the entry are in the segment files: a commit answered
- * while its writer is held is not reported, and is when the writer wrote it.
- */
-static int test_after_apply_waits_for_the_write(void)
-{
-	rr_ext_manager_t *m = NULL;
-	rr_dl_t dl;
-	rrt_client_t admin;
-	rrt_client_t user;
-	reply_t r;
-	uint32_t topic = 0;
-
-	clean_nodes();
-	writer_threads = 1;
-	CHECK(rr_dl_open(EXT_VETO, &dl) == RR_OK);
-	CHECK(load_veto(&m) == 0);
-	CHECK(start_nodes(1, ADMIN) == 0);
-	CHECK(connect_as(&admin, ports[0], "admin") == 0);
-	CHECK(connect_as(&user, ports[0], "user") == 0);
-	CHECK(create(&admin, 1, "hk", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &topic));
-	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "*", &r) == 0);
-	CHECK(is_acl_ok(&r, 2, 1));
-	CHECK(publish(&user, 3, RR_NET_PUBLISH_ALONE, "hk", 1, 10, &r) == 0);
-	CHECK(is_publish_ok(&r, 3, 1, RR_NET_MSG_OK, 0));
-	CHECK(wait_hook(&dl, 24, 1, 10000) == 0);
-	rr_server_test_writer_hold(srv[0], true);
-	CHECK(begin_on(&user, 4, "hk", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
-	CHECK(publish_two(&user, 5, "hk", 20, 21, &r) == 0);
-	CHECK(is_publish_ok(&r, 5, 2, RR_NET_MSG_OK, RR_NET_MSG_OK));
-	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 6, &r) == 0 && is_commit_ok(&r, 6));
-	sleep_ms(300);
-	CHECK(hook_count(&dl, 24) != 2);
-	rr_server_test_writer_hold(srv[0], false);
-	CHECK(wait_hook(&dl, 24, 2, 10000) == 0);
-	CHECK(hook_count(&dl, 23) == RR_EXT_ENTRY_COMMIT);
-	rrt_client_close(&admin);
-	rrt_client_close(&user);
-	stop_nodes(1);
-	rr_ext_unload(m);
-	rr_dl_close(&dl);
-	writer_threads = 0;
 	return 0;
 }
 
@@ -11810,7 +11762,6 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(real_threads_snapshot_install),
     RRT_HOOK_CASE(real_threads_recreate_waits_for_the_drop),
     RRT_HOOK_CASE(index_job_restart_writers_1),
-    RRT_HOOK_CASE(after_apply_waits_for_the_write),
     RRT_HOOK_CASE(checkpoint_waits_for_writers),
     RRT_HOOK_CASE(publishes_answered_while_a_writer_is_held),
     RRT_HOOK_CASE(retention_while_checkpoint_waits),

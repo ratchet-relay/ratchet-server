@@ -22,8 +22,6 @@ add_test(NAME apply_writers COMMAND test_apply_writers)
 
 add_executable(test_apply_store test_apply_store.c)
 target_link_libraries(test_apply_store PRIVATE rr_txn)
-target_compile_definitions(test_apply_store PRIVATE EXT_GOOD="$<TARGET_FILE:ext_test_good>")
-add_dependencies(test_apply_store ext_test_good)
 add_test(NAME apply_store COMMAND test_apply_store)
 
 add_executable(test_flusher test_flusher.c)
