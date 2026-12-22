@@ -467,10 +467,12 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 	}
 
 	/* The store reads a PREPARE through the flusher; queued runs read the consensus window. */
-	rr_shutdown_step("storing the decided entries and writing the queued segment runs");
+	rr_shutdown_step("storing the queued entries and writing the queued segment runs");
 
 	for (rr_server_group_t *g = srv->groups; g != NULL; g = g->next) {
-		rr_status_t st = g->replay.apply != NULL ? rr_apply_store_drain(g->replay.apply) : RR_OK;
+		uint64_t left = 0;
+		rr_status_t st =
+		    g->replay.apply != NULL ? rr_apply_store_settle(g->replay.apply, &left) : RR_OK;
 
 		if (st != RR_OK) {
 			RR_LOG_ERROR("a store or writer failed at shutdown, status %d (group = %u): the next "
@@ -546,6 +548,7 @@ static void destroy(rr_server_t *srv, bool checkpoint)
 		rr_apply_writers_stop(g->replay.apply);
 		rr_replay_result_free(&g->replay);
 		rr_server_close_segments(g);
+		rr_txlog_reader_close(g->cold_reader);
 		rr_txlog_close(g->log);
 	}
 

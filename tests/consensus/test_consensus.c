@@ -93,9 +93,12 @@ static uint64_t fake_synced_index(void *ctx)
 	return f->synced;
 }
 
-static rr_status_t fake_apply(void *ctx, const rr_consensus_entry_t *e)
+static rr_status_t fake_apply(void *ctx, const rr_consensus_entry_t *e, bool may_keep, bool *kept)
 {
 	fake_t *f = ctx;
+
+	RR_UNUSED(may_keep);
+	*kept = false;
 
 	if (f->applied_n == MAX_ENTRIES) {
 		return RR_ERR_IO;

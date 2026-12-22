@@ -391,6 +391,11 @@ rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index)
 		return RR_ERR_IO;
 	}
 
+	/* The offsets would be older than the index: the next start would skip the entries between. */
+	if (rr_apply_store_behind(a)) {
+		return RR_ERR_INVALID;
+	}
+
 	apply_ckpt_t *ck = rr_zalloc(RR_MEM_TXN, 1, sizeof(*ck));
 
 	if (ck == NULL) {

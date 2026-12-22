@@ -58,11 +58,21 @@ static int cb_applylog(raft_server_t *raft, void *udata, raft_entry_t *ety, raft
 		}
 	}
 
-	if (c->ops.apply(c->ops.ctx, &view) != RR_OK) {
+	bool may_keep = rr_cons_pins_room(&c->pins, c->pin_bytes, view.payload_len);
+
+	/* trim_window releases once per tick: a tick that applies more than the budget asks here. */
+	if (!may_keep && c->ops.written_index != NULL) {
+		rr_cons_pins_release_upto(&c->pins, c->ops.written_index(c->ops.ctx));
+		may_keep = rr_cons_pins_room(&c->pins, c->pin_bytes, view.payload_len);
+	}
+
+	bool kept = false;
+
+	if (c->ops.apply(c->ops.ctx, &view, may_keep, &kept) != RR_OK) {
 		return RAFT_ERR_SHUTDOWN;
 	}
 
-	if (c->ops.written_index != NULL && c->ops.written_index(c->ops.ctx) < (uint64_t) idx &&
+	if (kept && c->ops.written_index != NULL &&
 	    rr_cons_pin_push(&c->pins, ety, (uint64_t) idx) != RR_OK) {
 		RR_LOG_ERROR("out of memory: an applied entry cannot be kept for the store");
 		return RAFT_ERR_SHUTDOWN;

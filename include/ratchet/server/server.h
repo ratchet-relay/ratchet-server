@@ -199,6 +199,13 @@ void rr_server_test_index_fail(rr_server_t *srv, uint32_t jobs);
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold);
 
 /*
+ * Tests only: the store of each data group opened from now on has a ring of entries slots (a
+ * power of two, 2 or more), so a few entries decided in one tick skip it; 0 is the default size.
+ * Before rr_server_start, or on the server's thread.
+ */
+void rr_server_test_store_ring(rr_server_t *srv, uint32_t entries);
+
+/*
  * Tests only: rr_server_create for a node whose groups, opened at the start or later, run their
  * store and writers on threads when real_threads is set, as production does, not on the tick.
  */

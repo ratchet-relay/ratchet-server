@@ -160,8 +160,18 @@ void rr_apply_verdict_free(apply_verdict_t *v);
 /* True when the verdict tells the store nothing: no directive is needed for its entry. */
 bool rr_apply_verdict_empty(const apply_verdict_t *v);
 
-/* A guess, not measured: entries the Raft thread may queue to the store, 40 B each. */
+/* A guess, not measured: entries the Raft thread may queue to the store, 32 B each. */
 #define APPLY_STORE_RING 4096u
+
+/* A guess, not measured; S7 revisits. The first size of a buffer of entries read from the log. */
+#define APPLY_COLD_BUF_BYTES (4u * 1024u * 1024u)
+
+/* A guess, not measured; S7 revisits. The buffers of a store that reads entries from the log. */
+/* COLD_STUCK_PUBLISHES in tests/server/test_server_client.c counts on the bytes of both. */
+#define APPLY_COLD_BUFS 2u
+
+/* The least time between two behind lines, or from the last skip to a caught-up line: 1 s. */
+#define APPLY_COLD_LOG_US 1000000ull
 
 /* A guess, not measured: notes the store may queue to the Raft thread, 40 B each. */
 #define APPLY_STORE_NOTES 1024u
@@ -178,6 +188,15 @@ typedef struct apply_sentry {
 	uint8_t group_role; /* RR_EXT_ROLE_* as of the decide */
 } apply_sentry_t;
 
+/* Entries the store read from the log, back to back. Queued runs read them until written. */
+typedef struct apply_cold_buf {
+	uint8_t *data; /* NULL until the store first reads into it */
+	size_t cap;
+	size_t used;    /* 0: it holds no entry */
+	uint64_t first; /* the entries it holds, valid when used is not 0 */
+	uint64_t last;
+} apply_cold_buf_t;
+
 typedef enum apply_direct_kind {
 	APPLY_DIRECT_VERDICT,    /* the verdict of the entry at index */
 	APPLY_DIRECT_CHECKPOINT, /* the store half of ckpt, once the store stored index */
@@ -191,6 +210,7 @@ typedef struct apply_directive {
 	apply_verdict_t verdict; /* a VERDICT, owned */
 	apply_ckpt_t *ckpt;      /* a CHECKPOINT; the CKPT note gives it back */
 	uint8_t kind;            /* apply_direct_kind_t */
+	uint8_t group_role;      /* a VERDICT: RR_EXT_ROLE_* as of the decide */
 } apply_directive_t;
 
 typedef enum apply_note_kind {
@@ -251,16 +271,30 @@ typedef struct apply_store {
 
 	/*
 	 * The store thread (rr_apply_store_start). running and manual are set before it starts and
-	 * after it stops. The Raft thread owns pushed and dir_tail, the store the rest of the fields
-	 * that are not atomic; the rings hand entries and notes over.
+	 * after it stops. The Raft thread owns decided, dir_tail and the fields marked Raft, the store
+	 * the rest of the fields that are not atomic; the rings hand entries and notes over.
 	 */
 	bool running;
 	bool manual; /* no thread: the Raft thread runs the store step */
 	_Atomic bool stopping;
+	_Atomic bool
+	    no_cold; /* a settle ran: the store leaves the entries it would read from the log */
 	uint32_t ring_mask;
 	apply_sentry_t *ring;
-	uint8_t pad_pushed[RR_CACHELINE];
-	_Atomic uint64_t pushed; /* the last entry in the ring: Raft stores, release */
+	rr_apply_cold_read_fn
+	    cold_read; /* rr_apply_store_config_t.cold_read. NULL: a full ring waits */
+	void *cold_ctx;
+	rr_status_t (*now)(uint64_t *us); /* rr_apply_store_config_t.now, never NULL once started */
+	uint8_t pad_decided[RR_CACHELINE];
+	_Atomic uint64_t decided; /* the last entry decided, in the ring or not: Raft stores, release */
+	bool cold;         /* Raft: an entry skipped the ring and the store has not caught up since */
+	bool behind;       /* Raft: a settle left decided entries not stored */
+	bool cold_told;    /* Raft: a behind line was printed, a caught-up line is owed */
+	uint8_t role_told; /* Raft: the role of the last entry, UINT8_MAX before the first */
+	uint64_t cold_logged_us;    /* Raft: the time of the last behind line, valid when cold_told */
+	uint64_t cold_started_us;   /* Raft: the time of the last skip that began, the same */
+	uint64_t cold_log_episodes; /* Raft: such skips since the last behind line */
+	uint64_t cold_log_entries;  /* Raft: entries that skipped the ring since then */
 	uint8_t pad_stored[RR_CACHELINE];
 	_Atomic uint64_t stored;    /* the last entry stored: the store stores, release */
 	_Atomic uint64_t written;   /* the last entry whose runs are written: the store, release */
@@ -273,14 +307,22 @@ typedef struct apply_store {
 	uint8_t pad_note_tail[RR_CACHELINE];
 	_Atomic uint64_t note_tail; /* notes taken: the Raft thread stores, release */
 	uint8_t pad_end[RR_CACHELINE];
-	rr_status_t drain_st;        /* the drain's status, read after drained */
-	rr_status_t fail_first;      /* the store: the first failure */
-	apply_note_t *notes;         /* APPLY_STORE_NOTES */
-	apply_directive_t *dir_head; /* the store: the last directive taken, a stub */
-	apply_directive_t *dir_tail; /* the Raft thread: the last directive appended */
-	uint64_t woke_epoch;         /* the store: the visible epoch when it last woke the server */
-	bool woke_notes;             /* the store: notes were posted since it last woke the server */
-	void (*wake)(void *ctx);     /* rr_apply_store_config_t.wake */
+	apply_cold_buf_t
+	    cold_bufs[APPLY_COLD_BUFS]; /* the store: freed at a catch-up or with the apply */
+	uint32_t cold_cur;              /* the store: the buffer it reads into */
+	bool cold_open;                 /* the store: the last entry it stored came from the log */
+	bool cold_nomem;                /* the store: it has no memory for the entry it must read */
+	uint64_t cold_nomem_us; /* the store: the time of the last line that said so, when cold_nomem */
+	_Atomic uint64_t cold_entries;  /* entries read from the log: the store, relaxed */
+	_Atomic uint64_t cold_episodes; /* runs of such entries: the store, relaxed */
+	rr_status_t drain_st;           /* the drain's status, read after drained */
+	rr_status_t fail_first;         /* the store: the first failure */
+	apply_note_t *notes;            /* APPLY_STORE_NOTES */
+	apply_directive_t *dir_head;    /* the store: the last directive taken, a stub */
+	apply_directive_t *dir_tail;    /* the Raft thread: the last directive appended */
+	uint64_t woke_epoch;            /* the store: the visible epoch when it last woke the server */
+	bool woke_notes;                /* the store: notes were posted since it last woke the server */
+	void (*wake)(void *ctx);        /* rr_apply_store_config_t.wake */
 	void *wake_ctx;
 	rr_apply_checkpoint_save_fn save; /* rr_apply_store_config_t.save, kept after the stop */
 	void *save_ctx;
@@ -319,11 +361,26 @@ rr_status_t rr_apply_store_entry(apply_store_t *s, const rr_txlog_entry_t *e,
 void rr_apply_store_set_def(apply_store_t *s, const rr_topic_def_t *def);
 
 /*
- * The Raft thread hands the entry e that it decided, with what v says of it, to the store, and
- * waits while the ring is full. v's memory goes with it.
+ * The Raft thread hands the entry e that it decided, with what v says of it, to the store. v's
+ * memory goes with it. *kept: the entry is in the ring, so the store reads e's payload until the
+ * written index passes it. With a cold read, an entry that finds the ring full or comes with
+ * may_keep false skips the ring, as does every entry after it until the store has caught up: the
+ * store reads those from the log. Without one the push waits while the ring is full.
  */
 rr_status_t rr_apply_store_push(apply_store_t *s, const rr_txlog_entry_t *e, apply_verdict_t *v,
-                                uint8_t group_role);
+                                uint8_t group_role, bool may_keep, bool *kept);
+
+/*
+ * The store reads the entry at index, the one after the last it stored, from the log into a cold
+ * buffer: out->payload points there until the written index passes the entry. *wait: every buffer
+ * holds entries not yet written, nothing was read. RR_ERR_NOMEM: no memory for a buffer of *need
+ * bytes, to try again. Any other failure is the cold read's.
+ */
+rr_status_t rr_apply_store_cold_next(apply_store_t *s, uint64_t index, rr_txlog_entry_t *out,
+                                     bool *wait, size_t *need);
+
+/* Free the cold buffers. Only once no queued run reads them: a catch-up, or the apply's end. */
+void rr_apply_store_cold_free(apply_store_t *s);
 
 /* The Raft thread appends d, which the store frees, behind the directives before it. */
 void rr_apply_store_direct(apply_store_t *s, apply_directive_t *d);

@@ -136,6 +136,21 @@ static int test_apply(bool encryption)
 		CHECK(read_back(1000, encryption) == 0);
 	}
 
+	/* A store that reads every entry from the log again stores the same messages. */
+	for (uint32_t writers = 0; writers <= 2; writers += 2) {
+		bench_report_t cold;
+
+		a.writers = writers;
+		a.cold = true;
+		rm_dir(WORK);
+		CHECK(bench_apply_run(&a, &cold) == RR_OK);
+		CHECK(cold.messages == r.messages && cold.transactions == r.transactions);
+		CHECK(cold.cold_entries == r.transactions && cold.cold_episodes >= 1);
+		CHECK(cold.io.write_bytes == r.io.write_bytes && cold.io.read_calls > 0);
+		CHECK(read_back(1000, encryption) == 0);
+		a.cold = false;
+	}
+
 	/* 200 transactions: the 64 read buffers wrap while the writers may still hold them. */
 	bench_fixture_t f;
 	bench_report_t wrap;

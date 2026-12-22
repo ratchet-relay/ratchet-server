@@ -227,10 +227,11 @@ static void check_sequences(const rr_apply_t *a)
 #endif
 
 /* Hand a decided entry to the store thread. */
-static rr_status_t pass_on(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v)
+static rr_status_t pass_on(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdict_t *v,
+                           bool may_keep, bool *kept)
 {
 	bool detach = e->kind == RR_TXLOG_DETACH && (v->flags & APPLY_VERDICT_IGNORED) == 0;
-	rr_status_t st = rr_apply_store_push(&a->store, e, v, a->ext_role);
+	rr_status_t st = rr_apply_store_push(&a->store, e, v, a->ext_role, may_keep, kept);
 
 	if (st == RR_OK && detach) {
 		a->detach_wait++;
@@ -241,6 +242,15 @@ static rr_status_t pass_on(rr_apply_t *a, const rr_txlog_entry_t *e, apply_verdi
 
 rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 {
+	bool kept = false;
+
+	return rr_apply_entry_keep(a, e, true, &kept);
+}
+
+rr_status_t rr_apply_entry_keep(rr_apply_t *a, const rr_txlog_entry_t *e, bool may_keep, bool *kept)
+{
+	*kept = false;
+
 	if (rr_apply_stopped(a)) {
 		return RR_ERR_IO;
 	}
@@ -270,11 +280,14 @@ rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e)
 	bool decided = st == RR_OK;
 
 	if (decided && a->store.running) {
-		st = pass_on(a, e, &v);
+		st = pass_on(a, e, &v, may_keep, kept);
 		decided = st == RR_OK;
 	} else {
 		if (decided) {
 			st = rr_apply_store_entry(&a->store, e, &v);
+
+			/* Nothing can read the entry back: a queued run keeps it whatever may_keep says. */
+			*kept = st == RR_OK && rr_apply_writer_written(&a->store) < e->index;
 		}
 
 		rr_apply_verdict_free(&v);

@@ -118,6 +118,15 @@ uint64_t rr_server_mark_interval_ms(const struct rr_server *srv)
 	return ms == RR_CONFIG_DURATION_OFF ? RR_FLUSHER_MARK_OFF : ms;
 }
 
+/* The store thread, or the tick of a manual store. */
+static rr_status_t cold_read(void *ctx, uint64_t index, uint8_t *buf, size_t cap, size_t *used,
+                             rr_txlog_entry_t *out)
+{
+	const rr_server_group_t *g = ctx;
+
+	return rr_txlog_reader_read(g->cold_reader, index, buf, cap, used, out);
+}
+
 rr_status_t rr_server_recover(rr_server_group_t *g)
 {
 	struct rr_server *srv = g->srv;
@@ -230,17 +239,28 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 			                                  .ctx = srv,
 			                                  .now = rr_srvclock_us};
 
-			rr_apply_store_config_t scfg = {
-			    .wake = wake_server, .ctx = srv, .save = rr_server_checkpoint_save, .save_ctx = g};
+			rr_apply_store_config_t scfg = {.wake = wake_server,
+			                                .ctx = srv,
+			                                .save = rr_server_checkpoint_save,
+			                                .save_ctx = g,
+			                                .cold_read = cold_read,
+			                                .cold_ctx = g,
+			                                .now = rr_srvclock_us};
 
 #ifdef RR_TEST_HOOKS
 			/* Tests tick the server by hand: the tick stores and writes the queued runs. */
 			wcfg.manual = !srv->test_real_threads;
 			wcfg.test_fail = test_writer_fail;
 			scfg.manual = !srv->test_real_threads;
+			scfg.ring_entries = srv->test_store_ring;
 #endif
 			rr_apply_set_ext_role(g->replay.apply, g->id, rr_srvext_role(g));
-			st = rr_apply_writers_start(g->replay.apply, &wcfg);
+			st = rr_txlog_reader_open(g->dir, g->id, srv->has_kek ? srv->kek : NULL,
+			                          &g->cold_reader);
+
+			if (st == RR_OK) {
+				st = rr_apply_writers_start(g->replay.apply, &wcfg);
+			}
 
 			if (st == RR_OK) {
 				st = rr_apply_store_start(g->replay.apply, &scfg);
@@ -249,6 +269,8 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 
 		if (st != RR_OK) {
 			rr_replay_result_free(&g->replay);
+			rr_txlog_reader_close(g->cold_reader);
+			g->cold_reader = NULL;
 		} else {
 			rr_srvcur_load(g);
 		}

@@ -117,6 +117,24 @@ static rr_status_t wait_applied(rr_server_t *srv, uint64_t index)
 	return RR_OK;
 }
 
+/* A stop does not wait for a store that is behind: the segment files must be whole before it. */
+static rr_status_t wait_written(rr_server_t *srv, uint64_t index)
+{
+	while (rr_server_written_index(srv, RR_GROUP_DEFAULT_ID) < index) {
+		rr_status_t st = rr_server_tick(srv);
+
+		if (st != RR_OK) {
+			return st;
+		}
+
+		if (rr_server_written_index(srv, RR_GROUP_DEFAULT_ID) < index) {
+			rr_clock_sleep_ms(1);
+		}
+	}
+
+	return RR_OK;
+}
+
 static rr_status_t create_topic(rr_server_t *srv, const bench_fixture_t *f, uint32_t *topic_id)
 {
 	rr_server_topic_spec_t spec = {.name = BENCH_FIXTURE_TOPIC,
@@ -184,6 +202,10 @@ static rr_status_t commit_all(rr_server_t *srv, const bench_fixture_t *f, uint32
 
 	if (st == RR_OK) {
 		st = wait_applied(srv, index);
+	}
+
+	if (st == RR_OK) {
+		st = wait_written(srv, index);
 	}
 
 	rr_free(values);

@@ -23,6 +23,7 @@
 #include "ratchet/server/server.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/txlog.h"
+#include "ratchet/storage/txlog_reader.h"
 #include "ratchet/storage/votefile.h"
 #include "ratchet/txn/cursor.h"
 #include "ratchet/txn/flusher.h"
@@ -155,8 +156,9 @@ typedef struct rr_server_group {
 	size_t tomb_count;
 	size_t tomb_cap;
 	rr_txlog_t *log;
-	rr_replay_result_t replay; /* the apply step and the saved state */
-	rr_vote_t vote;            /* as in vote.mta: term, vote and join floor. Raft thread */
+	rr_txlog_reader_t *cold_reader; /* the store's: the entries that skipped its ring. NULL: none */
+	rr_replay_result_t replay;      /* the apply step and the saved state */
+	rr_vote_t vote;                 /* as in vote.mta: term, vote and join floor. Raft thread */
 	rr_flusher_t *flusher;
 	rr_consensus_t *consensus;
 	uint64_t members_index;   /* cluster log index of the member list. Raft thread */
@@ -330,8 +332,9 @@ struct rr_server {
 	_Atomic int test_fail_st;    /* the status of that failure */
 	_Atomic uint64_t test_checkpoint_budget; /* checkpoint budget in us + 1, 0 for the default */
 	_Atomic bool test_writer_hold;           /* the tick writes no queued run in manual mode */
-	bool test_real_threads;                  /* groups start a store thread and writer threads */
-	_Atomic uint32_t test_writer_fail;       /* runs that fail with test_writer_st before a write */
+	uint32_t test_store_ring;          /* the ring of each store opened from now on, 0: default */
+	bool test_real_threads;            /* groups start a store thread and writer threads */
+	_Atomic uint32_t test_writer_fail; /* runs that fail with test_writer_st before a write */
 	_Atomic int test_writer_st;
 	_Atomic uint32_t test_compact_delay_ms; /* the flusher waits this long to report a compaction */
 	_Atomic uint32_t test_drop_halt;        /* the drop step that stops, 0 for none */
@@ -685,9 +688,10 @@ void rr_server_cluster_close(struct rr_server *srv, bool checkpoint);
 uint64_t rr_server_queue_room(const struct rr_server *srv);
 
 /*
- * Sync the segments and save the checkpoint (meta.mta), waiting for the writers; a pending one is
- * taken first if its store saved it, else freed. Raft thread. Logs a failure and returns it: the
- * node keeps running, and the next start replays more of the log.
+ * The final save, at a shutdown: settle the store, sync the segments and save the checkpoint
+ * (meta.mta), waiting for the writers; a pending one is taken first if its store saved it, else
+ * freed. A store that left decided entries gets no checkpoint: RR_OK, and the next start replays
+ * the log from the last one saved. Raft thread. Logs a failure and returns it.
  */
 rr_status_t rr_server_save_checkpoint(rr_server_group_t *g);
 

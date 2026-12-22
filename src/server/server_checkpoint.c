@@ -168,15 +168,25 @@ void rr_server_checkpoint_abandon(rr_server_group_t *g)
 rr_status_t rr_server_save_checkpoint(rr_server_group_t *g)
 {
 	bool done = false;
+	uint64_t left = 0;
+	rr_status_t settled = rr_apply_store_settle(g->replay.apply, &left);
 
 	/* The pending one first: the store may have saved it. One still out is freed by the begin. */
 	if (g->ckpt_pending) {
-		rr_status_t drained = rr_apply_store_drain(g->replay.apply);
-		rr_status_t pending = checkpoint_finish(g, drained, &done);
+		rr_status_t pending = checkpoint_finish(g, settled, &done);
 
-		if (drained != RR_OK) {
+		if (settled != RR_OK) {
 			return pending;
 		}
+	}
+
+	/* A checkpoint at the applied index with the store's older offsets would lose the entries. */
+	if (rr_apply_store_behind(g->replay.apply)) {
+		rr_server_checkpoint_abandon(g);
+		RR_LOG_INFO("the final checkpoint of group %u is skipped: %llu decided entries are stored "
+		            "at the next start",
+		            (unsigned) g->id, (unsigned long long) left);
+		return RR_OK;
 	}
 
 	rr_status_t st = checkpoint_begin(g);
@@ -527,6 +537,11 @@ rr_status_t rr_server_checkpoint_tick(struct rr_server *srv)
 }
 
 #ifdef RR_TEST_HOOKS
+void rr_server_test_store_ring(rr_server_t *srv, uint32_t entries)
+{
+	srv->test_store_ring = entries;
+}
+
 void rr_server_test_writer_hold(rr_server_t *srv, bool hold)
 {
 	atomic_store(&srv->test_writer_hold, hold);

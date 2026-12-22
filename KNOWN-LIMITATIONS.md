@@ -136,6 +136,32 @@ What to do: fix the cause of the wait (see its ERROR line).
 Fix planned: yes, issue 428: bound the memory of a waiting node.
 
 
+## A data group whose store falls behind has no bound on its lag
+
+What happens: a data group answers a publish once its log entry is decided. The store of the group
+then writes the entry to the segment files. When the store is slower than the decide (a slow
+disk, held writers, a burst), the group no longer waits for it: the entries that find the store's
+queue full are read again from the log by the store, later. Nothing bounds how far the store can
+fall behind. The log line "the store of a group is behind: entries are stored from the log" says
+when it starts and how many entries were read so far, at most once a second, and "the store of a
+group caught up" says when it ends. While a group is behind:
+
+- a consumer sees a message only once the store wrote it, so delivery lags by the same amount;
+- no checkpoint is saved past the store, so the log of the group keeps its files;
+- a stop of the node does not wait for the lag. It logs "the final checkpoint of group N is
+  skipped", and for that group the stop is like a crash: the next start replays the whole lag from
+  the log before the node serves, a consumer of that node can get up to the lag again (the local
+  cursors of the group were not saved), the folders of a topic dropped inside the lag stay until
+  that start, and extensions get no checkpoint event for it.
+
+Who is affected: a node whose disk is slower than its publish load for a long time.
+
+What to do: watch for the "is behind" line and lower the load or fix the disk. Before a planned
+stop of a node, wait for "caught up".
+
+Fix planned: yes, with issue 372: a bound on the lag, after which the group slows its publishes.
+
+
 ## A very large partition write that finds the disk full holds its group out
 
 What happens: a write of the topic segments that finds the disk full or no memory is kept and

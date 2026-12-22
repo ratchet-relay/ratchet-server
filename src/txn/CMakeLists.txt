@@ -23,6 +23,7 @@ add_library(rr_txn STATIC
 	apply_run.c
 	apply_writer.c
 	apply_store.c
+	apply_store_cold.c
 	apply_store_note.c
 	apply_store_queue.c
 	apply_store_thread.c

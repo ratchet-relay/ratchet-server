@@ -8,6 +8,7 @@
 #include "ratchet/platform/dir.h"
 #include "ratchet/storage/segment_files.h"
 #include "ratchet/storage/txlog.h"
+#include "ratchet/storage/txlog_reader.h"
 #include "ratchet/txn/apply.h"
 #include "rr_bench.h"
 
@@ -18,6 +19,7 @@ typedef struct apply_run {
 	bench_manifest_t m;
 	uint8_t kek[RR_KEY_BYTES];
 	rr_txlog_t *log;
+	rr_txlog_reader_t *cold; /* --cold=on: the store thread reads the fixture's log with it */
 	rr_segment_t *segs[RR_TOPIC_PARTITIONS_MAX];
 	uint8_t *segment_buf;
 	rr_apply_t *apply;
@@ -25,7 +27,7 @@ typedef struct apply_run {
 	rr_txlog_buf_t bufs[APPLY_BUFS];
 } apply_run_t;
 
-static rr_status_t open_log(apply_run_t *run, const char *fixture)
+static rr_status_t open_log(apply_run_t *run, const char *fixture, bool cold)
 {
 	static rr_config_t cfg;
 	char path[RR_PATH_MAX];
@@ -48,7 +50,21 @@ static rr_status_t open_log(apply_run_t *run, const char *fixture)
 		st = rr_txlog_open(&lc, &run->log);
 	}
 
+	if (st == RR_OK && cold) {
+		st = rr_txlog_reader_open(path, RR_GROUP_DEFAULT_ID, run->m.f.encryption ? run->kek : NULL,
+		                          &run->cold);
+	}
+
 	return st;
+}
+
+/* Store thread. */
+static rr_status_t cold_read(void *ctx, uint64_t index, uint8_t *buf, size_t cap, size_t *used,
+                             rr_txlog_entry_t *out)
+{
+	const apply_run_t *run = ctx;
+
+	return rr_txlog_reader_read(run->cold, index, buf, cap, used, out);
 }
 
 static rr_status_t open_segments(apply_run_t *run, const char *dir)
@@ -216,8 +232,11 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, u
 			st = RR_ERR_CORRUPT;
 		}
 
+		/* With a log reader no entry is kept for the store: it reads each one from the log. */
+		bool kept = false;
+
 		if (st == RR_OK) {
-			st = rr_apply_entry(run->apply, &e);
+			st = rr_apply_entry_keep(run->apply, &e, run->cold == NULL, &kept);
 		}
 
 		if (st == RR_OK) {
@@ -241,6 +260,11 @@ static rr_status_t apply_all(apply_run_t *run, uint64_t start, uint64_t count, u
 	}
 
 	if (st == RR_OK) {
+		rr_apply_store_stats_t stats;
+
+		rr_apply_store_stats(run->apply, &stats);
+		r->cold_entries = stats.cold_entries;
+		r->cold_episodes = stats.cold_episodes;
 		rr_apply_store_stop(run->apply);
 		st = rr_apply_sync(run->apply, &synced);
 	}
@@ -284,7 +308,7 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 	}
 
 	if (st == RR_OK) {
-		st = open_log(run, a->fixture);
+		st = open_log(run, a->fixture, a->cold);
 	}
 
 	if (st == RR_OK) {
@@ -315,6 +339,9 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 		topic_def(&run->m, &def);
 		rr_apply_set_topic_ops(run->apply, &ops);
 
+		/* The store checks the group of an entry it reads from the log. */
+		rr_apply_set_ext_role(run->apply, RR_GROUP_DEFAULT_ID, 0);
+
 		rr_apply_topic_t t = {.topic_id = run->m.topic_id,
 		                      .partition_count = run->m.f.partitions,
 		                      .segments = run->segs,
@@ -330,15 +357,20 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 		st = rr_apply_writers_start(run->apply, &wc);
 	}
 
-	if (st == RR_OK && a->store) {
+	if (st == RR_OK && (a->store || a->cold)) {
 		rr_apply_store_config_t sc = {0};
+
+		if (a->cold) {
+			sc.cold_read = cold_read;
+			sc.cold_ctx = run;
+		}
 
 		st = rr_apply_store_start(run->apply, &sc);
 	}
 
 	if (st == RR_OK) {
 		st = apply_all(run, start, a->count == 0 ? UINT64_MAX : a->count,
-		               a->writers == 0 && !a->store ? 1u : APPLY_BUFS, r);
+		               a->writers == 0 && !a->store && !a->cold ? 1u : APPLY_BUFS, r);
 	}
 
 	rr_apply_destroy(run->apply);
@@ -351,6 +383,7 @@ rr_status_t bench_apply_run(const bench_apply_t *a, bench_report_t *r)
 		rr_txlog_buf_free(&run->bufs[i]);
 	}
 
+	rr_txlog_reader_close(run->cold);
 	rr_txlog_close(run->log);
 	rr_free(run->segment_buf);
 	rr_crypto_cleanse(run->kek, sizeof(run->kek));

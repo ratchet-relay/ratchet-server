@@ -422,10 +422,23 @@ typedef rr_status_t (*rr_apply_checkpoint_save_fn)(void *ctx, const rr_meta_t *i
  * writers, or written inline with no writers) and publishes visible and the written index. What
  * the store finds for the apply thread (a rolled file, a DETACH or a drop the writers passed, the
  * store half of a checkpoint) comes back as a note that rr_apply_store_poll or _drain runs on the
- * apply thread, with the topic ops. The payload of an entry stays in the consensus window until the
- * written index passes it. A store failure holds every later entry: poll returns it and
- * rr_apply_entry refuses.
+ * apply thread, with the topic ops. The payload of an entry in the ring stays in the consensus
+ * window until the written index passes it (rr_apply_entry_keep says which entries). A store
+ * failure holds every later entry: poll returns it and rr_apply_entry refuses.
+ *
+ * With a cold read the apply thread never waits for the ring: an entry that finds it full, or that
+ * may not be kept, skips it, and so does every entry after it until the store has stored all that
+ * was decided. The store reads the skipped entries with cold_read, in index order, into buffers of
+ * its own. Without a cold read a full ring makes the apply thread wait.
  */
+
+/*
+ * Read the entry at index of the group's log into buf: the contract of rr_txlog_reader_read. The
+ * store thread, or the manual caller. Only an index the apply decided is asked for.
+ */
+typedef rr_status_t (*rr_apply_cold_read_fn)(void *ctx, uint64_t index, uint8_t *buf, size_t cap,
+                                             size_t *used, rr_txlog_entry_t *out);
+
 typedef struct rr_apply_store_config {
 	bool manual;             /* no thread: poll and drain run the store on the caller */
 	uint32_t ring_entries;   /* a power of two, 2 or more; 0 for the default */
@@ -434,6 +447,10 @@ typedef struct rr_apply_store_config {
 	/* Saves each checkpoint, also after the stop. NULL: the caller saves what finish fills. */
 	rr_apply_checkpoint_save_fn save;
 	void *save_ctx;
+	rr_apply_cold_read_fn cold_read; /* NULL: a full ring waits */
+	void *cold_ctx;
+	/* The clock of the behind and caught-up lines, Raft thread. NULL: monotonic. */
+	rr_status_t (*now)(uint64_t *us);
 #ifdef RR_TEST_HOOKS
 	/*
 	 * A point in the store's step, on the store thread or the manual caller. where 0: after the
@@ -450,10 +467,34 @@ typedef struct rr_apply_store_config {
 rr_status_t rr_apply_store_start(rr_apply_t *a, const rr_apply_store_config_t *cfg);
 
 /*
- * Store every decided entry, stop and join the store; the apply then stores inline again. Before
- * rr_apply_writers_stop. No store is a no-op. Apply thread only.
+ * Settle, stop and join the store. Before rr_apply_writers_stop. No store is a no-op. An apply
+ * whose store left decided entries (rr_apply_store_behind) takes no further entry. Apply thread
+ * only.
  */
 void rr_apply_store_stop(rr_apply_t *a);
+
+/*
+ * The first half of a stop: wait until every entry in the ring is stored and written, as
+ * rr_apply_store_drain does, but read no entry from the log. *left is the number of decided
+ * entries the store did not store: the next start stores them from the log. The caller decides no
+ * entry after it. Without a running store: rr_apply_writers_drain, and *left is what a stopped
+ * store left. Apply thread only.
+ */
+rr_status_t rr_apply_store_settle(rr_apply_t *a, uint64_t *left);
+
+/*
+ * True when the store will not store every decided entry: it settled and left some, or it stopped
+ * below the applied index. A checkpoint is refused then. Apply thread only.
+ */
+bool rr_apply_store_behind(const rr_apply_t *a);
+
+typedef struct rr_apply_store_stats {
+	uint64_t cold_entries;  /* entries the store read from the log */
+	uint64_t cold_episodes; /* runs of such entries */
+} rr_apply_store_stats_t;
+
+/* Counters of the store since its start, all 0 without one. Any thread. */
+void rr_apply_store_stats(const rr_apply_t *a, rr_apply_store_stats_t *out);
 
 /*
  * Run what the store sent back, without waiting. The first failure of the store, of a writer or of
@@ -462,12 +503,17 @@ void rr_apply_store_stop(rr_apply_t *a);
 rr_status_t rr_apply_store_poll(rr_apply_t *a);
 
 /*
- * Wait until every decided entry is stored and written, then poll. A stalled writer is not waited
- * on: its status is returned. Without a store: rr_apply_writers_drain. Apply thread only.
+ * Wait until every decided entry is stored and written, then poll: the entries that skipped the
+ * ring are read from the log first. A stalled writer is not waited on: its status is returned, as
+ * is RR_ERR_NOMEM when the store has no memory for an entry it must read. Without a store:
+ * rr_apply_writers_drain. Apply thread only.
  */
 rr_status_t rr_apply_store_drain(rr_apply_t *a);
 
-/* The last entry the store stored: the applied index without a store. Apply thread only. */
+/*
+ * The last entry the store stored: the applied index without a running store, also after a stop
+ * that left entries (rr_apply_store_behind tells). Apply thread only.
+ */
 uint64_t rr_apply_store_index(const rr_apply_t *a);
 
 /* RR_ERR_INVALID for a bad description or a topic id that is already added. */
@@ -485,6 +531,16 @@ rr_status_t rr_apply_add_topic(rr_apply_t *a, const rr_apply_topic_t *t);
  * leader checks before it proposes, but two entries can race. A bad payload returns RR_ERR_CORRUPT.
  */
 rr_status_t rr_apply_entry(rr_apply_t *a, const rr_txlog_entry_t *e);
+
+/*
+ * rr_apply_entry for a caller that holds the entry's bytes for the store. may_keep false: the
+ * caller would rather not, so with a cold read the entry skips the ring. *kept: something still
+ * reads e->payload after the call, until rr_apply_written_index passes e->index: the entry is in
+ * the ring, or no store runs and a queued run reads it. Without a cold read may_keep changes
+ * nothing. rr_apply_entry is this call with may_keep true.
+ */
+rr_status_t rr_apply_entry_keep(rr_apply_t *a, const rr_txlog_entry_t *e, bool may_keep,
+                                bool *kept);
 
 /*
  * Sync every segment. *synced_index is the applied index from before the sync: every entry up to
@@ -525,7 +581,8 @@ rr_status_t rr_apply_checkpoint(rr_apply_t *a, rr_meta_t *m);
  * ready; a failed save is returned. Finish writes the captured state and the synced sizes into m,
  * as rr_apply_checkpoint does; it does not poll a checkpoint that is in. Abandon forgets it: a
  * later ack is ignored, and one that the store holds may still be saved but is never handed over.
- * One at a time: begin abandons a pending one. Apply thread only.
+ * One at a time: begin abandons a pending one. Begin is RR_ERR_INVALID while
+ * rr_apply_store_behind: the offsets would be older than the index. Apply thread only.
  */
 rr_status_t rr_apply_checkpoint_begin(rr_apply_t *a, uint64_t *index);
 rr_status_t rr_apply_checkpoint_poll(rr_apply_t *a, bool *ready);
