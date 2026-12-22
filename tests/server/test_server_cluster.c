@@ -13303,7 +13303,8 @@ static int propose_burst(int leader, uint32_t topic_id, uint8_t first_key, uint8
 {
 	static const uint8_t value[1] = {7};
 
-	for (uint8_t key = first_key; key < first_key + n; key++) {
+	for (uint8_t i = 0; i < n; i++) {
+		uint8_t key = (uint8_t) (first_key + i);
 		uint8_t buf[256];
 		rr_txn_msg_t m = {.topic_id = topic_id};
 		rr_txn_payload_t p = {1, key, 1000u * key, &m, 1};
