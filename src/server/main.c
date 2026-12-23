@@ -148,6 +148,18 @@ static void on_signal(rr_signal_kind_t kind, int signo, void *ctx)
 	stop_server(rs);
 }
 
+static const char *pidfile_problem(rr_status_t st)
+{
+	switch (st) {
+		case RR_ERR_EXISTS:
+			return "another rrd already uses this pid file: each node needs its own pid_file";
+		case RR_ERR_INVALID:
+			return "the pid file is not a regular file (a symlink is not followed)";
+		default:
+			return "cannot check the pid file";
+	}
+}
+
 static const char *kek_problem(rr_status_t st)
 {
 	switch (st) {
@@ -176,7 +188,8 @@ static bool make_dir(const char *setting, const char *path)
 /* Relative paths are already resolved against the data directory. */
 static bool make_dirs(const rr_global_config_t *g)
 {
-	return make_dir("data directory", g->datadir) && make_dir("txlog_dir", g->txlog_dir);
+	return make_dir("data directory", g->datadir) && make_dir("txlog_dir", g->txlog_dir) &&
+	       make_dir("data_dir", g->data_dir);
 }
 
 _Static_assert(RR_EXTENSIONS_MAX == RR_EXT_MAX, "the config and the loader agree on the limit");
@@ -271,6 +284,7 @@ static bool run_once(rr_config_t *cfg, rr_ext_manager_t **ext, const rr_ext_seal
                      bool first, rr_status_t *status)
 {
 	rr_server_t *srv = NULL;
+	rr_file_t pid_file;
 
 	*status = rr_server_create(cfg, &srv);
 
@@ -280,7 +294,7 @@ static bool run_once(rr_config_t *cfg, rr_ext_manager_t **ext, const rr_ext_seal
 
 	rr_server_set_extensions(srv, ext);
 	rr_srvext_set_seal(srv, seal_ops);
-	*status = rr_pidfile_write(cfg->global.pid_file);
+	*status = rr_pidfile_write(cfg->global.pid_file, &pid_file);
 
 	if (*status != RR_OK) {
 		RR_LOG_ERROR("cannot write the pid file, status %d (pid_file = %s)", (int) *status,
@@ -319,7 +333,7 @@ static bool run_once(rr_config_t *cfg, rr_ext_manager_t **ext, const rr_ext_seal
 	bool again = *status == RR_OK && rr_server_founded(srv) && !atomic_load(&g_run.stopping);
 
 	rr_server_destroy(srv);
-	rr_pidfile_remove(cfg->global.pid_file);
+	rr_pidfile_remove(cfg->global.pid_file, &pid_file);
 	return again;
 }
 
@@ -460,16 +474,24 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	rr_file_t lock;
-	rr_status_t lst = rr_datadir_lock(cfg.global.datadir, &lock);
+	rr_storage_lock_t lock;
+	const char *lock_setting = NULL;
+	const char *lock_dir = NULL;
+	rr_status_t lst = rr_storage_lock(&cfg.global, &lock, &lock_setting, &lock_dir);
 
 	if (lst != RR_OK) {
 		RR_LOG_ERROR(lst == RR_ERR_EXISTS
-		                 ? "another rrd already uses this data directory, status %d "
-		                   "(data directory = %s)"
-						 : "cannot lock the data directory, status %d (data "
-						   "directory = %s)",
-		             (int) lst, cfg.global.datadir);
+		                 ? "another rrd already uses this folder, status %d (%s = %s)"
+						 : "cannot lock the folder, status %d (%s = %s)",
+		             (int) lst, lock_setting, lock_dir);
+		return 1;
+	}
+
+	lst = rr_pidfile_check(cfg.global.pid_file);
+
+	if (lst != RR_OK) {
+		RR_LOG_ERROR("%s, status %d (pid_file = %s)", pidfile_problem(lst), (int) lst,
+		             cfg.global.pid_file);
 		return 1;
 	}
 
@@ -525,7 +547,7 @@ int main(int argc, char **argv)
 	rr_shutdown_watch_stop();
 	rr_signal_stop(&sig);
 	rr_mutex_destroy(&g_run.mu);
-	rr_datadir_unlock(&lock);
+	rr_storage_unlock(&lock);
 
 	if (st != RR_OK) {
 		RR_LOG_ERROR("server failed with status %d", (int) st);

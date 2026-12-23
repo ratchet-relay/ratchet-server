@@ -154,6 +154,34 @@ static int test_lock(void)
 	rr_file_close(&b);
 	CHECK(rr_file_unlink("test_lock.tmp") == RR_OK);
 	CHECK(rr_process_id() != 0);
+
+	/* The same file through a second open and through a second name, and another file. */
+	rr_file_t c;
+	rr_file_t d;
+	bool same = false;
+
+	rr_file_unlink("test_same.tmp");
+	rr_file_unlink("test_same_link.tmp");
+	rr_file_unlink("test_other.tmp");
+	CHECK(rr_file_open("test_same.tmp", RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE, &a) ==
+	      RR_OK);
+	CHECK(rr_file_open("test_same.tmp", RR_FILE_READ, &b) == RR_OK);
+	CHECK(rr_file_link("test_same.tmp", "test_same_link.tmp") == RR_OK);
+	CHECK(rr_file_open("test_same_link.tmp", RR_FILE_READ, &c) == RR_OK);
+	CHECK(rr_file_open("test_other.tmp", RR_FILE_READ | RR_FILE_WRITE | RR_FILE_CREATE, &d) ==
+	      RR_OK);
+	CHECK(rr_file_same(&a, &b, &same) == RR_OK && same);
+	CHECK(rr_file_same(&a, &c, &same) == RR_OK && same);
+	CHECK(rr_file_same(&a, &d, &same) == RR_OK && !same);
+	CHECK(rr_file_same(&d, &d, &same) == RR_OK && same);
+	rr_file_close(&a);
+	rr_file_close(&b);
+	rr_file_close(&c);
+	CHECK(rr_file_same(&d, &a, &same) == RR_ERR_IO);
+	rr_file_close(&d);
+	CHECK(rr_file_unlink("test_same.tmp") == RR_OK);
+	CHECK(rr_file_unlink("test_same_link.tmp") == RR_OK);
+	CHECK(rr_file_unlink("test_other.tmp") == RR_OK);
 	return 0;
 }
 

@@ -68,6 +68,9 @@ rr_status_t rr_file_unlink(const char *path);
  */
 rr_status_t rr_file_lock_try(const rr_file_t *f);
 
+/* Whether a and b are open on the same file, by whatever path or name each was opened. */
+rr_status_t rr_file_same(const rr_file_t *a, const rr_file_t *b, bool *same);
+
 /* The id of this process. */
 uint32_t rr_process_id(void);
 

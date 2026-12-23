@@ -241,7 +241,9 @@ Rules at startup:
   logs the reason and exits with status 1.
 - A config error prints `rrd: config error: ...` and exits with status 1. A bad command line exits
   with status 2.
-- A data directory is locked: a second `rrd` on it does not start.
+- The data directory, `txlog_dir` and `data_dir` are each locked with a file `rrd.lock`: a second
+  `rrd` on one of these folders does not start, whatever its other folders are.
+- The pid file of a running `rrd` is locked: a second `rrd` with the same `pid_file` does not start.
 
 Success looks like `rrd ready` in the log (`var/rrd.log` under the prefix).
 

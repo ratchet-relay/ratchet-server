@@ -17,6 +17,7 @@
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/platform/socket.h"
+#include "ratchet/server/pidfile.h"
 #include "ratchet/storage/metafile.h"
 #include "testpki.h"
 #include "testport.h"
@@ -561,6 +562,218 @@ static int test_log_file(void)
 	return 0;
 }
 
+#define OTHER_CONF ROOT "/etc/rr-other.conf"
+
+/* The config of another node of this host: its own port and certificate, and this pid file. */
+static int write_other_conf(const char *path, const char *pid_file)
+{
+	char cwd[256];
+	rrt_ca_t ca;
+	uint16_t port = rrt_port_reserve();
+	FILE *f;
+
+	CHECK(port != 0 && port != rrd_port);
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL);
+	CHECK(rrt_ca_create(&ca, "rrd signal other ca") == 0);
+	CHECK(rrt_ca_write(&ca, ROOT "/etc/other-ca.crt") == 0);
+	CHECK(rrt_issue_node(&ca, "127.0.0.1", port, ROOT "/etc/other.crt", ROOT "/etc/other.key") ==
+	      0);
+	rrt_ca_free(&ca);
+
+	f = fopen(path, "w");
+	CHECK(f != NULL);
+	fprintf(f,
+	        "[server]\nlisten_addr = 127.0.0.1\nlisten_port = %u\n"
+	        "tls_cert = %s/" ROOT "/etc/other.crt\ntls_key = %s/" ROOT
+	        "/etc/other.key\ntls_ca = %s/" ROOT "/etc/other-ca.crt\npid_file = %s/%s\n\n"
+	        "[security]\nfile_encryption_enabled = false\n\n"
+	        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = stderr\n",
+	        (unsigned) port, cwd, cwd, cwd, cwd, pid_file);
+	fclose(f);
+	return 0;
+}
+
+/*
+ * A node with another data directory: the pid file of the running node keeps naming the running
+ * node, also when both have the same pid_file.
+ */
+static int test_shared_pid_file(void)
+{
+	static const char *const files[2] = {ROOT "/run/other.pid", PIDFILE};
+	static const char *const dirs[2] = {ROOT "/data-other-1", ROOT "/data-other-2"};
+	pid_t first = start_rrd();
+
+	CHECK(first > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+	CHECK(pidfile_is(first));
+
+	for (int i = 0; i < 2; i++) {
+		CHECK(write_other_conf(ROOT "/etc/rr-other.conf", files[i]) == 0);
+
+		pid_t second = spawn(LOG2, ROOT "/etc/rr-other.conf", dirs[i], NULL);
+		int code = -1;
+
+		CHECK(second > 0);
+
+		/* It is up, or it refused to start. */
+		for (int t = 0; t < 1000 && code == -1 && !text_has(LOG2, "rrd) ready"); t++) {
+			code = wait_exit(second, 20);
+		}
+
+		CHECK(code != -1 || text_has(LOG2, "rrd) ready"));
+		CHECK(code == -1 || (i == 1 && text_has(LOG2, "pid_file")));
+		CHECK(wait_exit(first, 100) == -1);
+
+		if (!pidfile_is(first)) {
+			fprintf(stderr, "node 1 is pid %d, node 2 is pid %d, %s has: ", (int) first,
+			        (int) second, PIDFILE);
+
+			FILE *f = fopen(PIDFILE, "r");
+
+			for (int c = f != NULL ? fgetc(f) : EOF; c != EOF; c = fgetc(f)) {
+				fputc(c, stderr);
+			}
+
+			if (f != NULL) {
+				fclose(f);
+			}
+		}
+
+		CHECK(pidfile_is(first));
+
+		if (code == -1) {
+			CHECK(kill(second, SIGTERM) == 0);
+			CHECK(wait_exit(second, 30000) == 0);
+		}
+
+		CHECK(pidfile_is(first));
+	}
+
+	CHECK(kill(first, SIGTERM) == 0);
+	CHECK(wait_exit(first, 30000) == 0);
+	return 0;
+}
+
+/* A node that is refused for its pid_file stops before it opens its own storage. */
+static int test_pid_file_refused_early(void)
+{
+	pid_t first = start_rrd();
+
+	CHECK(first > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+	CHECK(access(ROOT "/data/txlog/0", F_OK) == 0);
+	CHECK(write_other_conf(OTHER_CONF, PIDFILE) == 0);
+
+	pid_t second = spawn(LOG2, OTHER_CONF, ROOT "/data-other-3", NULL);
+
+	CHECK(second > 0);
+	CHECK(wait_exit(second, 20000) == 1);
+	CHECK(text_has(LOG2, "another rrd already uses this pid file"));
+	CHECK(!text_has(LOG2, "group opened") && !text_has(LOG2, "server listening"));
+	CHECK(access(ROOT "/data-other-3/txlog/0", F_OK) != 0);
+	CHECK(pidfile_is(first));
+	CHECK(kill(first, SIGTERM) == 0);
+	CHECK(wait_exit(first, 30000) == 0);
+	CHECK(access(PIDFILE, F_OK) != 0);
+	return 0;
+}
+
+/* The pid file is held from the write to the remove: a second write is refused, nothing changes. */
+static int test_pid_file_held(void)
+{
+	rr_file_t held;
+	rr_file_t other;
+
+	CHECK(rr_pidfile_check(PIDFILE) == RR_OK);
+	CHECK(rr_pidfile_write(PIDFILE, &held) == RR_OK && held.fd >= 0);
+	CHECK(pidfile_is(getpid()));
+	CHECK(rr_pidfile_check(PIDFILE) == RR_ERR_EXISTS);
+	CHECK(rr_pidfile_write(PIDFILE, &other) == RR_ERR_EXISTS && other.fd < 0);
+	CHECK(pidfile_is(getpid()));
+	rr_pidfile_remove(PIDFILE, &other);
+	CHECK(pidfile_is(getpid()));
+	rr_pidfile_remove(PIDFILE, &held);
+	CHECK(held.fd < 0 && access(PIDFILE, F_OK) != 0);
+	CHECK(rr_pidfile_check(PIDFILE) == RR_OK);
+
+	/* No pid file is asked for. */
+	CHECK(rr_pidfile_check("") == RR_OK);
+	CHECK(rr_pidfile_write("", &held) == RR_OK && held.fd < 0);
+	return 0;
+}
+
+/* The pid file is never written through a symlink, and a path that is no file is refused. */
+static int test_pid_file_not_regular(void)
+{
+	static const char *const target = ROOT "/run/target";
+	char text[16] = {0};
+	rr_file_t f;
+	FILE *t = fopen(target, "w");
+
+	CHECK(t != NULL);
+	CHECK(fputs("keep", t) >= 0 && fclose(t) == 0);
+	CHECK(symlink("target", PIDFILE) == 0);
+	CHECK(rr_pidfile_check(PIDFILE) == RR_ERR_INVALID);
+	CHECK(rr_pidfile_write(PIDFILE, &f) == RR_ERR_INVALID && f.fd < 0);
+
+	t = fopen(target, "r");
+	CHECK(t != NULL);
+
+	bool kept = fgets(text, sizeof(text), t) != NULL && strcmp(text, "keep") == 0;
+
+	CHECK(fclose(t) == 0 && kept);
+
+	pid_t pid = start_rrd();
+
+	CHECK(pid > 0);
+	CHECK(wait_exit(pid, 30000) == 1);
+	CHECK(wait_log("not a regular file", 1000) == 0);
+
+	/* A link to a missing file creates nothing. */
+	CHECK(unlink(target) == 0);
+	CHECK(rr_pidfile_check(PIDFILE) == RR_ERR_INVALID);
+	CHECK(rr_pidfile_write(PIDFILE, &f) == RR_ERR_INVALID && access(target, F_OK) != 0);
+	CHECK(unlink(PIDFILE) == 0);
+
+	CHECK(mkfifo(PIDFILE, 0600) == 0);
+	CHECK(rr_pidfile_check(PIDFILE) == RR_ERR_INVALID);
+	CHECK(rr_pidfile_write(PIDFILE, &f) == RR_ERR_INVALID && f.fd < 0);
+	CHECK(unlink(PIDFILE) == 0);
+	return 0;
+}
+
+/* A pid file that no running rrd holds is stale, whatever pid it names: the start replaces it. */
+static int test_stale_pid_file(void)
+{
+	FILE *f = fopen(PIDFILE, "w");
+
+	/* The pid of a live process that is not rrd. */
+	CHECK(f != NULL);
+	fprintf(f, "%d\n", (int) getpid());
+	CHECK(fclose(f) == 0);
+
+	pid_t pid = start_rrd();
+
+	CHECK(pid > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+	CHECK(pidfile_is(pid));
+
+	/* A killed rrd leaves its pid file, which then names a dead process, and no lock. */
+	CHECK(kill(pid, SIGKILL) == 0);
+	CHECK(wait_exit(pid, 30000) == 128 + SIGKILL);
+	CHECK(pidfile_is(pid));
+
+	pid_t next = start_rrd();
+
+	CHECK(next > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+	CHECK(pidfile_is(next));
+	CHECK(kill(next, SIGTERM) == 0);
+	CHECK(wait_exit(next, 30000) == 0);
+	CHECK(access(PIDFILE, F_OK) != 0);
+	return 0;
+}
+
 /* A forming node (clustered, no saved list) stops on a signal like any other node. */
 static int test_forming_signal(void)
 {
@@ -621,6 +834,199 @@ static int test_ignored_signals(void)
 	return 0;
 }
 
+/* A config with its own absolute storage folders, which -D does not move. */
+static int write_shared_conf(const char *path)
+{
+	char cwd[256];
+
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL);
+
+	FILE *f = fopen(path, "w");
+
+	CHECK(f != NULL);
+	fprintf(f,
+	        "[server]\nlisten_addr = 127.0.0.1\nlisten_port = %u\npid_file = rrd.pid\n"
+	        "tls_cert = %s/" ROOT "/etc/node.crt\ntls_key = %s/" ROOT "/etc/node.key\n"
+	        "tls_ca = %s/" ROOT "/etc/ca.crt\n\n"
+	        "[storage]\ntxlog_dir = %s/" ROOT "/shared/txlog\ndata_dir = %s/" ROOT
+	        "/shared/topics\ncheckpoint_interval = 3600s\n\n"
+	        "[security]\nfile_encryption_enabled = false\n\n"
+	        "[topic_defaults]\nencryption = false\n\n[logging]\nlevel = info\nfile = stderr\n",
+	        (unsigned) rrd_port, cwd, cwd, cwd, cwd, cwd);
+	CHECK(fclose(f) == 0);
+	return 0;
+}
+
+static bool same_file(const struct stat *a, const struct stat *b)
+{
+	return a->st_ino == b->st_ino && a->st_size == b->st_size &&
+	       a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
+}
+
+/*
+ * A second rrd with another data directory and the same absolute txlog_dir and data_dir stops, and
+ * writes nothing over the saved state that the first one owns.
+ */
+static int test_shared_storage(void)
+{
+	static const char *const metas[2] = {ROOT "/shared/txlog/0/meta.mta",
+	                                     ROOT "/shared/txlog/1/meta.mta"};
+	struct stat before[2];
+	struct stat idle[2];
+	struct stat after[2];
+
+	CHECK(write_shared_conf(ROOT "/etc/rr-shared.conf") == 0);
+
+	pid_t first = -1;
+
+	/* The first stop saves the state of both groups, and the second start runs on it. */
+	for (int run = 0; run < 2; run++) {
+		first = spawn(LOG, ROOT "/etc/rr-shared.conf", ROOT "/data-first", NULL);
+		CHECK(first > 0);
+		CHECK(wait_log("rrd) ready", 20000) == 0);
+		CHECK(wait_log("group default is led by node", 20000) == 0);
+
+		if (run == 0) {
+			CHECK(kill(first, SIGTERM) == 0);
+			CHECK(wait_exit(first, 30000) == 0);
+		}
+	}
+
+	sleep_ms(500);
+	CHECK(stat(metas[0], &before[0]) == 0 && stat(metas[1], &before[1]) == 0);
+
+	/* The first rrd alone does not save again: its checkpoint_interval is an hour. */
+	sleep_ms(1500);
+	CHECK(stat(metas[0], &idle[0]) == 0 && stat(metas[1], &idle[1]) == 0);
+	CHECK(same_file(&before[0], &idle[0]) && same_file(&before[1], &idle[1]));
+
+	pid_t second = spawn(LOG2, ROOT "/etc/rr-shared.conf", ROOT "/data-second", NULL);
+
+	CHECK(second > 0);
+	CHECK(wait_exit(second, 20000) == 1);
+	CHECK(stat(metas[0], &after[0]) == 0 && stat(metas[1], &after[1]) == 0);
+	CHECK(wait_exit(first, 300) == -1);
+	CHECK(kill(first, SIGTERM) == 0);
+	CHECK(wait_exit(first, 30000) == 0);
+	CHECK(same_file(&idle[0], &after[0]));
+	CHECK(same_file(&idle[1], &after[1]));
+	return 0;
+}
+
+/*
+ * The config of another node (its own port, certificate and pid file) with these storage folders,
+ * each a name under ROOT. NULL leaves the default, a folder in the data directory of the node.
+ */
+static int write_storage_conf(const char *txlog_dir, const char *data_dir)
+{
+	char cwd[256];
+	char text[1200];
+	int n;
+
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL);
+	CHECK(write_other_conf(OTHER_CONF, ROOT "/run/other.pid") == 0);
+	n = snprintf(text, sizeof(text), "[storage]\n");
+
+	if (txlog_dir != NULL) {
+		n += snprintf(text + n, sizeof(text) - (size_t) n, "txlog_dir = %s/" ROOT "/%s\n", cwd,
+		              txlog_dir);
+	}
+
+	if (data_dir != NULL) {
+		n += snprintf(text + n, sizeof(text) - (size_t) n, "data_dir = %s/" ROOT "/%s\n", cwd,
+		              data_dir);
+	}
+
+	snprintf(text + n, sizeof(text) - (size_t) n, "\n[security]");
+	return conf_edit(OTHER_CONF, "[security]", text, "");
+}
+
+/* The other node is refused for the folder of this setting, before it opens a group or a port. */
+static int refused_for(const char *setting)
+{
+	char want[96];
+	pid_t second = spawn(LOG2, OTHER_CONF, ROOT "/data-second-node", NULL);
+
+	CHECK(second > 0);
+	CHECK(wait_exit(second, 20000) == 1);
+	snprintf(want, sizeof(want),
+	         "another rrd already uses this folder, status %d (%s = ", (int) RR_ERR_EXISTS,
+	         setting);
+	CHECK(text_has(LOG2, want));
+	CHECK(!text_has(LOG2, "group opened") && !text_has(LOG2, "server listening"));
+	return 0;
+}
+
+/*
+ * A second rrd with its own data directory, port and certificate is refused for each storage
+ * folder that it shares with a running rrd, whichever setting or path leads to the folder.
+ */
+static int test_shared_folders(void)
+{
+	char cwd[256];
+	char target[512];
+
+	CHECK(getcwd(cwd, sizeof(cwd)) != NULL);
+	CHECK(write_shared_conf(ROOT "/etc/rr-shared.conf") == 0);
+
+	pid_t first = spawn(LOG, ROOT "/etc/rr-shared.conf", ROOT "/data-first", NULL);
+
+	CHECK(first > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+
+	CHECK(write_storage_conf("shared/txlog", NULL) == 0);
+	CHECK(refused_for("txlog_dir") == 0);
+	CHECK(write_storage_conf(NULL, "shared/topics") == 0);
+	CHECK(refused_for("data_dir") == 0);
+	CHECK(write_storage_conf("shared/txlog", "shared/topics") == 0);
+	CHECK(refused_for("txlog_dir") == 0);
+
+	/* The txlog_dir of the first is the data_dir of the second. */
+	CHECK(write_storage_conf(NULL, "shared/txlog") == 0);
+	CHECK(refused_for("data_dir") == 0);
+
+	/* Another path to the same folder. */
+	snprintf(target, sizeof(target), "%s/" ROOT "/shared/txlog", cwd);
+	CHECK(symlink(target, ROOT "/txlog-link") == 0);
+	CHECK(write_storage_conf("txlog-link", NULL) == 0);
+	CHECK(refused_for("txlog_dir") == 0);
+	CHECK(unlink(ROOT "/txlog-link") == 0);
+	CHECK(wait_exit(first, 100) == -1);
+
+	/* A killed rrd leaves no lock: the next start on its folders works. */
+	CHECK(kill(first, SIGKILL) == 0);
+	CHECK(wait_exit(first, 30000) == 128 + SIGKILL);
+	first = spawn(LOG, ROOT "/etc/rr-shared.conf", ROOT "/data-first", NULL);
+	CHECK(first > 0);
+	CHECK(wait_log("rrd) ready", 20000) == 0);
+	CHECK(kill(first, SIGTERM) == 0);
+	CHECK(wait_exit(first, 30000) == 0);
+	return 0;
+}
+
+/* One node may name the same folder in two of its settings: it starts and stops as usual. */
+static int test_one_folder_twice(void)
+{
+	static const char *const dirs[2] = {ROOT "/data-twice", ROOT "/one-folder"};
+	static const char *const txlog[2] = {"both-here", "one-folder"};
+
+	for (int i = 0; i < 2; i++) {
+		/* First txlog_dir is data_dir, then both are the data directory too. */
+		CHECK(write_storage_conf(txlog[i], txlog[i]) == 0);
+
+		pid_t pid = spawn(LOG2, OTHER_CONF, dirs[i], NULL);
+
+		CHECK(pid > 0);
+		CHECK(wait_text(LOG2, "rrd) ready", 20000));
+		CHECK(wait_text(LOG2, "group default is led by node", 20000));
+		CHECK(kill(pid, SIGTERM) == 0);
+		CHECK(wait_exit(pid, 30000) == 0);
+		CHECK(!text_has(LOG2, "[ERROR]"));
+	}
+
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(atexit(stop_children) == 0);
@@ -638,6 +1044,14 @@ int main(void)
 	CHECK(test_log_file() == 0);
 	CHECK(test_log_file_refused() == 0);
 	CHECK(test_forming_signal() == 0);
+	CHECK(test_shared_storage() == 0);
+	CHECK(test_shared_folders() == 0);
+	CHECK(test_one_folder_twice() == 0);
+	CHECK(test_shared_pid_file() == 0);
+	CHECK(test_pid_file_refused_early() == 0);
+	CHECK(test_pid_file_held() == 0);
+	CHECK(test_pid_file_not_regular() == 0);
+	CHECK(test_stale_pid_file() == 0);
 	rm_tree(ROOT);
 	puts("rrd_signal ok");
 	return 0;
