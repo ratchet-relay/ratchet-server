@@ -19,6 +19,7 @@
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/group_payload.h"
+#include "ratchet/format/partition.h"
 #include "ratchet/format/setting_payload.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/format/txlog_entry.h"
@@ -4313,6 +4314,453 @@ static int new_ports(void)
 		CHECK(ports[i] != 0);
 	}
 
+	return 0;
+}
+
+/* Retention has deleted the oldest file of the partition on node i. */
+static bool part_cut(int i, const char *topic, uint32_t part)
+{
+	char dir[64];
+	uint64_t *bases = NULL;
+	size_t n = 0;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", i + 1, topic);
+
+	bool cut = rr_segment_list(dir, part, &bases, &n) == RR_OK && n > 0 && bases[0] > 0;
+
+	rr_free(bases);
+	return cut;
+}
+
+/* The file with this base offset is among the files of the partition on node i. */
+static bool part_has(int i, const char *topic, uint32_t part, uint64_t base)
+{
+	char dir[64];
+	uint64_t *bases = NULL;
+	size_t n = 0;
+	bool has = false;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", i + 1, topic);
+
+	if (rr_segment_list(dir, part, &bases, &n) == RR_OK) {
+		for (size_t k = 0; k < n; k++) {
+			has = has || bases[k] == base;
+		}
+	}
+
+	rr_free(bases);
+	return has;
+}
+
+/*
+ * Overwrite the first block header of file nth, counted from the oldest, of partition 0 of the
+ * topic on node i. The file is sealed. *base is its base offset.
+ */
+static int damage_first_block(int i, const char *topic, size_t nth, uint64_t *base)
+{
+	uint8_t bad[RR_BLOCK_HEADER_BYTES];
+	char dir[64];
+	char path[RR_PATH_MAX];
+	uint64_t *bases = NULL;
+	uint64_t seq = 0;
+	uint64_t ts = 0;
+	size_t n = 0;
+	bool has = false;
+	rr_file_t f;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", i + 1, topic);
+	CHECK(rr_segment_list(dir, 0, &bases, &n) == RR_OK);
+
+	bool sealed = n > nth + 1;
+
+	*base = sealed ? bases[nth] : 0;
+	rr_free(bases);
+	CHECK(sealed && rr_segment_file_path(dir, 0, *base, path, sizeof(path)) == RR_OK);
+	CHECK(rr_segment_first_block(path, &seq, &ts, &has) == RR_OK && has);
+	memset(bad, 0xA5, sizeof(bad));
+	CHECK(rr_file_open(path, RR_FILE_WRITE, &f) == RR_OK);
+	CHECK(rr_file_pwrite(&f, bad, sizeof(bad), RR_FILE_HEADER_BYTES) == RR_OK);
+	rr_file_close(&f);
+	CHECK(rr_segment_first_block(path, &seq, &ts, &has) == RR_ERR_CORRUPT);
+	return 0;
+}
+
+/* 1 when the node says that it is healthy. */
+static int node_ok(int i)
+{
+	uint32_t reasons = 0;
+	uint8_t state = 9;
+
+	CHECK(rr_server_node_health(srv[i], node_id_of(i), &state, &reasons) == 1);
+
+	if (state != RR_NET_HEALTH_STATE_OK) {
+		fprintf(stderr, "node %d: health state %u, reasons %u\n", i + 1, (unsigned) state,
+		        (unsigned) reasons);
+	}
+
+	return state == RR_NET_HEALTH_STATE_OK;
+}
+
+/*
+ * A sealed file of partition 0 with a damaged first block does not stop the retention of its
+ * topic: both partitions are cut, the damaged file goes once the file after it proves its age, and
+ * the dry run of a shorter retention still answers.
+ */
+static int test_retention_damaged_file(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "orders", .partition_count = 2, .segment_bytes = 256, .retention_ms = 1000};
+	rr_server_alter_spec_t al = {.name = "ledger",
+	                             .expected_version = 1,
+	                             .mask = RR_SERVER_ALTER_RETENTION,
+	                             .retention_ms = 1000};
+	rr_server_alter_impact_t im;
+	uint32_t orders = 0;
+	uint32_t audit = 0;
+	uint32_t ledger = 0;
+	uint64_t last = 0;
+	uint64_t seq = 100;
+	uint64_t bad = 0;
+	uint64_t kept = 0;
+	int leader = -1;
+
+	retention_check_ms = 1000;
+	CHECK(new_ports() == 0 && start_all() == 0);
+	retention_check_ms = 0;
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &orders, &last) == 0);
+	spec.name = "audit";
+	CHECK(new_topic(&spec, &audit, &last) == 0);
+	spec.name = "ledger";
+	spec.retention_ms = RR_SERVER_RETENTION_FOREVER;
+	CHECK(new_topic(&spec, &ledger, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, orders, k, seq++, &last) == 0);
+		CHECK(commit_msg(leader, audit, k, seq++, &last) == 0);
+		CHECK(commit_msg(leader, ledger, k, seq++, &last) == 0);
+	}
+
+	/* Written and indexed before the damage: only the retention reads the file after it. */
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(500);
+	CHECK(!part_cut(leader, "orders", 0) && !part_cut(leader, "orders", 1));
+	CHECK(!part_cut(leader, "audit", 0) && !part_cut(leader, "audit", 1));
+	CHECK(damage_first_block(leader, "orders", 1, &bad) == 0);
+	CHECK(damage_first_block(leader, "ledger", 1, &kept) == 0);
+	CHECK(node_ok(leader));
+
+	/* The commit time moves on, so the old files of every topic are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, orders, 99, seq++, &last) == 0);
+	CHECK(commit_msg(leader, audit, 99, seq++, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* The dry run of a shorter retention goes past the damaged file as the retention does. */
+	CHECK(rr_server_topic_alter_impact(srv[leader], &al, &im) == RR_OK);
+	CHECK(im.topic_id == ledger && im.detach_files > 1 && im.detach_messages > 0);
+
+	/* The undamaged topic of the same age is cut, so the retention of this leader runs. */
+	for (uint64_t end = now_ms() + rrt_ms(15000);
+	     !part_cut(leader, "audit", 0) || !part_cut(leader, "audit", 1); tick_for(100)) {
+		CHECK(now_ms() < end);
+	}
+
+	/* Several more retention checks. */
+	bool cut = false;
+
+	for (int round = 0; round < 50 && !cut; round++) {
+		tick_for(100);
+		CHECK(node_ok(leader));
+		cut = part_cut(leader, "orders", 0) && part_cut(leader, "orders", 1) &&
+		      !part_has(leader, "orders", 0, bad);
+	}
+
+	if (!cut) {
+		fprintf(stderr, "orders: partition 0 cut %d, partition 1 cut %d, the damaged file %s\n",
+		        (int) part_cut(leader, "orders", 0), (int) part_cut(leader, "orders", 1),
+		        part_has(leader, "orders", 0, bad) ? "is still there" : "is gone");
+	}
+
+	CHECK(rr_server_is_leader(srv[leader], RR_GROUP_DEFAULT_ID));
+	CHECK(cut);
+	CHECK(part_has(leader, "ledger", 0, kept) && !part_cut(leader, "ledger", 0));
+	return 0;
+}
+
+/* The count of files of the partition on node i. File nth: its base offset, has a first block. */
+static int part_files(int i, const char *topic, uint32_t part, size_t nth, size_t *count,
+                      uint64_t *base, bool *has)
+{
+	char dir[64];
+	char path[RR_PATH_MAX];
+	uint64_t *bases = NULL;
+	uint64_t seq = 0;
+	uint64_t ts = 0;
+
+	*has = false;
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/%s", i + 1, topic);
+	CHECK(rr_segment_list(dir, part, &bases, count) == RR_OK);
+
+	*base = nth < *count ? bases[nth] : 0;
+	rr_free(bases);
+
+	if (nth < *count) {
+		CHECK(rr_segment_file_path(dir, part, *base, path, sizeof(path)) == RR_OK);
+		CHECK(rr_segment_first_block(path, &seq, &ts, has) == RR_OK);
+	}
+
+	return 0;
+}
+
+/* The next key after key whose message goes to partition part of count. */
+static uint8_t next_key_in(uint8_t key, uint32_t part, uint32_t count)
+{
+	uint8_t id[RR_IDEM_KEY_BYTES];
+
+	do {
+		key++;
+		memset(id, key, sizeof(id));
+	} while (rr_partition_for(id, count) != part);
+
+	return key;
+}
+
+#define EDGE_RETENTION_MS 5000u
+#define EDGE_GAP_MS 2500
+
+/*
+ * A damaged file that is the oldest of its partition goes with the next cut. A damaged file whose
+ * next file is inside the retention stays, and the older files before it still go.
+ */
+static int test_retention_damaged_edges(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders",
+	                               .partition_count = 2,
+	                               .segment_bytes = 256,
+	                               .retention_ms = EDGE_RETENTION_MS};
+	uint32_t orders = 0;
+	uint32_t audit = 0;
+	uint64_t last = 0;
+	uint64_t seq = 100;
+	uint64_t old_end = 0;
+	uint64_t new_start = 0;
+	uint64_t now = 0;
+	uint64_t first = 0;
+	uint64_t stays = 0;
+	uint64_t before = 0;
+	uint64_t base = 0;
+	size_t count = 0;
+	uint8_t key = 99;
+	bool has = false;
+	int leader = -1;
+
+	retention_check_ms = 500;
+	CHECK(new_ports() == 0 && start_all() == 0);
+	retention_check_ms = 0;
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &orders, &last) == 0);
+	spec.name = "audit";
+	CHECK(new_topic(&spec, &audit, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, orders, k, seq++, &last) == 0);
+		CHECK(commit_msg(leader, audit, k, seq++, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(rr_clock_realtime_us(&old_end) == RR_OK);
+	tick_for(EDGE_GAP_MS);
+
+	/* The edge is the last file of partition 0 of audit that starts with an old message. */
+	CHECK(part_files(leader, "audit", 0, 0, &count, &base, &has) == 0 && count > 3);
+	CHECK(part_files(leader, "audit", 0, count - 1u, &count, &base, &has) == 0);
+
+	size_t edge = has ? count - 1u : count - 2u;
+
+	CHECK(part_files(leader, "audit", 0, edge - 1u, &count, &before, &has) == 0 && has);
+	has = false;
+	CHECK(rr_clock_realtime_us(&new_start) == RR_OK);
+
+	/* New messages seal the edge file and start the file after it. */
+	for (int i = 0; i < 16 && (count < edge + 2u || !has); i++) {
+		key = next_key_in(key, 0, 2);
+		CHECK(commit_msg(leader, audit, key, seq++, &last) == 0);
+		CHECK(wait_applied(last, 15000) == 0);
+		tick_for(50);
+		CHECK(part_files(leader, "audit", 0, edge + 1u, &count, &base, &has) == 0);
+	}
+
+	CHECK(count >= edge + 2u && has);
+
+	/* Written and indexed before the damage: only the retention reads the files after it. */
+	tick_for(500);
+	CHECK(!part_cut(leader, "orders", 0) && !part_cut(leader, "orders", 1));
+	CHECK(!part_cut(leader, "audit", 0) && !part_cut(leader, "audit", 1));
+	CHECK(damage_first_block(leader, "orders", 0, &first) == 0);
+	CHECK(damage_first_block(leader, "audit", edge, &stays) == 0);
+
+	/* The next commit puts the cutoff after every old message and before the new ones. */
+	do {
+		tick_for(50);
+		CHECK(rr_clock_realtime_us(&now) == RR_OK);
+	} while (now < old_end + (EDGE_RETENTION_MS + 200u) * 1000u);
+
+	CHECK(commit_msg(leader, orders, 99, seq++, &last) == 0);
+	CHECK(rr_clock_realtime_us(&now) == RR_OK);
+	CHECK(now < new_start + EDGE_RETENTION_MS * 1000u);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(15000);
+	     !part_cut(leader, "orders", 0) || !part_cut(leader, "orders", 1) ||
+	     !part_cut(leader, "audit", 0) || !part_cut(leader, "audit", 1);
+	     tick_for(100)) {
+		CHECK(now_ms() < end);
+		CHECK(node_ok(leader));
+	}
+
+	CHECK(!part_has(leader, "orders", 0, first));
+
+	/* More retention checks: the damaged file stays, and the file before it is the oldest now. */
+	tick_for(1500);
+	CHECK(node_ok(leader));
+	CHECK(part_has(leader, "audit", 0, stays));
+	CHECK(part_files(leader, "audit", 0, 0, &count, &base, &has) == 0 && base == before);
+	return 0;
+}
+
+/*
+ * The files of a topic are held by index jobs that wait. Its cut is proposed once, for the first
+ * sequence, and not again while it would delete nothing: the log does not grow at each check, and
+ * the next topic of the group is cut.
+ */
+static int test_retention_pinned_file(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "orders", .partition_count = 2, .segment_bytes = 256, .retention_ms = 1000};
+	uint32_t orders = 0;
+	uint32_t audit = 0;
+	uint64_t last = 0;
+	uint64_t seq = 100;
+	uint64_t bad = 0;
+	int leader = -1;
+
+	retention_check_ms = 1000;
+	CHECK(new_ports() == 0 && start_all() == 0);
+	retention_check_ms = 0;
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &orders, &last) == 0);
+	spec.name = "audit";
+	CHECK(new_topic(&spec, &audit, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, audit, k, seq++, &last) == 0);
+	}
+
+	/* The files of audit get their indexes. The index jobs of orders wait from here on. */
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(300);
+	rr_server_test_index_hold(srv[leader], true);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, orders, k, seq++, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(200);
+	CHECK(!part_cut(leader, "orders", 0) && !part_cut(leader, "orders", 1));
+	CHECK(!part_cut(leader, "audit", 0) && !part_cut(leader, "audit", 1));
+	CHECK(damage_first_block(leader, "orders", 1, &bad) == 0);
+
+	/* The commit time moves on, so the old files of both topics are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, orders, 99, seq++, &last) == 0);
+	CHECK(commit_msg(leader, audit, 99, seq++, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* orders is planned first at each check and does not keep audit from its cut. */
+	for (uint64_t end = now_ms() + rrt_ms(15000);
+	     !part_cut(leader, "audit", 0) || !part_cut(leader, "audit", 1); tick_for(100)) {
+		CHECK(now_ms() < end);
+	}
+
+	CHECK(!part_cut(leader, "orders", 0) && !part_cut(leader, "orders", 1));
+
+	/* Three more checks propose nothing. */
+	uint64_t at = rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID);
+
+	tick_for(3000);
+	CHECK(rr_server_applied_index(srv[leader], RR_GROUP_DEFAULT_ID) == at);
+	CHECK(!part_cut(leader, "orders", 0) && !part_cut(leader, "orders", 1));
+
+	/* The index jobs end: the files of orders go, the damaged one too. */
+	rr_server_test_index_hold(srv[leader], false);
+
+	for (uint64_t end = now_ms() + rrt_ms(15000);
+	     !part_cut(leader, "orders", 0) || !part_cut(leader, "orders", 1); tick_for(100)) {
+		CHECK(now_ms() < end);
+	}
+
+	CHECK(!part_has(leader, "orders", 0, bad));
+	return 0;
+}
+
+/*
+ * One partition folder of a topic is lost and another cannot be listed: the retention skips both
+ * and still cuts the partition that is whole.
+ */
+static int test_retention_lost_partition(void)
+{
+	rr_server_topic_spec_t spec = {
+	    .name = "spare", .partition_count = 3, .segment_bytes = 256, .retention_ms = 1000};
+	char dir[64];
+	char pdir[RR_SEGMENT_DIR_BYTES];
+	char away[64];
+	uint32_t id = 0;
+	uint64_t last = 0;
+	uint64_t seq = 100;
+	int leader = -1;
+
+	retention_check_ms = 1000;
+	CHECK(new_ports() == 0 && start_all() == 0);
+	retention_check_ms = 0;
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &id, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint8_t k = 0; k < 36; k++) {
+		CHECK(commit_msg(leader, id, k, seq++, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	tick_for(500);
+	CHECK(!part_cut(leader, "spare", 0));
+	snprintf(dir, sizeof(dir), ROOT "/n%d/topics/1/spare", leader + 1);
+
+	/* Partition 1 has no folder any more. A plain file stands where the folder of 2 was. */
+	for (uint32_t p = 1; p < 3; p++) {
+		snprintf(away, sizeof(away), ROOT "/n%d/away-%u", leader + 1, (unsigned) p);
+		CHECK(rr_segment_part_dir(dir, p, pdir, sizeof(pdir)) == RR_OK);
+		CHECK(rename(pdir, away) == 0);
+	}
+
+	FILE *f = fopen(pdir, "w");
+
+	CHECK(f != NULL && fclose(f) == 0);
+
+	/* The commit time moves on, so the old files are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, id, next_key_in(99, 0, 3), seq++, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(15000); !part_cut(leader, "spare", 0); tick_for(100)) {
+		CHECK(now_ms() < end);
+	}
+
+	CHECK(rr_server_is_leader(srv[leader], RR_GROUP_DEFAULT_ID));
 	return 0;
 }
 
@@ -13943,6 +14391,10 @@ static const rrt_case_t cases[] = {
     RRT_CASE(lease_stall_handoff),
     RRT_CASE(prepare_failover),
     RRT_CASE(retention),
+    RRT_HOOK_CASE(retention_damaged_file),
+    RRT_HOOK_CASE(retention_damaged_edges),
+    RRT_HOOK_CASE(retention_pinned_file),
+    RRT_HOOK_CASE(retention_lost_partition),
     RRT_CASE(topic_drop),
     RRT_CASE(topic_alter),
     RRT_CASE(topic_ext),

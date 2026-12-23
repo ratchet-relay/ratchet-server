@@ -38,6 +38,22 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 568 · Server behavior: a retention cut no longer hides messages inside the retention window
+
+- Server behavior: after a retention cut on a topic with several partitions, the first sequence
+  of the topic is the highest first sequence of the kept files over the partitions that have a
+  file past retention. Before, a partition with no file to cut could raise it: when its first
+  message ever came late, every lower sequence was hidden, and a consumer below it was closed with
+  `CURSOR_BEHIND_RETENTION` although the messages were inside the retention window.
+- Server behavior: the dry run of `TOPIC_ALTER` with a shorter retention reports
+  `detach_messages` on the same basis, so the count can be lower than before. It no longer fails
+  when one segment file of the topic has a damaged first block.
+- Server behavior: a segment file with a damaged first block no longer stops the retention of its
+  topic. The other partitions are cut, and the damaged file is deleted once a later file of its
+  partition is older than the retention.
+- Impact: none. No frame, error code or limit changes. A consumer sees fewer
+  `CURSOR_BEHIND_RETENTION` closes.
+
 ### 2026-12-23 · PR 577 · Protocol and server behavior: a node that was never added takes its saved member list again
 
 - Server behavior: a node that saved a member list as a learner, that no leader ever reached and

@@ -22,6 +22,7 @@
 #include "ratchet/format/block.h"
 #include "ratchet/format/file_header.h"
 #include "ratchet/format/hdrblock.h"
+#include "ratchet/format/partition.h"
 #include "ratchet/format/topic_payload.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
@@ -5374,6 +5375,199 @@ static int test_topic_drop_held(void)
 	return 0;
 }
 #endif
+
+/* The next id after id whose messages go to partition part of two. */
+static uint8_t next_id_in(uint8_t id, uint32_t part)
+{
+	uint8_t key[RR_IDEM_KEY_BYTES];
+
+	do {
+		id++;
+		memset(key, id, sizeof(key));
+	} while (rr_partition_for(key, 2) != part);
+
+	return id;
+}
+
+/*
+ * Partition 0 has files past retention. Partition 1 gets its first message ever in the transaction
+ * that brings the newest messages: the cut of partition 0 hides no message of that transaction.
+ */
+static int test_retention_late_partition(void)
+{
+	rr_net_subscribe_ok_t ok;
+	rr_net_subscribe_ok_t held;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t open;
+	rrt_client_t c;
+	delivered_t d;
+	reply_t r;
+	uint32_t id = 0;
+	uint32_t rid = 10;
+	uint8_t key = 0;
+	uint64_t acked = 0;
+	bool cut = false;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	create_retention_ms = 1000;
+	limit_retention_check_ms = 200;
+	limit_window = 4;
+	limit_batch = 2;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 0; i < RET_MESSAGES; i++) {
+		key = next_id_in(key, 0);
+		rid++;
+		CHECK(publish(&user, rid, RR_NET_PUBLISH_ALONE, "events", key, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, rid, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* An open subscription stops at the last old message with unacked messages in its window. */
+	CHECK(connect_as(&open, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&open, 90, RR_NET_SUB_BATCH, "open", &held) == 0 && held.cursor == 0);
+	CHECK(consume_to(&open, &held, RET_MESSAGES - 4u, &acked) == 0);
+	held.cursor = acked;
+
+	while (held.cursor < RET_MESSAGES) {
+		CHECK(recv_delivered(&open, &d) == 0);
+
+		for (uint32_t i = 0; i < d.count; i++) {
+			CHECK(d.seq[i] == held.cursor + 1u);
+			held.cursor++;
+		}
+	}
+
+	/* One commit time for the four newest messages: three in partition 0, then one in 1. */
+	sleep_ms(2100);
+	CHECK(begin_on(&user, 100, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+
+	for (uint32_t i = 0; i < 4; i++) {
+		key = next_id_in(key, i < 3 ? 0 : 1);
+		CHECK(publish(&user, 101 + i, RR_NET_PUBLISH_IN_TXN, "events", key, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 101 + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 105, &r) == 0 && is_commit_ok(&r, 105));
+
+	for (int i = 0; i < 100 && !cut; i++) {
+		uint64_t *bases = NULL;
+		size_t n = 0;
+
+		CHECK(rr_segment_list(EVENTS_DIR, 0, &bases, &n) == RR_OK && n > 0);
+		cut = bases[0] > 0;
+		rr_free(bases);
+
+		if (!cut) {
+			sleep_ms(100);
+		}
+	}
+
+	CHECK(cut);
+
+	/* The open subscription is not behind the cut: it acks what it has and reads to the end. */
+	CHECK(send_ack(&open, held.subscription_id, held.generation, held.cursor) == 0);
+	CHECK(consume_to(&open, &held, RET_MESSAGES + 4u, &acked) == 0 && acked == RET_MESSAGES + 4u);
+	rrt_client_close(&open);
+
+	/* A new subscription starts at the first message left. */
+	CHECK(connect_as(&c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(&c, 200, RR_NET_SUB_BATCH, "fresh", &ok) == 0);
+
+	if (ok.cursor > RET_MESSAGES) {
+		fprintf(stderr, "the first message left is %llu, the newest transaction starts at %u\n",
+		        (unsigned long long) ok.cursor + 1u, (unsigned) RET_MESSAGES + 1u);
+	}
+
+	CHECK(ok.cursor <= RET_MESSAGES);
+	CHECK(consume_to(&c, &ok, RET_MESSAGES + 4u, &acked) == 0 && acked == RET_MESSAGES + 4u);
+	rrt_client_close(&c);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	create_retention_ms = 0;
+	limit_retention_check_ms = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
+
+/*
+ * The dry run of a shorter retention counts the messages before the kept file of the partition
+ * that loses files. A partition that loses none, with a later first message, adds nothing.
+ */
+static int test_retention_late_partition_dry_run(void)
+{
+	rr_net_topic_alter_t m = {.flags = RR_NET_ALTER_DRY_RUN,
+	                          .mask = RR_NET_ALTER_RETENTION,
+	                          .expected_version = 1,
+	                          .retention_ms = 1000,
+	                          .name = "events"};
+	rr_net_topic_alter_ok_t ok;
+	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint32_t rid = 10;
+	uint8_t key = 0;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 0; i < RET_MESSAGES; i++) {
+		key = next_id_in(key, 0);
+		rid++;
+		CHECK(publish(&user, rid, RR_NET_PUBLISH_ALONE, "events", key, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, rid, 1, RR_NET_MSG_OK, 0));
+	}
+
+	/* One commit time for the four newest messages: three in partition 0, then one in 1. */
+	sleep_ms(2100);
+	CHECK(begin_on(&user, 100, "events", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+
+	for (uint32_t i = 0; i < 4; i++) {
+		key = next_id_in(key, i < 3 ? 0 : 1);
+		CHECK(publish(&user, 101 + i, RR_NET_PUBLISH_IN_TXN, "events", key, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 101 + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(simple(&user, RR_NET_FRAME_COMMIT, 105, &r) == 0 && is_commit_ok(&r, 105));
+	m.request_id = 200;
+	CHECK(rr_net_topic_alter_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(&admin, RR_NET_FRAME_TOPIC_ALTER, body, len) == 0);
+	CHECK(recv_reply(&admin, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(r.body, r.len, &ok) == RR_OK);
+
+	if (ok.detach_messages >= RET_MESSAGES) {
+		fprintf(stderr, "the dry run hides %llu messages, %u are old\n",
+		        (unsigned long long) ok.detach_messages, (unsigned) RET_MESSAGES);
+	}
+
+	CHECK(ok.request_id == 200 && ok.flags == RR_NET_ALTER_DRY_RUN && ok.index == 0);
+	CHECK(ok.detach_files > 0 && ok.detach_messages > 0 && ok.detach_messages < RET_MESSAGES);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	return 0;
+}
 
 static int test_retention(void)
 {
@@ -12256,6 +12450,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(kill_during_consume),
     RRT_CASE(consume_across_rolls),
     RRT_CASE(retention),
+    RRT_CASE(retention_late_partition),
+    RRT_CASE(retention_late_partition_dry_run),
     RRT_CASE(topic_drop),
     RRT_CASE(topic_drop_prepared),
     RRT_CASE(revoke_ends_stream),
