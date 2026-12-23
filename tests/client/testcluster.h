@@ -39,6 +39,9 @@ void tc_set_window(uint32_t messages);
  */
 void tc_set_client_keepalive(uint32_t ms);
 
+/* The checkpoint_interval of the servers that start after this call. 0 is 50 ms again. */
+void tc_set_checkpoint_interval(uint32_t ms);
+
 /* Start the servers on free ports. Returns 0 on success. */
 int tc_start(void);
 
@@ -64,10 +67,24 @@ int tc_wait_joiner_member(void);
 /* Stop the joiner, wipe its data and start it again on the same port, forming. 0 on success. */
 int tc_restart_joiner(void);
 
+/* Start the joiner again, after tc_stop_node or tc_crash_node, with its data. 0 on success. */
+int tc_resume_joiner(void);
+
+/* Delete the cluster group copy of the stopped joiner and its held mark. 0 on success. */
+int tc_lose_joiner_cluster_copy(void);
+
+/* Stop the three nodes, wipe them and found a new cluster on the same ports. 0 on success. */
+int tc_found_again(void);
+
 void tc_stop(void);
 
 /* Stop and destroy one node. The others keep running. */
 void tc_stop_node(int i);
+
+#ifdef RR_TEST_HOOKS
+/* The same without the final checkpoint, as after a crash. */
+void tc_crash_node(int i);
+#endif
 
 /* The index of the data group leader, or -1. */
 int tc_leader(void);

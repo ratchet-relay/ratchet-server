@@ -57,6 +57,68 @@ static int check_list(const struct rr_server *srv, const rr_net_found_prepare_t 
 	return self ? 0 : RR_NET_ERR_SELF_NOT_IN_LIST;
 }
 
+/*
+ * True when the node saved a member list as a learner and no leader ever reached it. The term is
+ * synced before the first entry or snapshot of a leader is taken, so a crash does not hide one.
+ */
+static bool never_added(const struct rr_server *srv)
+{
+	const rr_meta_t *meta = &srv->cluster.replay.meta;
+	uint32_t any = 0;
+	uint32_t listed = 0;
+
+	if (srv->forming || srv->cluster.held_out || srv->cluster.consensus == NULL ||
+	    srv->cluster.vote.join_floor != 0 || rr_consensus_term(srv->cluster.consensus) != 0 ||
+	    rr_consensus_last_index(srv->cluster.consensus) != 0) {
+		return false;
+	}
+
+	/* A member that lost its cluster copy starts at term 0: its data group copies tell. */
+	if (rr_server_group_first_copy(srv, &any, &listed) != RR_OK || any != 0) {
+		return false;
+	}
+
+	for (size_t i = 0; i < meta->member_count; i++) {
+		if (meta->members[i].id == srv->cfg.global.node_id) {
+			return meta->members[i].voting == 0;
+		}
+	}
+
+	return false;
+}
+
+/* True when the saved list and settings are those of m, in any order. m passed check_list. */
+static bool holds_list(const struct rr_server *srv, const rr_net_found_prepare_t *m)
+{
+	const rr_meta_t *meta = &srv->cluster.replay.meta;
+	rr_net_settings_t own;
+
+	rr_server_settings_get(srv, &own);
+
+	if (meta->member_count != m->count || own.max_frame_bytes != m->settings.max_frame_bytes ||
+	    own.max_inflight_appends != m->settings.max_inflight_appends ||
+	    own.min_voters != m->settings.min_voters || own.max_groups != m->settings.max_groups) {
+		return false;
+	}
+
+	for (size_t i = 0; i < m->count; i++) {
+		bool found = false;
+
+		for (size_t j = 0; j < meta->member_count && !found; j++) {
+			const rr_meta_member_t *s = &meta->members[j];
+
+			found = s->port == m->nodes[i].port && strcmp(s->host, m->nodes[i].host) == 0 &&
+			        (s->voting != 0) == (i < m->voters);
+		}
+
+		if (!found) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static void do_prepare(struct rr_server *srv, client_req_t *req, uint32_t request_id)
 {
 	rr_net_found_prepare_t m;
@@ -74,6 +136,11 @@ static void do_prepare(struct rr_server *srv, client_req_t *req, uint32_t reques
 		RR_LOG_WARN("a member list was refused (error %d, this node = %s:%u)", why, srv->self_host,
 		            (unsigned) srv->self_port);
 		rr_srvcl_set_error(req->reply, request_id, (uint16_t) why);
+		return;
+	}
+
+	if (!srv->forming && !holds_list(srv, &m)) {
+		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_NOT_FORMING);
 		return;
 	}
 
@@ -145,6 +212,14 @@ static void do_commit(struct rr_server *srv, client_req_t *req, uint32_t request
 		return;
 	}
 
+	if (!srv->forming) {
+		RR_LOG_INFO("the member list of %u nodes is already saved, waiting to be added",
+		            (unsigned) srv->found_hold->count);
+		rr_srvfound_drop(srv);
+		reply_ok(req, request_id);
+		return;
+	}
+
 	rr_status_t st = save_list(srv);
 
 	if (st != RR_OK) {
@@ -167,7 +242,7 @@ void rr_srvfound_handle(struct rr_server *srv, client_req_t *req)
 	if (!rr_server_authorize(srv, req->principal, "*", RR_ACL_ADMIN)) {
 		RR_LOG_WARN("a client was denied a founding request: it needs admin on all topics");
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_DENIED);
-	} else if (!srv->forming ||
+	} else if ((!srv->forming && (req->type == RR_NET_FRAME_FOUND_ABORT || !never_added(srv))) ||
 	           (srv->found_exit_us != 0 && req->type != RR_NET_FRAME_FOUND_COMMIT)) {
 		rr_srvcl_set_error(req->reply, request_id, RR_NET_ERR_NOT_FORMING);
 	} else if (req->type == RR_NET_FRAME_FOUND_PREPARE) {

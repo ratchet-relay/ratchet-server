@@ -19,6 +19,7 @@
 
 #define ALL_NODES TC_SLOTS
 #define FOUND_RESTART_US 300000ull
+#define CHECKPOINT_INTERVAL_MS 50u
 
 uint16_t tc_ports[ALL_NODES];
 rr_server_t *tc_srv[ALL_NODES];
@@ -36,6 +37,7 @@ static rrt_ca_t pki_ca;
 static bool pki_ready;
 static uint32_t window_messages;
 static uint32_t client_keepalive_ms;
+static uint32_t checkpoint_interval_ms = CHECKPOINT_INTERVAL_MS;
 
 static void rm_tree(const char *path);
 
@@ -179,7 +181,7 @@ static void make_config(int i)
 	g->encryption_enabled = false;
 	c->topic_defaults.encryption_enabled = false;
 	g->txlog_file_bytes = 1u << 20;
-	g->checkpoint_interval_ms = 50;
+	g->checkpoint_interval_ms = checkpoint_interval_ms;
 	g->txlog_retain_bytes = 0;
 	g->listener = true;
 	g->max_connections = 16;
@@ -207,6 +209,11 @@ static void make_config(int i)
 void tc_set_window(uint32_t messages)
 {
 	window_messages = messages;
+}
+
+void tc_set_checkpoint_interval(uint32_t ms)
+{
+	checkpoint_interval_ms = ms != 0 ? ms : CHECKPOINT_INTERVAL_MS;
 }
 
 void tc_set_client_keepalive(uint32_t ms)
@@ -424,7 +431,7 @@ int tc_start_forming(int nodes)
 	return start_nodes(nodes);
 }
 
-/* Start the server of slot i with no saved state, on its port. */
+/* Start the server of slot i on its port, with the files that are in its folder. */
 static int start_slot(int i)
 {
 	restarts[i] = 0;
@@ -482,9 +489,8 @@ int tc_wait_joiner_member(void)
 	return 1;
 }
 
-int tc_restart_joiner(void)
+static int restart_wiped(int i)
 {
-	int i = TC_NODES;
 	char dir[160];
 
 	tc_stop_node(i);
@@ -492,6 +498,54 @@ int tc_restart_joiner(void)
 	rm_tree(dir);
 	atomic_store(&node_stopping[i], false);
 	return start_slot(i);
+}
+
+int tc_restart_joiner(void)
+{
+	return restart_wiped(TC_NODES);
+}
+
+int tc_resume_joiner(void)
+{
+	atomic_store(&node_stopping[TC_NODES], false);
+	return start_slot(TC_NODES);
+}
+
+int tc_lose_joiner_cluster_copy(void)
+{
+	const char *txlog = cfgs[TC_NODES].global.txlog_dir;
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	char copy[RR_PATH_MAX + 16];
+	char mark[RR_PATH_MAX + 16];
+	char data[RR_PATH_MAX + 16];
+
+	snprintf(copy, sizeof(copy), "%s/0", txlog);
+	snprintf(mark, sizeof(mark), "%s/0.held", txlog);
+	snprintf(data, sizeof(data), "%s/1", txlog);
+
+	if (rr_path_kind(copy, &kind) != RR_OK || rr_path_kind(mark, &kind) != RR_OK ||
+	    rr_path_kind(data, &kind) != RR_OK) {
+		return 1;
+	}
+
+	rm_tree(copy);
+
+	return rr_file_unlink(mark) != RR_OK || rr_path_kind(copy, &kind) != RR_ERR_NOT_FOUND;
+}
+
+int tc_found_again(void)
+{
+	for (int i = 0; i < TC_NODES; i++) {
+		tc_stop_node(i);
+	}
+
+	for (int i = 0; i < TC_NODES; i++) {
+		if (restart_wiped(i) != 0) {
+			return 1;
+		}
+	}
+
+	return found_nodes(TC_NODES) != 0 || wait_founded(TC_NODES) != 0;
 }
 
 void tc_stop(void)
@@ -518,7 +572,7 @@ void tc_stop(void)
 	rr_mutex_destroy(&state_mu);
 }
 
-void tc_stop_node(int i)
+static void end_node(int i, void (*close_server)(rr_server_t *))
 {
 	if (i < 0 || i >= ALL_NODES) {
 		return;
@@ -536,10 +590,22 @@ void tc_stop_node(int i)
 	rr_mutex_unlock(&state_mu);
 	rr_thread_join(&threads[i], NULL);
 	rr_mutex_lock(&state_mu);
-	rr_server_destroy(tc_srv[i]);
+	close_server(tc_srv[i]);
 	tc_srv[i] = NULL;
 	rr_mutex_unlock(&state_mu);
 }
+
+void tc_stop_node(int i)
+{
+	end_node(i, rr_server_destroy);
+}
+
+#ifdef RR_TEST_HOOKS
+void tc_crash_node(int i)
+{
+	end_node(i, rr_server_test_crash_close);
+}
+#endif
 
 int tc_leader(void)
 {

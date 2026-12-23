@@ -102,9 +102,12 @@ static const help_t helps[] = {
 	 "caught up. With --read-only it stays non-voting until promote-node.\n\n"
 	 "The new node must be forming (no saved member list). The tool first gives it the member\n"
 	 "list of the cluster (2 or more voters), and the node saves it and starts as a member. If\n"
-	 "the leader then refuses the node, the node keeps that list: wipe its data folder to use\n"
-	 "it again. An even number of voters is less fault tolerant than the odd number below it\n"
-	 "(4 voters need 3 up, as 3 voters need 2).\n\n",
+	 "the node was then not added, it keeps that list: run add-node again. That works while\n"
+	 "the members, the voters and the settings of the cluster are as the node saved them;\n"
+	 "once they changed, wipe its data folder to use it again. A node that was a member of a\n"
+	 "cluster before, this one or another, must always be wiped first.\n\n"
+	 "An even number of voters is less fault tolerant than the odd number below it (4 voters\n"
+	 "need 3 up, as 3 voters need 2).\n\n",
 	 "  --node=HOST:PORT       the node to add (required)\n"
 	 "  --read-only            keep the node non-voting\n"},
     {"promote-node", "--node=HOST:PORT [options]", "make a caught-up member a voter",
