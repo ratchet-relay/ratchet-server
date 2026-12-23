@@ -325,10 +325,15 @@ static int verify_prepared(uint64_t *prepared_total)
 	rr_server_t *srv = NULL;
 	rr_meta_t m;
 	uint64_t records = 0;
+	uint64_t barrier = 0;
 
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
 	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+
+	/* The create may stop its replay early. An abort of nothing waits behind every prepare. */
+	CHECK(rr_server_decide(srv, RR_GROUP_DEFAULT_ID, false, 0, 2, 1, &barrier) == RR_OK);
+	CHECK(run_to(srv, barrier) == 0);
 	rr_server_destroy(srv);
 	CHECK(rr_meta_load(GROUP_DIR, 1, &m) == RR_OK);
 	CHECK(m.prepared_count >= acked_count);
