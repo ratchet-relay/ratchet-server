@@ -22,6 +22,7 @@
 #define STAGING DATADIR "/snapshot-in"
 #define GROUP_DIR ROOT "/txlog/1"
 #define DATA_DIR ROOT "/topics"
+#define TOPICS_IN DATA_DIR "/" RR_SNAPSHOT_TOPICS_STAGING
 #define SEG "/orders/00000/00000000000000000000.prt"
 #define BLOB "/extensions/ext_a/topics/1/state.ext"
 #define OLD_GLOBAL DATADIR "/extensions/ext_a/global/g"
@@ -92,6 +93,7 @@ static rr_snapshot_install_cfg_t cfg(void)
 	                               .group_dir = GROUP_DIR,
 	                               .data_dir = DATA_DIR,
 	                               .datadir = DATADIR,
+	                               .topics_staging = TOPICS_IN,
 	                               .group_id = 1,
 	                               .file_bytes = 1u << 20};
 
@@ -108,7 +110,7 @@ static int setup(void)
 	CHECK(put(OLD_GLOBAL, "old global") == 0);
 	CHECK(put(DATA_DIR SEG, "old segment") == 0);
 	CHECK(put(STAGING "/meta.mta", "new meta") == 0);
-	CHECK(put(STAGING "/topics" SEG, "new segment") == 0);
+	CHECK(put(TOPICS_IN SEG, "new segment") == 0);
 	CHECK(put(STAGING BLOB, "new blob") == 0);
 
 	return 0;
@@ -122,7 +124,7 @@ static int test_install(void)
 	CHECK(rr_snapshot_install(&c, 100, 7) == RR_OK);
 
 	CHECK(!rr_snapshot_install_pending(&c) && !exists(GROUP_DIR "/installing"));
-	CHECK(!exists(STAGING));
+	CHECK(!exists(STAGING) && !exists(TOPICS_IN));
 	CHECK(has(GROUP_DIR "/meta.mta", "new meta"));
 	CHECK(has(GROUP_DIR "/vote.mta", "own vote"));
 	CHECK(!exists(GROUP_DIR "/log-00000000000000000001.bin"));
@@ -176,6 +178,7 @@ static int test_failure_and_wipe(void)
 	CHECK(!exists(GROUP_DIR "/meta.mta") && !exists(GROUP_DIR "/log-00000000000000000101.bin"));
 	CHECK(has(GROUP_DIR "/vote.mta", "own vote"));
 	CHECK(!exists(DATA_DIR "/half") && !exists(DATA_DIR "/orders") && !exists(STAGING));
+	CHECK(!exists(TOPICS_IN));
 	CHECK(!exists(DATADIR "/extensions"));
 	CHECK(rr_snapshot_install_recover(&c, &wiped) == RR_OK && !wiped);
 
@@ -212,9 +215,50 @@ static int test_no_topics(void)
 
 	wipe_root();
 	CHECK(put(STAGING "/meta.mta", "new meta") == 0);
-	CHECK(!exists(DATA_DIR));
+	CHECK(rr_dir_create_all(TOPICS_IN) == RR_OK);
 	CHECK(rr_snapshot_install(&c, 100, 7) == RR_OK);
-	CHECK(exists(DATA_DIR) && !rr_snapshot_install_pending(&c));
+	CHECK(exists(DATA_DIR) && !exists(TOPICS_IN) && !rr_snapshot_install_pending(&c));
+
+	return 0;
+}
+
+/* The folder of the staged topics is missing: refused before anything changes, never skipped. */
+static int test_no_topics_staging(void)
+{
+	rr_snapshot_install_cfg_t c = cfg();
+
+	CHECK(setup() == 0);
+	CHECK(put(STAGING "/topics" SEG, "misplaced segment") == 0);
+	c.topics_staging = ROOT "/none";
+	CHECK(rr_snapshot_install(&c, 100, 7) == RR_ERR_CORRUPT);
+	CHECK(!rr_snapshot_install_pending(&c) && exists(STAGING "/meta.mta"));
+	CHECK(has(GROUP_DIR "/meta.mta", "old meta") && has(DATA_DIR SEG, "old segment"));
+	CHECK(has(GROUP_DIR "/log-00000000000000000001.bin", "old log"));
+
+	/* A file is not a folder. */
+	CHECK(put(ROOT "/afile", "x") == 0);
+	c.topics_staging = ROOT "/afile";
+	CHECK(rr_snapshot_install(&c, 100, 7) == RR_ERR_CORRUPT && !rr_snapshot_install_pending(&c));
+
+	return 0;
+}
+
+/* The staged topics may be anywhere on the filesystem of data_dir: both calls remove the folder. */
+static int test_topics_staging_elsewhere(void)
+{
+	rr_snapshot_install_cfg_t c = cfg();
+	bool wiped = false;
+
+	CHECK(setup() == 0);
+	CHECK(put(ROOT "/in" SEG, "other segment") == 0);
+	c.topics_staging = ROOT "/in";
+	CHECK(rr_snapshot_install(&c, 100, 7) == RR_OK && !rr_snapshot_install_pending(&c));
+	CHECK(has(DATA_DIR SEG, "other segment") && !exists(ROOT "/in") && !exists(STAGING));
+
+	CHECK(put(ROOT "/in" SEG, "late segment") == 0);
+	CHECK(put(GROUP_DIR "/installing", "1") == 0);
+	CHECK(rr_snapshot_install_recover(&c, &wiped) == RR_OK && wiped);
+	CHECK(!exists(ROOT "/in") && !exists(DATA_DIR "/orders"));
 
 	return 0;
 }
@@ -224,7 +268,8 @@ int main(void)
 	rr_log_set_level(RR_LOG_ERROR);
 
 	int rc = test_install() | test_no_meta() | test_failure_and_wipe() |
-	         test_group_without_files() | test_no_topics();
+	         test_group_without_files() | test_no_topics() | test_no_topics_staging() |
+	         test_topics_staging_elsewhere();
 
 	wipe_root();
 

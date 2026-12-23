@@ -9,19 +9,33 @@
 #include "server_snapshot_internal.h"
 #include "server_state_internal.h"
 
+_Static_assert(sizeof(((rr_server_group_t *) 0)->topics_dir) + sizeof(RR_SNAPSHOT_TOPICS_STAGING) <=
+                   RR_SNAPSHOT_RECV_TOPICS_MAX,
+               "the staged topics of any data_dir fit the receiver");
+
 rr_status_t rr_srvsnap_install_cfg(const rr_server_group_t *g, rr_snapshot_install_cfg_t *out,
-                                   char *staging, size_t cap)
+                                   rr_srvsnap_paths_t *paths)
 {
 	const rr_global_config_t *c = &g->srv->cfg.global;
 	bool cluster = g->id == RR_GROUP_CLUSTER_ID;
 
 	/* Groups can receive a snapshot at the same time. */
-	if (snprintf(staging, cap, "%s/snapshot-in-%u", c->datadir, (unsigned) g->id) >= (int) cap) {
+	if (snprintf(paths->staging, sizeof(paths->staging), "%s/snapshot-in-%u", c->datadir,
+	             (unsigned) g->id) >= (int) sizeof(paths->staging)) {
+		return RR_ERR_INVALID;
+	}
+
+	paths->topics[0] = '\0';
+
+	/* A rename cannot cross a filesystem: the topic files are staged where they will stay. */
+	if (!cluster && snprintf(paths->topics, sizeof(paths->topics), "%s/%s", g->topics_dir,
+	                         RR_SNAPSHOT_TOPICS_STAGING) >= (int) sizeof(paths->topics)) {
 		return RR_ERR_INVALID;
 	}
 
 	memset(out, 0, sizeof(*out));
-	out->staging = staging;
+	out->staging = paths->staging;
+	out->topics_staging = cluster ? NULL : paths->topics;
 	out->group_dir = g->dir;
 	out->data_dir = cluster ? g->files_dir : g->topics_dir;
 	out->datadir = g->files_dir;
@@ -69,8 +83,8 @@ rr_status_t rr_srvsnap_install(rr_server_group_t *g, const char *staging, uint64
 {
 	struct rr_server *srv = g->srv;
 	rr_snapshot_install_cfg_t ic;
-	char own[1024];
-	rr_status_t st = rr_srvsnap_install_cfg(g, &ic, own, sizeof(own));
+	rr_srvsnap_paths_t own;
+	rr_status_t st = rr_srvsnap_install_cfg(g, &ic, &own);
 
 	if (st != RR_OK || g->log == NULL || g->flusher == NULL) {
 		return RR_ERR_INVALID;

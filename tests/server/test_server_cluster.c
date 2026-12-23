@@ -1899,6 +1899,7 @@ static int wait_cursor(uint32_t topic, const char *name, uint32_t gen, uint64_t 
 }
 
 #define JOIN_STAGING ROOT "/n4/snapshot-in-1"
+#define JOIN_TOPICS_STAGING ROOT "/n4/topics/1/.snapshot-in"
 #define JOIN_STREAM_MAX (1u << 20)
 
 /* The whole stream of the leader's snapshot, in a buffer. */
@@ -1948,6 +1949,7 @@ static int staging_gone(void)
 	rr_path_kind_t kind;
 
 	CHECK(rr_path_kind(JOIN_STAGING, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(JOIN_TOPICS_STAGING, &kind) == RR_ERR_NOT_FOUND);
 	return 0;
 }
 
@@ -2007,6 +2009,7 @@ static int join_refusals(int leader, int joiner)
 
 	rr_server_snapshot_clear(srv[joiner], 7);
 	CHECK(rr_path_kind(JOIN_STAGING, &kind) == RR_OK);
+	CHECK(rr_path_kind(JOIN_TOPICS_STAGING, &kind) == RR_OK && kind == RR_PATH_DIR);
 	rr_server_snapshot_clear(srv[joiner], RR_GROUP_DEFAULT_ID);
 	CHECK(staging_gone() == 0);
 	return 0;
@@ -6197,6 +6200,96 @@ static int test_join_interrupted(void)
 	CHECK(wait_applied(last, 30000) == 0);
 	CHECK(same_topic_files(leader, 3, "orders") == 0);
 	return 0;
+}
+
+static int reset_nodes(void);
+
+/* 1 when a file cannot be renamed from the test folder into dir, but can within the test folder. */
+static int other_filesystem(const char *dir)
+{
+	char to[128];
+	rr_file_t f;
+
+	snprintf(to, sizeof(to), "%s/probe", dir);
+	CHECK(rr_file_open(ROOT "/probe", RR_FILE_WRITE | RR_FILE_CREATE, &f) == RR_OK);
+	rr_file_close(&f);
+
+	bool within = rr_file_rename(ROOT "/probe", ROOT "/probe2") == RR_OK;
+	bool across = rr_file_rename(ROOT "/probe2", to) == RR_OK;
+
+	rr_file_unlink(across ? to : ROOT "/probe2");
+	return within && !across;
+}
+
+/* Node 4 joins by snapshot with its topics in data_dir, which is not under its datadir. */
+static int join_on_data_dir(const char *data_dir)
+{
+	uint32_t topic_id = 0;
+	uint32_t id4 = 0;
+	uint64_t last = 0;
+	int leader = -1;
+
+	CHECK(compacted_cluster(&leader, &topic_id) == 0);
+	ports[3] = rrt_port_reserve();
+	CHECK(ports[3] != 0 && rr_dir_create(ROOT "/n4") == RR_OK);
+	make_config(3);
+	snprintf(cfgs[3].global.data_dir, sizeof(cfgs[3].global.data_dir), "%s", data_dir);
+	CHECK(rr_server_create(&cfgs[3], &srv[3]) == RR_OK && join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, topic_id, 140, 400, &last) == 0);
+	CHECK(wait_founders(last, 15000) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     now_ms() < end && rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) < last;
+	     sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(first_log_index(3) > 1);
+	CHECK(rr_server_topic_find(srv[3], "orders", &id4) == RR_OK && id4 == topic_id);
+	return 0;
+}
+
+/* A node whose data_dir and datadir are on different filesystems joins by snapshot. */
+static int test_join_other_filesystem(void)
+{
+	char dir[64];
+	rr_path_kind_t kind = RR_PATH_OTHER;
+
+	if (rr_path_kind("/dev/shm", &kind) != RR_OK || kind != RR_PATH_DIR) {
+		fprintf(stderr, "join_other_filesystem: skipped, there is no /dev/shm\n");
+		return 0;
+	}
+
+	/* The same folder layout on one filesystem works. */
+	CHECK(rr_dir_create(ROOT "/topics4") == RR_OK);
+	CHECK(join_on_data_dir(ROOT "/topics4") == 0);
+	CHECK(reset_nodes() == 0);
+
+	/* The port is held by this process, so no other test uses this folder. */
+	snprintf(dir, sizeof(dir), "/dev/shm/rr-test-join-%u", (unsigned) ports[0]);
+	rm_tree(dir);
+	CHECK(rr_dir_create(dir) == RR_OK);
+
+	int other = other_filesystem(dir);
+	int rc = other ? join_on_data_dir(dir) : 0;
+
+	rr_server_destroy(srv[3]);
+	srv[3] = NULL;
+	rm_tree(dir);
+
+	if (!other) {
+		fprintf(stderr, "join_other_filesystem: skipped, /dev/shm is on the filesystem of the "
+		                "test folder\n");
+	}
+
+	return rc;
 }
 
 /*
@@ -13867,6 +13960,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(join_open_prepared),
     RRT_CASE(join_open_prepared_abort),
     RRT_CASE(join_interrupted),
+    RRT_CASE(join_other_filesystem),
     RRT_CASE(join_retention),
     RRT_CASE(join_keys),
 };

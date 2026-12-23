@@ -36,13 +36,19 @@ static bool group_is_empty(const rr_server_group_t *g)
 void rr_srvsnap_recv_drop(rr_server_group_t *g)
 {
 	rr_snapshot_install_cfg_t ic;
-	char staging[1024];
+	rr_srvsnap_paths_t paths;
 
 	rr_snapshot_recv_close(g->snap_recv);
 	g->snap_recv = NULL;
 
-	if (rr_srvsnap_install_cfg(g, &ic, staging, sizeof(staging)) == RR_OK) {
-		rr_snapshot_recv_wipe(staging);
+	if (rr_srvsnap_install_cfg(g, &ic, &paths) != RR_OK) {
+		return;
+	}
+
+	rr_snapshot_recv_wipe(ic.staging);
+
+	if (ic.topics_staging != NULL) {
+		rr_snapshot_recv_wipe(ic.topics_staging);
 	}
 }
 
@@ -54,7 +60,7 @@ rr_status_t rr_srvsnap_store(rr_server_group_t *g, uint64_t index, uint64_t offs
 
 	if (offset == 0) {
 		rr_snapshot_install_cfg_t ic;
-		char staging[1024];
+		rr_srvsnap_paths_t paths;
 
 		if (g->held_out) {
 			log_refusal(g, "this node lost its copy of the group: wipe it and let it join again");
@@ -69,11 +75,11 @@ rr_status_t rr_srvsnap_store(rr_server_group_t *g, uint64_t index, uint64_t offs
 		}
 
 		rr_srvsnap_recv_drop(g);
-		st = rr_srvsnap_install_cfg(g, &ic, staging, sizeof(staging));
+		st = rr_srvsnap_install_cfg(g, &ic, &paths);
 
 		if (st == RR_OK) {
-			st = rr_snapshot_recv_open(staging, g->id, srv->has_kek ? srv->kek : NULL,
-			                           &g->snap_recv);
+			st = rr_snapshot_recv_open(ic.staging, ic.topics_staging, g->id,
+			                           srv->has_kek ? srv->kek : NULL, &g->snap_recv);
 		}
 
 		if (st != RR_OK) {
@@ -136,12 +142,12 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 {
 	struct rr_server *srv = g->srv;
 	rr_snapshot_install_cfg_t ic;
-	char staging[1024];
+	rr_srvsnap_paths_t paths;
 
 	if (g->snap_recv == NULL || !rr_snapshot_recv_done(g->snap_recv) ||
 	    rr_snapshot_recv_index(g->snap_recv) != index ||
 	    rr_snapshot_recv_term(g->snap_recv) != term ||
-	    rr_srvsnap_install_cfg(g, &ic, staging, sizeof(staging)) != RR_OK) {
+	    rr_srvsnap_install_cfg(g, &ic, &paths) != RR_OK) {
 		log_refusal(g, "the stream does not match the snapshot");
 		rr_srvsnap_recv_drop(g);
 
@@ -149,16 +155,17 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 	}
 
 	/* The topics of the cluster group are definitions: there are no files to check. */
-	rr_status_t st = g->id == RR_GROUP_CLUSTER_ID
-	                     ? RR_OK
-	                     : rr_snapshot_verify(staging, rr_snapshot_recv_meta(g->snap_recv),
-	                                          srv->has_kek ? srv->kek : NULL);
+	rr_status_t st =
+	    g->id == RR_GROUP_CLUSTER_ID
+	        ? RR_OK
+	        : rr_snapshot_verify(ic.topics_staging, rr_snapshot_recv_meta(g->snap_recv),
+	                             srv->has_kek ? srv->kek : NULL);
 
 	rr_snapshot_recv_close(g->snap_recv);
 	g->snap_recv = NULL;
 
 	if (st == RR_OK) {
-		st = keep_own_state(g, staging);
+		st = keep_own_state(g, ic.staging);
 	}
 
 	uint64_t floor = g->vote.join_floor;
@@ -178,8 +185,8 @@ rr_status_t rr_srvsnap_load(rr_server_group_t *g, uint64_t index, uint64_t term,
 	}
 
 	st = g->id == RR_GROUP_CLUSTER_ID
-	         ? rr_server_cluster_install(srv, staging, index, term, members, max, count)
-	         : rr_srvsnap_install(g, staging, index, term, members, max, count);
+	         ? rr_server_cluster_install(srv, ic.staging, index, term, members, max, count)
+	         : rr_srvsnap_install(g, ic.staging, index, term, members, max, count);
 
 	/* A failed install keeps the old log, so it keeps the old floor too. */
 	if (st != RR_OK && g->vote.join_floor != floor) {
