@@ -149,6 +149,15 @@ add_dependencies(test_rr_cluster rr_cluster)
 add_test(NAME rr_cluster COMMAND test_rr_cluster)
 set_tests_properties(rr_cluster PROPERTIES TIMEOUT 300 LABELS slow)
 
+add_executable(test_rr_cluster_found test_rr_cluster_found.c fakeserver.c)
+target_compile_definitions(test_rr_cluster_found PRIVATE RR_CLUSTER_PATH="$<TARGET_FILE:rr_cluster>")
+target_link_libraries(test_rr_cluster_found PRIVATE rr_testcluster rr_client
+	OpenSSL::SSL OpenSSL::Crypto)
+add_dependencies(test_rr_cluster_found rr_cluster)
+rr_add_case_tests(rr_cluster_found test_rr_cluster_found
+	${CMAKE_CURRENT_SOURCE_DIR}/test_rr_cluster_found.c)
+set_tests_properties(${rr_cluster_found_CASE_TESTS} PROPERTIES TIMEOUT 120 PROCESSORS 3)
+
 add_executable(test_rr_protobuf test_rr_protobuf.c)
 target_compile_definitions(test_rr_protobuf PRIVATE
 	RR_PROTOBUF_TOOL_PATH="$<TARGET_FILE:rr_protobuf_tool>" EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
@@ -159,6 +168,7 @@ set_tests_properties(rr_protobuf_tool PROPERTIES TIMEOUT 180)
 
 # The tools must not read a profile of the user who runs the tests.
 set_tests_properties(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool cli_retry
+	${rr_cluster_found_CASE_TESTS}
 	PROPERTIES ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testdata/no-profiles;RR_PROFILE=")
 
 rr_apply_quarantine()
