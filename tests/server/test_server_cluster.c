@@ -12018,6 +12018,360 @@ static int test_subscribe_after_seek(void)
 	return 0;
 }
 
+/* A consumer of s7 on its own thread. It acks each message in the generation it came in. */
+typedef struct seeker {
+	uint16_t port;
+	atomic_int go;   /* set it to send SEEK EARLIEST once message 5 is acked */
+	atomic_int stop; /* set it to end the thread */
+	atomic_ullong last_seq;
+	atomic_int answer;      /* of the SEEK: 0 none yet, -1 SEEK_OK, else the error code */
+	atomic_int ended;       /* the server ended the stream or the connection */
+	atomic_int hold;        /* while set, messages are taken and not acked */
+	atomic_ullong seen_seq; /* the last message taken, acked or not */
+	atomic_uint seen_gen;
+	atomic_int again;  /* messages up to 5 of a generation after 1 with the redelivered flag */
+	atomic_int fresh;  /* the same without the flag */
+	uint32_t owed_gen; /* thread only: the message to ack once hold is clear, sequence 0 for none */
+	uint64_t owed_seq;
+} seeker_t;
+
+static bool seeker_ack(seeker_t *s, rrt_client_t *c, uint32_t sub_id)
+{
+	uint8_t ack[RR_NET_ACK_BYTES];
+	rr_net_ack_t a = {0, sub_id, s->owed_gen, s->owed_seq};
+
+	rr_net_ack_encode(&a, ack);
+
+	if (rrt_client_send_frame(c, RR_NET_FRAME_ACK, ack, sizeof(ack)) != 0) {
+		return false;
+	}
+
+	atomic_store(&s->last_seq, s->owed_seq);
+	s->owed_seq = 0;
+	return true;
+}
+
+/* Takes one frame. Returns false when the stream is over. */
+static bool seeker_frame(seeker_t *s, rrt_client_t *c, uint32_t sub_id, uint8_t type,
+                         const uint8_t *buf, size_t len)
+{
+	rr_net_message_t msg;
+	rr_net_error_t e;
+
+	if (type == RR_NET_FRAME_PING) {
+		return rrt_client_send_frame(c, RR_NET_FRAME_PONG, buf, len) == 0;
+	}
+
+	if (type == RR_NET_FRAME_SEEK_OK) {
+		atomic_store(&s->answer, -1);
+		return true;
+	}
+
+	if (type == RR_NET_FRAME_ERROR && rr_net_error_decode(buf, len, &e) == RR_OK &&
+	    e.request_id == 2) {
+		atomic_store(&s->answer, (int) e.code);
+		return true;
+	}
+
+	if (type != RR_NET_FRAME_MESSAGE || rr_net_message_decode(buf, len, &msg) != RR_OK) {
+		return false;
+	}
+
+	if (msg.generation > 1u && msg.sequence <= 5u) {
+		atomic_fetch_add((msg.flags & RR_NET_DELIVER_REDELIVERED) != 0 ? &s->again : &s->fresh, 1);
+	}
+
+	s->owed_gen = msg.generation;
+	s->owed_seq = msg.sequence;
+	atomic_store(&s->seen_gen, msg.generation);
+	atomic_store(&s->seen_seq, msg.sequence);
+	return atomic_load(&s->hold) != 0 || seeker_ack(s, c, sub_id);
+}
+
+static void *seeker_run(void *arg)
+{
+	static uint8_t buf[RR_NET_CLIENT_REPLY_MAX];
+	seeker_t *s = arg;
+	rr_net_client_hello_t h = {RR_NET_CLIENT_VERSION, 0};
+	rr_net_subscribe_t m = {.request_id = 1, .form = RR_NET_SUB_MESSAGE};
+	rr_net_subscribe_ok_t ok = {0};
+	uint8_t hello[RR_NET_CLIENT_HELLO_BYTES];
+	uint8_t body[RR_NET_SUBSCRIBE_FIXED + 2u * RR_NET_TOPIC_NAME_BYTES];
+	uint8_t seek[RR_NET_SEEK_BYTES];
+	size_t blen = 0;
+	rrt_client_t c;
+	uint8_t type = 0;
+	size_t len = 0;
+	bool sent = false;
+
+	snprintf(m.name, sizeof(m.name), "s7");
+	snprintf(m.topic, sizeof(m.topic), "orders");
+	rr_net_client_hello_encode(&h, hello);
+
+	if (rr_net_subscribe_encode(&m, body, &blen) != RR_OK ||
+	    rrt_client_open(&c, s->port, ROOT "/admin.crt", ROOT "/admin.key", ROOT "/ca.crt") != 0) {
+		atomic_store(&s->ended, 1);
+		return NULL;
+	}
+
+	bool open = rrt_client_send_frame(&c, RR_NET_FRAME_CLIENT_HELLO, hello, sizeof(hello)) == 0 &&
+	            rrt_client_recv_frame(&c, &type, buf, sizeof(buf), &len) == 0 &&
+	            type == RR_NET_FRAME_SERVER_HELLO &&
+	            rrt_client_send_frame(&c, RR_NET_FRAME_SUBSCRIBE, body, blen) == 0 &&
+	            rrt_client_recv_frame(&c, &type, buf, sizeof(buf), &len) == 0 &&
+	            type == RR_NET_FRAME_SUBSCRIBE_OK &&
+	            rr_net_subscribe_ok_decode(buf, len, &ok) == RR_OK &&
+	            rrt_client_set_timeout(&c, 1) == 0;
+
+	while (open && atomic_load(&s->stop) == 0) {
+		if (s->owed_seq != 0 && atomic_load(&s->hold) == 0) {
+			open = seeker_ack(s, &c, ok.subscription_id);
+			continue;
+		}
+
+		if (!sent && atomic_load(&s->last_seq) == 5u && atomic_load(&s->go) != 0) {
+			rr_net_seek_t sk = {2, ok.subscription_id, RR_NET_SEEK_EARLIEST, 0};
+
+			rr_net_seek_encode(&sk, seek);
+			sent = rrt_client_send_frame(&c, RR_NET_FRAME_SEEK, seek, sizeof(seek)) == 0;
+			open = sent;
+			continue;
+		}
+
+		if (rrt_client_recv_frame(&c, &type, buf, sizeof(buf), &len) == 0) {
+			open = seeker_frame(s, &c, ok.subscription_id, type, buf, len);
+		} else {
+			open = c.recv_why == RRT_RECV_TIMEOUT && c.recv_got == 0;
+		}
+	}
+
+	rrt_client_close(&c);
+	atomic_store(&s->ended, open ? 0 : 1);
+	return NULL;
+}
+
+/*
+ * A SEEK whose SET reaches its node only after the deadline of the request. Whatever the client is
+ * told, its stream starts again from the target of the SEEK in the new generation, and what it acks
+ * there is recorded.
+ */
+static int test_seek_applied_late(void)
+{
+	static seeker_t s;
+	static ask_t a;
+	rr_net_subscribe_ok_t ok;
+	rr_thread_t t;
+	int leader = -1;
+	uint64_t last = 0;
+	uint32_t g = 0;
+	uint64_t v = 0;
+
+	memset(&s, 0, sizeof(s));
+	hold_clock();
+	/* The cut follower must not lose its lease: only the SET is late. */
+	limit_owner_ms = 60000;
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	s.port = ports[f];
+	CHECK(rr_thread_create(&t, seeker_run, &s) == RR_OK);
+
+	for (int i = 0; atomic_load(&s.last_seq) != 5u; i++) {
+		CHECK(i < 20000 && atomic_load(&s.ended) == 0 && step() == 0);
+	}
+
+	/* Control: before the SEEK, the acks are recorded. */
+	CHECK(wait_cursor(1, "s7", 1, 5, 15000) == 0);
+
+	/* The SET goes to the leader and applies there; the follower does not see it. */
+	rr_server_test_cut_group(srv[f], RR_GROUP_DEFAULT_ID, true);
+	atomic_store(&s.hold, 1);
+	atomic_store(&s.go, 1);
+
+	for (int i = 0; i < 15000 && atomic_load(&s.answer) == 0; i++) {
+		CHECK(step() == 0);
+	}
+
+	rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "s7", 1, &g, &v);
+	CHECK(g == 2 && v == 0);
+	rr_server_cursor_get(srv[f], RR_GROUP_DEFAULT_ID, 1, "s7", 1, &g, &v);
+	CHECK(g == 1 && v == 5);
+
+	/* The follower catches up. Message 6 comes after the SET in the log. */
+	rr_server_test_cut_group(srv[f], RR_GROUP_DEFAULT_ID, false);
+	CHECK(wait_leader(&leader) == 0);
+	CHECK(commit_msg(leader, 1, 6, 6, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	/* The stream comes again from the target, in the generation of the SET. Nothing is acked yet.
+	 */
+	for (int i = 0; i < 10000 && atomic_load(&s.ended) == 0 &&
+	                (atomic_load(&s.seen_gen) != 2u || atomic_load(&s.seen_seq) != 6u);
+	     i++) {
+		CHECK(step() == 0);
+	}
+
+	if (atomic_load(&s.seen_gen) != 2u || atomic_load(&s.seen_seq) != 6u) {
+		fprintf(stderr, "late seek: answer %d, ended %d, the client took %llu in generation %u\n",
+		        atomic_load(&s.answer), atomic_load(&s.ended),
+		        (unsigned long long) atomic_load(&s.seen_seq), atomic_load(&s.seen_gen));
+	}
+
+	CHECK(atomic_load(&s.ended) == 0);
+	CHECK(atomic_load(&s.seen_gen) == 2u && atomic_load(&s.seen_seq) == 6u);
+	CHECK(atomic_load(&s.again) == 5 && atomic_load(&s.fresh) == 0);
+
+	/* A consumer that connects now opens on the target and the generation of the SEEK. */
+	CHECK(ask_subscribe(&a, 7, "orders") == 0);
+	CHECK(ask(f, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+	CHECK(ok.generation == 2 && ok.cursor == 0);
+
+	atomic_store(&s.hold, 0);
+
+	int recorded = wait_cursor(1, "s7", 2, 6, 15000);
+
+	rr_server_cursor_get(srv[leader], RR_GROUP_DEFAULT_ID, 1, "s7", 1, &g, &v);
+
+	if (recorded != 0) {
+		fprintf(
+		    stderr,
+		    "late seek: answer %d, the client acked %llu, the cursor is at gen %u, value %llu\n",
+		    atomic_load(&s.answer), (unsigned long long) atomic_load(&s.last_seq), (unsigned) g,
+		    (unsigned long long) v);
+	}
+
+	CHECK(recorded == 0 && atomic_load(&s.ended) == 0);
+	atomic_store(&s.stop, 1);
+	CHECK(rr_thread_join(&t, NULL) == RR_OK);
+	CHECK(atomic_load(&s.ended) == 0);
+	limit_owner_ms = 0;
+	return 0;
+}
+
+/*
+ * A SET that no request of the node waits for moves the cursor under an active owner: the stream
+ * starts again from it in the new generation, and the acks are recorded there.
+ */
+static int test_set_under_owner(void)
+{
+	static seeker_t s;
+	rr_thread_t t;
+	int leader = -1;
+
+	memset(&s, 0, sizeof(s));
+	hold_clock();
+	limit_owner_ms = 60000;
+	CHECK(behind_setup(&leader) == 0);
+
+	int f = (leader + 1) % NODES;
+
+	s.port = ports[f];
+	CHECK(rr_thread_create(&t, seeker_run, &s) == RR_OK);
+
+	for (int i = 0; atomic_load(&s.last_seq) != 5u; i++) {
+		CHECK(i < 20000 && atomic_load(&s.ended) == 0 && step() == 0);
+	}
+
+	CHECK(wait_cursor(1, "s7", 1, 5, 15000) == 0);
+	CHECK(rr_server_cursor_seek(srv[leader], RR_GROUP_DEFAULT_ID, 1, "s7", 1, 3) == RR_OK);
+
+	int recorded = wait_cursor(1, "s7", 2, 5, 15000);
+
+	if (recorded != 0) {
+		fprintf(stderr, "set under owner: ended %d, the client took %llu in generation %u\n",
+		        atomic_load(&s.ended), (unsigned long long) atomic_load(&s.seen_seq),
+		        atomic_load(&s.seen_gen));
+	}
+
+	atomic_store(&s.stop, 1);
+	CHECK(rr_thread_join(&t, NULL) == RR_OK);
+	limit_owner_ms = 0;
+	CHECK(recorded == 0 && atomic_load(&s.ended) == 0);
+	CHECK(atomic_load(&s.seen_gen) == 2u && atomic_load(&s.again) == 2 &&
+	      atomic_load(&s.fresh) == 0);
+	return 0;
+}
+
+/*
+ * The owner is on one node and retention passed its acked cursor. EARLIEST at another node does not
+ * move the cursor: the newcomer stands by on it.
+ */
+static int test_start_behind_owner_elsewhere(void)
+{
+	static ask_t a;
+	rr_server_topic_spec_t spec = {
+	    .name = "orders", .partition_count = 2, .segment_bytes = 256, .retention_ms = 1000};
+	rr_net_subscribe_ok_t ok;
+	uint32_t id = 0;
+	uint64_t last = 0;
+	int leader = -1;
+	int cut = 0;
+
+	retention_check_ms = 1000;
+	limit_owner_ms = 60000;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(new_topic(&spec, &id, &last) == 0);
+
+	for (uint8_t k = 0; k < 24; k++) {
+		CHECK(commit_msg(leader, id, k, 100u + k, &last) == 0);
+	}
+
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(allow_admin("orders") == 0);
+	CHECK(wait_allowed("orders") == 0);
+
+	int f1 = (leader + 1) % NODES;
+	int f2 = (leader + 2) % NODES;
+
+	CHECK(rr_server_lease_request(srv[f1], RR_GROUP_DEFAULT_ID, id, "s9", 101) == RR_OK);
+	CHECK(wait_owner(id, "s9", (uint32_t) node_id_of(f1), 101, 15000) == 0);
+	CHECK(rr_server_cursor_ack(srv[f1], RR_GROUP_DEFAULT_ID, id, "s9", 0, 3) == RR_OK);
+	CHECK(wait_cursor(id, "s9", 0, 3, 15000) == 0);
+
+	/* The commit time moves on, so the old files are past retention. */
+	tick_for(2100);
+	CHECK(commit_msg(leader, id, 99, 500, &last) == 0);
+	CHECK(wait_applied(last, 15000) == 0);
+
+	for (int round = 0; round < 150 && !cut; round++) {
+		tick_for(100);
+		cut = 1;
+
+		for (int i = 0; i < NODES; i++) {
+			cut = cut && node_cut(i);
+		}
+	}
+
+	CHECK(cut);
+
+	/* The acked cursor is behind the cut. */
+	CHECK(ask_subscribe(&a, 9, "orders") == 0);
+	CHECK(ask(f2, "admin", &a) == 0);
+	CHECK(error_of(&a, 9) == RR_NET_ERR_CURSOR_BEHIND_RETENTION);
+
+	CHECK(ask_subscribe_start(&a, 9, "orders", RR_NET_START_EARLIEST) == 0);
+	CHECK(ask(f2, "admin", &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_SUBSCRIBE_OK);
+	CHECK(rr_net_subscribe_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+	CHECK(ok.generation == 0 && ok.cursor == 3);
+	tick_for(300);
+
+	for (int i = 0; i < NODES; i++) {
+		uint32_t g = 0;
+		uint64_t v = 0;
+
+		rr_server_cursor_get(srv[i], RR_GROUP_DEFAULT_ID, id, "s9", 1, &g, &v);
+		CHECK(g == 0 && v == 3);
+	}
+
+	retention_check_ms = 0;
+	limit_owner_ms = 0;
+	return 0;
+}
+
 /* LATEST on an unused name at a follower: the leader writes the move, and the follower opens on it.
  */
 static int test_subscribe_latest(void)
@@ -14355,6 +14709,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(topic_admin_lagging),
     RRT_HOOK_CASE(revoke_on_follower),
     RRT_HOOK_CASE(subscribe_after_seek),
+    RRT_HOOK_CASE(seek_applied_late),
+    RRT_HOOK_CASE(set_under_owner),
+    RRT_HOOK_CASE(start_behind_owner_elsewhere),
     RRT_HOOK_CASE(subscribe_latest),
     RRT_HOOK_CASE(group_elsewhere_admin),
     RRT_HOOK_CASE(group_elsewhere_dry),

@@ -251,6 +251,7 @@ typedef struct rr_server_group {
 	uint64_t term_seen;       /* the term at the last tick */
 	uint64_t feed_epoch;      /* visible epoch at the last wake of this group's feeds */
 	uint64_t sub_lease_epoch; /* lease epoch at the last reconcile of the subscriptions */
+	uint64_t sub_set_index;   /* log index of the last cursor SET at that reconcile */
 	bool sub_reconcile;       /* a subscription was added since the last reconcile */
 
 	/* Read index (server_read.c) and the SUBSCRIBE requests that wait for it. Raft thread. */
@@ -801,7 +802,10 @@ void rr_srvread_tick(rr_server_group_t *g, bool waiting);
 void rr_srvread_on_frame(rr_server_group_t *g, int32_t from, uint8_t type, const uint8_t *body,
                          size_t len);
 
-/* Raft thread, each tick: start the subscriptions that the lease names, stop the others. */
+/*
+ * Raft thread, each tick: start the subscriptions that the lease names, stop the others. An owner
+ * whose cursor an applied SET moved to a new generation starts again on it.
+ */
 void rr_srvsub_reconcile(rr_server_group_t *g);
 
 /*

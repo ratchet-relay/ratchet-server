@@ -419,13 +419,18 @@ void rr_srvsub_ack(struct rr_server *srv, client_req_t *req);
  */
 void rr_srvsub_seek(struct rr_server *srv, client_req_t *req);
 
-/* Raft thread: answer the waiting SEEK when its SET is applied or it is late. True when answered.
+/*
+ * Raft thread: answer the waiting SEEK when its SET is applied or it is late. True when answered.
+ * A SET answered BUSY as late may still apply: rr_srvsub_reconcile then starts the stream again on
+ * the new generation.
  */
 bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req);
 
 /*
  * Raft thread: open the waiting SUBSCRIBE once a SET of its stream at or past the generation of
  * its start is applied, or answer BUSY when none is in time. Leaves it in cl_pending until then.
+ * A SET answered BUSY may still apply: an owner that appeared meanwhile starts again on the new
+ * generation (rr_srvsub_reconcile).
  */
 void rr_srvsub_start_answer(struct rr_server *srv, client_req_t *req);
 

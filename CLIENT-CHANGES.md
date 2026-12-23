@@ -38,6 +38,29 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 571 · Server behavior: a SEEK answered BUSY that applies later restarts the stream; EARLIEST and LATEST do not move a cursor under a live consumer
+
+- Server behavior: a `SEEK` answered `BUSY` at its deadline may still take effect later. The
+  stream then starts again from the seek target in the new generation: the messages sent before
+  come again with the redelivered flag, and acks are recorded from there. Before, delivery went on
+  in the old generation and every ack was dropped. The same holds for any move of the cursor that
+  applies under an active consumer.
+- Server behavior: a `SUBSCRIBE` with start `EARLIEST` or `LATEST` on a name whose cursor is
+  behind retention no longer moves the cursor while another consumer holds the stream. It is
+  answered `SUBSCRIBE_OK` with the cursor and generation unchanged, and waits as a standby. Before,
+  it moved the cursor to a new generation and the acks of the live consumer were dropped. `RESUME`
+  on such a cursor is still refused with `CURSOR_BEHIND_RETENTION`.
+- Server behavior: such a standby takes over on the unchanged cursor. When the other consumer left
+  without an ack past the deleted messages, the standby is ended at once with
+  `CURSOR_BEHIND_RETENTION`. Before, it took over and got messages. In the C library
+  `rrc_consumer_next` returns `RRC_ERR_ENDED` and does not reconnect.
+- Impact: an SDK or application that subscribes with `EARLIEST` or `LATEST` must expect
+  `CURSOR_BEHIND_RETENTION` on an open subscription. Close that connection first, then subscribe
+  again on a new one with the same start: the cursor then moves. While the old connection is open
+  its ended subscription still holds the stream, and the new one only stands by. In the C library,
+  call `rrc_consumer_close` before `rrc_consumer_open`. An SDK must also follow the generation of
+  each `MESSAGE` and `BATCH` and ack in it. No frame, error code or limit changes.
+
 ### 2026-12-23 · PR 587 · Server behavior: a drop that deletes a group is answered while the disk is full
 
 - Server behavior: the drop of the last topic of a group no longer waits for free disk space when
