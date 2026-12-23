@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,6 +51,16 @@ static rr_status_t unlink_part(const char *path, bool *removed)
 	return st == RR_ERR_NOT_FOUND ? RR_OK : st;
 }
 
+/* A reader still needs the file: a cut leaves it in place. */
+static bool file_held(const rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
+                      uint64_t base)
+{
+	return rr_srvsnap_pinned(g, def->name, part, base) ||
+	       rr_srvidx_pinned(g, def->topic_id, part, base) ||
+	       (g->replay.apply != NULL &&
+	        rr_apply_seal_waits(g->replay.apply, def->topic_id, part, base));
+}
+
 static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def, uint32_t part,
                                 uint64_t floor_offset, rr_ext_detach_event_t *ev)
 {
@@ -71,10 +82,7 @@ static rr_status_t detach_files(rr_server_group_t *g, const rr_topic_def_t *def,
 
 	/* A file ends where the next one starts. The newest file has no successor and stays. */
 	for (size_t i = 0; st == RR_OK && i + 1 < count && bases[i + 1] <= floor_offset; i++) {
-		if (rr_srvsnap_pinned(g, def->name, part, bases[i]) ||
-		    rr_srvidx_pinned(g, def->topic_id, part, bases[i]) ||
-		    (g->replay.apply != NULL &&
-		     rr_apply_seal_waits(g->replay.apply, def->topic_id, part, bases[i]))) {
+		if (file_held(g, def, part, bases[i])) {
 			continue;
 		}
 
@@ -149,31 +157,32 @@ rr_status_t rr_server_detach_files(void *ctx, const rr_topic_def_t *def, uint32_
 
 typedef struct part_plan {
 	uint64_t floor;     /* the base offset of the oldest file that stays, 0 when none goes */
-	uint64_t first_seq; /* the first sequence in that file, 0 when the partition has no message */
+	uint64_t first_seq; /* the first sequence in that file, 0 when none goes */
 	bool cut;
+	bool goes; /* this node can delete a file of the cut now */
 } part_plan_t;
 
 static rr_status_t plan_partition(const rr_server_group_t *g, const rr_topic_def_t *def,
-                                  uint32_t part, uint64_t cutoff_us, part_plan_t *out)
+                                  const char *dir, uint32_t part, uint64_t cutoff_us,
+                                  part_plan_t *out)
 {
-	char dir[TOPIC_PATH_MAX];
 	char path[TOPIC_PATH_MAX];
 	uint64_t *bases = NULL;
+	uint64_t first_seq = 0;
 	size_t count = 0;
 	size_t keep = 0;
-	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
 	memset(out, 0, sizeof(*out));
 
-	if (st == RR_OK) {
-		st = rr_segment_list(dir, part, &bases, &count);
-	}
+	rr_status_t st = rr_segment_list(dir, part, &bases, &count);
 
 	if (st == RR_OK && count == 0) {
-		st = RR_ERR_NOT_FOUND;
+		RR_LOG_WARN("a partition has no segment file: the retention skips it (topic_id = %u, "
+		            "partition = %u)",
+		            (unsigned) def->topic_id, (unsigned) part);
 	}
 
-	/* A file goes when the first message of the next file is older than the cutoff. */
+	/* A file goes when the first message of a later file is older than the cutoff. */
 	for (size_t i = 1; st == RR_OK && i < count; i++) {
 		uint64_t seq = 0;
 		uint64_t ts = 0;
@@ -181,59 +190,86 @@ static rr_status_t plan_partition(const rr_server_group_t *g, const rr_topic_def
 
 		st = rr_segment_file_path(dir, part, bases[i], path, sizeof(path));
 
-		if (st == RR_OK) {
-			st = rr_segment_first_block(path, &seq, &ts, &has);
+		if (st != RR_OK) {
+			break;
 		}
 
-		if (st != RR_OK || !has || ts >= cutoff_us) {
+		rr_status_t rst = rr_segment_first_block(path, &seq, &ts, &has);
+
+		/* An unreadable file proves no age: only a later file that reads can let it go. */
+		if (rst != RR_OK) {
+			RR_LOG_ERROR("cannot read the first block of a segment file, status %d: the retention "
+			             "goes past it (topic_id = %u, partition = %u, base offset = %llu)",
+			             (int) rst, (unsigned) def->topic_id, (unsigned) part,
+			             (unsigned long long) bases[i]);
+			continue;
+		}
+
+		if (!has || ts >= cutoff_us) {
 			break;
 		}
 
 		keep = i;
+		first_seq = seq;
 	}
 
-	if (st == RR_OK) {
-		uint64_t ts = 0;
-		bool has = false;
+	if (st == RR_OK && keep > 0) {
+		out->floor = bases[keep];
+		out->first_seq = first_seq;
+		out->cut = true;
+	}
 
-		st = rr_segment_file_path(dir, part, bases[keep], path, sizeof(path));
-
-		if (st == RR_OK) {
-			st = rr_segment_first_block(path, &out->first_seq, &ts, &has);
-		}
-
-		out->first_seq = has ? out->first_seq : 0;
-		out->floor = keep > 0 ? bases[keep] : 0;
-		out->cut = keep > 0;
+	for (size_t i = 0; st == RR_OK && i < keep && !out->goes; i++) {
+		out->goes = !file_held(g, def, part, bases[i]);
 	}
 
 	rr_free(bases);
 	return st;
 }
 
-/* Every sequence from first_seq up must be whole in every partition: take the highest start. */
+/* first_seq is the highest start of a kept file over the partitions with a file to cut. */
 static rr_status_t plan_topic(const rr_server_group_t *g, const rr_topic_def_t *def,
                               uint64_t cutoff_us, rr_detach_t *d, bool *cut)
 {
+	char dir[TOPIC_PATH_MAX];
+	bool goes = false;
+
 	*cut = false;
 	memset(d, 0, sizeof(*d));
 	d->topic_id = def->topic_id;
 	d->part_count = def->partition_count;
 	d->first_seq = 1;
 
-	for (uint32_t p = 0; p < def->partition_count; p++) {
-		part_plan_t pp;
-		rr_status_t st = plan_partition(g, def, p, cutoff_us, &pp);
+	rr_status_t st = rr_server_topic_dir(g, def->name, dir, sizeof(dir));
 
-		if (st != RR_OK) {
-			return st;
-		}
-
-		d->floors[p] = pp.floor;
-		d->first_seq = pp.first_seq > d->first_seq ? pp.first_seq : d->first_seq;
-		*cut = *cut || pp.cut;
+	if (st != RR_OK) {
+		return st;
 	}
 
+	for (uint32_t p = 0; p < def->partition_count; p++) {
+		part_plan_t pp;
+
+		st = plan_partition(g, def, dir, p, cutoff_us, &pp);
+
+		if (st != RR_OK) {
+			RR_LOG_WARN("cannot plan the retention of a partition, status %d: the retention skips "
+			            "it (topic_id = %u, partition = %u)",
+			            (int) st, (unsigned) def->topic_id, (unsigned) p);
+			continue;
+		}
+
+		if (pp.cut) {
+			d->floors[p] = pp.floor;
+			d->first_seq = pp.first_seq > d->first_seq ? pp.first_seq : d->first_seq;
+			goes = goes || pp.goes;
+		}
+	}
+
+	const _Atomic uint64_t *first = rr_apply_topic_first(g->replay.apply, def->topic_id);
+
+	/* A cut that deletes no file here and hides no message would be planned at every check. */
+	*cut =
+	    goes || (first != NULL && d->first_seq > atomic_load_explicit(first, memory_order_acquire));
 	return RR_OK;
 }
 
@@ -279,17 +315,14 @@ rr_status_t rr_srvret_preview(const rr_server_group_t *g, const rr_topic_def_t *
 
 	rr_status_t st = plan_topic(g, def, last - retention_ms * 1000u, &d, &cut);
 
-	if (st != RR_OK || !cut) {
-		return st;
-	}
-
+	/* cut says whether to propose now. Files that are held go later: they count here. */
 	for (uint32_t p = 0; st == RR_OK && p < def->partition_count; p++) {
 		if (d.floors[p] != 0) {
+			out->first_seq = d.first_seq;
 			st = count_cut(g, def, p, d.floors[p], out);
 		}
 	}
 
-	out->first_seq = d.first_seq;
 	return st;
 }
 
