@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "ratchet/consensus/consensus.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/core/mem.h"
 #include "ratchet/format/config_payload.h"
@@ -83,7 +84,7 @@ typedef struct node {
 	uint64_t gone_below;         /* the log files below this index are deleted */
 	size_t gone_reads;           /* reads of a deleted entry */
 	rr_status_t read_fail;       /* what every read returns, RR_OK to read */
-	size_t failed_reads;
+	uint64_t io_once_at;         /* the next read of this one entry fails, once. 0 for none */
 	int down;
 	uint8_t stop_tag;  /* the apply switches itself off after this tag, 0 for never */
 	size_t snap_total; /* the size of the snapshot stream that this node serves, 0 for none */
@@ -108,6 +109,8 @@ typedef struct node {
 	size_t no_keep;        /* applies told may_keep false */
 	size_t tick_bytes;     /* payload bytes applied in the tick that runs */
 	size_t tick_bytes_max; /* the most of any tick */
+	uint64_t nomem_at;     /* a read from this index on fails for lack of memory, 0 for none */
+	size_t failed_reads;
 } node_t;
 
 #define SNAP_MAX 8192u
@@ -148,11 +151,14 @@ struct sim {
 	int cut[MAXN + 1][MAXN + 1]; /* cut[a][b]: messages from a to b are lost */
 	size_t max_append_bytes;
 	size_t append_msgs;
+	size_t no_prev_term;           /* AppendEntries that name a previous entry but give it term 0 */
 	size_t append_tries[MAXN + 1]; /* AppendEntries with entries, by target, even if lost */
+	uint64_t append_id[MAXN + 1];  /* the id of the last AppendEntries, by target */
 	snap_rx_t rx;
-	int joiner_rx;      /* a joiner starts with the receiving ops */
-	int32_t snap_drop;  /* the voter that a loaded snapshot's group leaves out, 0 for node 3 */
-	uint64_t pin_bytes; /* of the nodes that start, 0 for the default */
+	int joiner_rx;       /* a joiner starts with the receiving ops */
+	int32_t snap_drop;   /* the voter that a loaded snapshot's group leaves out, 0 for node 3 */
+	uint64_t pin_bytes;  /* of the nodes that start, 0 for the default */
+	uint32_t request_ms; /* the heartbeat interval of the nodes that start, 0 for the default */
 };
 
 static node_t *node_by_id(sim_t *s, int32_t id)
@@ -309,6 +315,18 @@ static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint
 		n->failed_reads++;
 
 		return n->read_fail;
+	}
+
+	if (first == n->io_once_at && max_entries == 1) {
+		n->io_once_at = 0;
+
+		return RR_ERR_IO;
+	}
+
+	if (n->nomem_at != 0 && first >= n->nomem_at) {
+		n->failed_reads++;
+
+		return RR_ERR_NOMEM;
 	}
 
 	n->reads++;
@@ -543,6 +561,14 @@ static rr_status_t op_send(void *ctx, int32_t to, const rr_consensus_msg_t *m)
 		s->append_tries[to]++;
 	}
 
+	if (m->type == RR_CONSENSUS_APPEND_REQ && m->prev_log_idx > 0 && m->prev_log_term == 0) {
+		s->no_prev_term++;
+	}
+
+	if (m->type == RR_CONSENSUS_APPEND_REQ) {
+		s->append_id[to] = m->msg_id;
+	}
+
 	if (s->cut[n->id][to] || node_by_id(s, to)->down) {
 		return RR_OK;
 	}
@@ -644,6 +670,7 @@ static int node_start(sim_t *s, int32_t id, uint64_t window_bytes, uint32_t appe
 	cfg.window_bytes = window_bytes;
 	cfg.pin_bytes = s->pin_bytes;
 	cfg.append_bytes = append_bytes;
+	cfg.request_timeout_ms = s->request_ms;
 	cfg.ops.write = op_write;
 	cfg.ops.wait_synced = op_wait_synced;
 	cfg.ops.synced_index = op_synced_index;
@@ -2994,6 +3021,455 @@ static int test_admit_unknown_leader(void)
 	return mem_clean();
 }
 
+/*
+ * A follower lost messages, and the leader goes back to the entry after its match index. The entry
+ * before that one is only on disk. When its read fails once (fail), the follower stays healthy and
+ * catches up later, as it does when the read works.
+ */
+static int prev_entry_read(bool fail)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 3; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *f = &s->nodes[l->id % NODES];
+	uint64_t match = f->log_n;
+
+	CHECK(l->log_n == match && rr_consensus_commit_index(f->c) == match);
+
+	/* The link drops for less than an election timeout. */
+	s->cut[l->id][f->id] = 1;
+
+	for (uint8_t t = 4; t <= 6; t++) {
+		CHECK(propose_tag(l, t) == 0 && sim_run(s, 50) == 0);
+	}
+
+	CHECK(sim_run(s, 100) == 0);
+	CHECK(l->applied_n == match + 3 && f->log_n == match && leader_of(s) == l);
+
+	size_t single = l->reads_single;
+
+	l->io_once_at = fail ? match : 0;
+	s->cut[l->id][f->id] = 0;
+
+	int ran = sim_run(s, 3000);
+
+	/* The leader did read that entry. */
+	CHECK(l->io_once_at == 0 && (fail || l->reads_single > single));
+	CHECK(s->no_prev_term == 0);
+	CHECK(ran == 0);
+	CHECK(leader_of(s) == l && tag_applied(f, 6) && same_applied(s, l, f) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_failed_read_of_the_previous_entry(void)
+{
+	CHECK(prev_entry_read(false) == 0);
+	CHECK(prev_entry_read(true) == 0);
+
+	return 0;
+}
+
+/* The answers to AppendEntries that wait in the network, by what they say. */
+static size_t replies_queued(const sim_t *s, int32_t from, int32_t to, uint8_t success,
+                             uint64_t current_idx)
+{
+	size_t n = 0;
+
+	for (size_t i = 0; i < MAX_MSGS; i++) {
+		const net_msg_t *q = &s->msgs[i];
+
+		if (q->used && q->from == from && q->to == to && q->m.type == RR_CONSENSUS_APPEND_RESP &&
+		    q->m.success == success && q->m.current_idx == current_idx) {
+			n++;
+		}
+	}
+
+	return n;
+}
+
+/*
+ * The leader sends a follower entries that it holds already. The log of the follower stays as it
+ * is, also when the follower cannot read one of them back.
+ */
+static int test_resent_entries_with_a_failed_read(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+	rr_consensus_entry_t e[3];
+	rr_consensus_msg_t m;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 4; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *f = &s->nodes[l->id % NODES];
+	size_t held = f->log_n;
+
+	CHECK(held > 4 && held == l->log_n && same_applied(s, l, f) == 0);
+	CHECK(f->log[held - 4].tag == 1 && f->log[held - 1].tag == 4);
+	memset(e, 0, sizeof(e));
+	memset(&m, 0, sizeof(m));
+
+	for (size_t i = 0; i < 3; i++) {
+		const log_entry_t *from = &l->log[held - 3 + i];
+
+		e[i].index = held - 2 + i;
+		e[i].term = from->term;
+		e[i].kind = from->kind;
+		e[i].payload = from->data;
+		e[i].payload_len = from->len;
+	}
+
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = rr_consensus_term(l->c);
+	m.leader_id = l->id;
+	m.msg_id = 1;
+	m.prev_log_idx = held - 3;
+	m.prev_log_term = l->log[held - 4].term;
+	m.leader_commit = held;
+	m.entries = e;
+	m.entry_count = 3;
+
+	/* Every read works: the entries are found and nothing is added. */
+	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_OK);
+	CHECK(f->log_n == held);
+
+	CHECK(replies_queued(s, f->id, l->id, 1, held) == 1);
+
+	/* The follower refuses the message and names its last entry. Its group goes on. */
+	f->nomem_at = held - 2;
+
+	rr_status_t st = rr_consensus_recv(f->c, l->id, &m);
+
+	f->nomem_at = 0;
+	CHECK(f->failed_reads > 0);
+
+	if (f->log_n != held) {
+		fprintf(stderr, "the log held %zu entries and holds %zu, recv status %d, tags", held,
+		        f->log_n, (int) st);
+
+		for (size_t i = 0; i < f->log_n; i++) {
+			fprintf(stderr, " %u", (unsigned) f->log[i].tag);
+		}
+
+		fputc('\n', stderr);
+	}
+
+	CHECK(f->log_n == held);
+	CHECK(st == RR_OK && replies_queued(s, f->id, l->id, 0, held) == 1);
+	CHECK(propose_tag(l, 5) == 0 && sim_run(s, 2000) == 0);
+	CHECK(leader_of(s) == l && f->log_n == held + 1 && same_applied(s, l, f) == 0);
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static size_t g_read_warns;
+
+/* Counts the lines about a failed read of the log, and keeps them off stderr. */
+static void count_read_warns(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	static const char needle[] = "a read of the log from index";
+	size_t k = sizeof(needle) - 1;
+
+	RR_UNUSED(ctx);
+
+	for (size_t i = 0; level == RR_LOG_WARN && i + k <= len; i++) {
+		if (memcmp(line + i, needle, k) == 0) {
+			g_read_warns++;
+
+			return;
+		}
+	}
+
+	rr_log_stderr_sink(NULL, level, line, len);
+}
+
+/*
+ * The log files below the entry that a follower needs next are deleted, and the leader has not been
+ * told the new log floor yet. It sends nothing with a term that it could not read. Once it knows
+ * the floor, it sends a snapshot.
+ */
+static int test_deleted_previous_entry_waits_for_the_floor(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 256, 200) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	node_t *lag = &s->nodes[l->id % NODES];
+
+	lag->down = 1;
+
+	for (uint8_t t = 1; t <= 40; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 1000) == 0);
+
+	uint64_t x = l->applied[l->applied_n - 1].index;
+	uint64_t term = rr_consensus_term(l->c);
+	uint64_t next = lag->log_n + 1;
+
+	CHECK(rr_consensus_set_snapshot(l->c, x, term) == RR_OK);
+	l->gone_below = next;
+	lag->down = 0;
+	CHECK(sim_run(s, 3000) == 0);
+
+	/* One read per tick at most, and one per answer of the follower. */
+	CHECK(l->gone_reads > 0 && l->gone_reads <= 2 * 300);
+	CHECK(s->no_prev_term == 0 && l->snap_calls[lag->id] == 0);
+	CHECK(lag->log_n == next - 1 && leader_of(s) == l);
+	CHECK(rr_consensus_term(l->c) == term && rr_consensus_term(lag->c) == term);
+
+	rr_consensus_set_log_floor(l->c, next);
+	CHECK(sim_run(s, 1000) == 0);
+	CHECK(l->snap_calls[lag->id] > 0 && l->snap_index == x && s->no_prev_term == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/*
+ * The read of the entry before the one that a follower needs next keeps failing on the leader. That
+ * follower gets no entries, nobody is declared corrupt and nobody starts a new term. The leader
+ * tries the read once per tick and logs it once per second.
+ */
+static int test_read_of_the_previous_entry_keeps_failing(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 3; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *f = &s->nodes[l->id % NODES];
+	node_t *o = &s->nodes[f->id % NODES];
+	uint64_t match = f->log_n;
+	uint64_t term = rr_consensus_term(l->c);
+
+	CHECK(o != l && l->log_n == match && rr_consensus_commit_index(f->c) == match);
+	s->cut[l->id][f->id] = 1;
+
+	for (uint8_t t = 4; t <= 6; t++) {
+		CHECK(propose_tag(l, t) == 0 && sim_run(s, 50) == 0);
+	}
+
+	CHECK(sim_run(s, 100) == 0);
+	CHECK(l->applied_n == match + 3 && f->log_n == match && leader_of(s) == l);
+
+	g_read_warns = 0;
+	rr_log_set_sink(count_read_warns, NULL);
+	l->nomem_at = match;
+	s->cut[l->id][f->id] = 0;
+
+	/* Three election timeouts. */
+	int ran = sim_run(s, 3000);
+
+	rr_log_set_sink(NULL, NULL);
+	CHECK(ran == 0);
+	CHECK(l->failed_reads > 0 && l->failed_reads <= 2 * 300);
+	CHECK(g_read_warns >= 1 && g_read_warns <= 4);
+	CHECK(s->no_prev_term == 0 && f->log_n == match && leader_of(s) == l);
+	CHECK(same_applied(s, l, o) == 0);
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(rr_consensus_term(s->nodes[id - 1].c) == term);
+	}
+
+	l->nomem_at = 0;
+	CHECK(sim_run(s, 2000) == 0);
+	CHECK(leader_of(s) == l && tag_applied(f, 6) && same_applied(s, l, f) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/*
+ * Heartbeats leave faster than their answers come back, so two refusals of a follower that is
+ * behind are on the way at once and the leader sends the same entries twice. When the second copy
+ * arrives, the follower holds the entries and cannot read them back: it refuses, and its log stays
+ * as it is. The leader goes on from the follower's last entry and does not ask for that read again.
+ */
+static int test_resend_after_two_refusals(void)
+{
+	sim_t *s = &g_sim;
+
+	memset(s, 0, sizeof(*s));
+	s->request_ms = 20;
+
+	for (int32_t id = 1; id <= NODES; id++) {
+		CHECK(node_start(s, id, 0, 0) == 0);
+	}
+
+	CHECK(sim_run(s, 10000) == 0);
+
+	node_t *l = leader_of(s);
+
+	CHECK(l != NULL);
+
+	for (uint8_t t = 1; t <= 3; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *f = &s->nodes[l->id % NODES];
+	uint64_t at = f->log_n;
+	uint64_t tail = at + 2;
+	uint64_t term = rr_consensus_term(l->c);
+
+	CHECK(l->log_n == at);
+	s->cut[l->id][f->id] = 1;
+
+	for (uint8_t t = 4; t <= 5; t++) {
+		CHECK(propose_tag(l, t) == 0 && sim_run(s, 50) == 0);
+	}
+
+	CHECK(sim_run(s, 100) == 0);
+	CHECK(l->applied_n == tail && f->log_n == at && leader_of(s) == l);
+
+	g_read_warns = 0;
+	rr_log_set_sink(count_read_warns, NULL);
+	f->nomem_at = at + 1;
+	s->cut[l->id][f->id] = 0;
+
+	int ran = 0;
+
+	for (int i = 0; i < 100 && ran == 0 && f->failed_reads == 0; i++) {
+		ran = sim_step(s);
+	}
+
+	/* The first copy is in the log. The second one was refused at its first entry. */
+	bool once = ran == 0 && f->failed_reads == 1 && f->log_n == tail;
+	size_t tries = s->append_tries[f->id];
+
+	ran = ran != 0 ? ran : sim_run(s, 3000);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(ran == 0 && once);
+	CHECK(f->failed_reads == 1 && g_read_warns == 1 && s->append_tries[f->id] - tries <= 1);
+	CHECK(l->log_n == tail && f->log_n == tail && leader_of(s) == l);
+	CHECK(rr_consensus_term(l->c) == term && rr_consensus_term(f->c) == term);
+
+	f->nomem_at = 0;
+	CHECK(propose_tag(l, 6) == 0 && sim_run(s, 1000) == 0);
+	CHECK(f->log_n == tail + 1 && same_applied(s, l, f) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+/*
+ * The leader's last entry is the follower's last entry, and on the follower every read below it
+ * keeps failing. A late copy of the entry before the last one is refused. The leader then goes on
+ * after the last entry, so the follower reads nothing below its tail again. Sending the last entry
+ * once more would start a loop: one refusal per message until a read works.
+ */
+static int test_refused_entries_with_reads_that_keep_failing(void)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 4; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *f = &s->nodes[l->id % NODES];
+	size_t tail = f->log_n;
+	uint64_t term = rr_consensus_term(l->c);
+	uint64_t id = s->append_id[f->id];
+
+	CHECK(tail > 4 && tail == l->log_n && same_applied(s, l, f) == 0);
+
+	/* The copy has the id of a heartbeat that just left: its answer is not an old one. */
+	for (int i = 0; i < 100 && s->append_id[f->id] == id; i++) {
+		CHECK(sim_step(s) == 0);
+	}
+
+	CHECK(s->append_id[f->id] != id);
+	memset(&e, 0, sizeof(e));
+	memset(&m, 0, sizeof(m));
+	e.index = tail - 1;
+	e.term = l->log[tail - 2].term;
+	e.kind = l->log[tail - 2].kind;
+	e.payload = l->log[tail - 2].data;
+	e.payload_len = l->log[tail - 2].len;
+	m.type = RR_CONSENSUS_APPEND_REQ;
+	m.term = term;
+	m.leader_id = l->id;
+	m.msg_id = s->append_id[f->id];
+	m.prev_log_idx = tail - 2;
+	m.prev_log_term = l->log[tail - 3].term;
+	m.leader_commit = tail;
+	m.entries = &e;
+	m.entry_count = 1;
+
+	g_read_warns = 0;
+	rr_log_set_sink(count_read_warns, NULL);
+	f->nomem_at = tail - 1;
+
+	rr_status_t st = rr_consensus_recv(f->c, l->id, &m);
+	size_t tries = s->append_tries[f->id];
+	int ran = sim_run(s, 3000);
+
+	rr_log_set_sink(NULL, NULL);
+	tries = s->append_tries[f->id] - tries;
+	CHECK(st == RR_OK && ran == 0);
+	CHECK(l->log_n == tail && f->log_n == tail && leader_of(s) == l);
+	CHECK(rr_consensus_term(l->c) == term && rr_consensus_term(f->c) == term);
+
+	CHECK(tries == 0 && f->failed_reads == 1 && g_read_warns == 1);
+
+	f->nomem_at = 0;
+	CHECK(sim_run(s, 500) == 0);
+	tries = s->append_tries[f->id];
+	CHECK(propose_tag(l, 5) == 0 && sim_run(s, 1000) == 0);
+	CHECK(s->append_tries[f->id] == tries + 1 && f->log_n == tail + 1);
+	CHECK(same_applied(s, l, f) == 0);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
 int main(void)
 {
 	rr_consensus_init();
@@ -3013,7 +3489,11 @@ int main(void)
 	         test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
 	         test_transfer_refuses_learner() | test_transfer_times_out() |
 	         test_timeout_now_from_follower_dropped() | test_read_confirm() |
-	         test_admit_unknown_leader() | test_no_vote_with_an_unread_tail();
+	         test_admit_unknown_leader() | test_no_vote_with_an_unread_tail() |
+	         test_failed_read_of_the_previous_entry() | test_resent_entries_with_a_failed_read() |
+	         test_deleted_previous_entry_waits_for_the_floor() |
+	         test_read_of_the_previous_entry_keeps_failing() | test_resend_after_two_refusals() |
+	         test_refused_entries_with_reads_that_keep_failing();
 
 	if (rc == 0) {
 		puts("cluster ok");

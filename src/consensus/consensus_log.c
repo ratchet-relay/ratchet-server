@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "consensus_internal.h"
+#include "ratchet/core/log.h"
 #include "ratchet/core/macros.h"
 
 /* The library's log store. The window holds entries. The writer thread owns the file. */
@@ -180,6 +181,20 @@ static rr_status_t read_visit(void *ctx, const rr_consensus_entry_t *e)
 	return RR_OK;
 }
 
+static void warn_failed_read(rr_consensus_t *c, uint64_t idx, rr_status_t st)
+{
+	uint64_t now = c->ops.monotonic_us(c->ops.ctx);
+
+	if (now < c->read_warn_until_us) {
+		return;
+	}
+
+	c->read_warn_until_us = now + RR_CONSENSUS_READ_WARN_US;
+	RR_LOG_WARN("a read of the log from index %llu failed, status %d: what needs the entry waits "
+	            "for a read that works",
+	            (unsigned long long) idx, (int) st);
+}
+
 /* One read for the entries on disk. Those are always older than the window. */
 static size_t get_from_disk(rr_consensus_t *c, uint64_t idx, size_t max_n, uint32_t max_bytes,
                             raft_entry_t **out)
@@ -192,6 +207,10 @@ static size_t get_from_disk(rr_consensus_t *c, uint64_t idx, size_t max_n, uint3
 	if (st != RR_OK) {
 		for (size_t i = 0; i < rc.n; i++) {
 			raft_entry_release(out[i]);
+		}
+
+		if (st != RR_ERR_NOT_FOUND) {
+			warn_failed_read(c, idx, st);
 		}
 
 		return 0;
