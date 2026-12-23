@@ -859,8 +859,14 @@ static int write_shared_conf(const char *path)
 
 static bool same_file(const struct stat *a, const struct stat *b)
 {
-	return a->st_ino == b->st_ino && a->st_size == b->st_size &&
-	       a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
+#ifdef __linux__
+	/* A new file can get the inode of an old one within the same second. */
+	if (a->st_mtim.tv_nsec != b->st_mtim.tv_nsec) {
+		return false;
+	}
+#endif
+
+	return a->st_ino == b->st_ino && a->st_size == b->st_size && a->st_mtime == b->st_mtime;
 }
 
 /*
