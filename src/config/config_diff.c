@@ -70,16 +70,32 @@ rr_config_reload_class_t rr_config_reload_class(const char *section, const char 
 	return RR_RELOAD_RESTART;
 }
 
+/* Extension values go to the extension as this text, so it must hold a whole one. */
+_Static_assert(RR_EXT_VALUE_MAX <= RR_CONFIG_VALUE_TEXT_MAX, "an [ext.<name>] value fits the text");
+
+/* A text that filled out and lost its tail ends in "...". */
+static void mark_cut(char *out, size_t cap)
+{
+	if (cap > 3) {
+		memcpy(out + cap - 4, "...", 4);
+	}
+}
+
 static void format_tags(const rr_global_config_t *g, char *out, size_t cap)
 {
 	size_t used = 0;
 
 	out[0] = '\0';
 
-	for (uint32_t i = 0; i < g->tag_count && used + 1 < cap; i++) {
+	for (uint32_t i = 0; i < g->tag_count; i++) {
 		int n = snprintf(out + used, cap - used, "%s%s", i > 0 ? "," : "", g->tags[i]);
 
-		if (n < 0 || (size_t) n >= cap - used) {
+		if (n < 0) {
+			break;
+		}
+
+		if ((size_t) n >= cap - used) {
+			mark_cut(out, cap);
 			break;
 		}
 
@@ -93,10 +109,15 @@ static void format_extensions(const rr_global_config_t *g, char *out, size_t cap
 
 	out[0] = '\0';
 
-	for (uint32_t i = 0; i < g->extension_count && used + 1 < cap; i++) {
+	for (uint32_t i = 0; i < g->extension_count; i++) {
 		int n = snprintf(out + used, cap - used, "%s%s", i > 0 ? "," : "", g->extensions[i].path);
 
-		if (n < 0 || (size_t) n >= cap - used) {
+		if (n < 0) {
+			break;
+		}
+
+		if ((size_t) n >= cap - used) {
+			mark_cut(out, cap);
 			break;
 		}
 
@@ -104,12 +125,17 @@ static void format_extensions(const rr_global_config_t *g, char *out, size_t cap
 	}
 }
 
+static const char *value_at(const rr_config_key_t *key, const rr_config_t *cfg)
+{
+	const char *base = key->target == RR_CFG_TARGET_GLOBAL ? (const char *) &cfg->global
+	                                                       : (const char *) &cfg->topic_defaults;
+
+	return base + key->offset;
+}
+
 static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, char *out, size_t cap)
 {
-	const uint8_t *base = key->target == RR_CFG_TARGET_GLOBAL
-	                          ? (const uint8_t *) &cfg->global
-	                          : (const uint8_t *) &cfg->topic_defaults;
-	const uint8_t *src = base + key->offset;
+	const uint8_t *src = (const uint8_t *) value_at(key, cfg);
 	uint16_t u16;
 	uint32_t u32;
 	uint64_t u64;
@@ -119,6 +145,11 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 	switch (key->kind) {
 		case RR_CFG_STR:
 			snprintf(out, cap, "%s", (const char *) src);
+
+			if (strlen((const char *) src) >= cap) {
+				mark_cut(out, cap);
+			}
+
 			break;
 		case RR_CFG_U16:
 			memcpy(&u16, src, sizeof(u16));
@@ -186,6 +217,44 @@ static void format_value(const rr_config_key_t *key, const rr_config_t *cfg, cha
 		case RR_CFG_EXTENSION:
 			format_extensions(&cfg->global, out, cap);
 			break;
+	}
+}
+
+/* Whether the stored values are the same, for the kinds whose text can be cut. */
+static bool raw_equal(const rr_config_key_t *key, const rr_config_t *a, const rr_config_t *b)
+{
+	const rr_global_config_t *ga = &a->global;
+	const rr_global_config_t *gb = &b->global;
+
+	switch (key->kind) {
+		case RR_CFG_STR:
+			return strcmp(value_at(key, a), value_at(key, b)) == 0;
+		case RR_CFG_TAGS:
+			if (ga->tag_count != gb->tag_count) {
+				return false;
+			}
+
+			for (uint32_t i = 0; i < ga->tag_count; i++) {
+				if (strcmp(ga->tags[i], gb->tags[i]) != 0) {
+					return false;
+				}
+			}
+
+			return true;
+		case RR_CFG_EXTENSION:
+			if (ga->extension_count != gb->extension_count) {
+				return false;
+			}
+
+			for (uint32_t i = 0; i < ga->extension_count; i++) {
+				if (strcmp(ga->extensions[i].path, gb->extensions[i].path) != 0) {
+					return false;
+				}
+			}
+
+			return true;
+		default:
+			return true;
 	}
 }
 
@@ -281,7 +350,7 @@ size_t rr_config_diff(const rr_config_t *old_cfg, const rr_config_t *new_cfg,
 		format_value(key, old_cfg, a, sizeof(a));
 		format_value(key, new_cfg, b, sizeof(b));
 
-		if (strcmp(a, b) != 0) {
+		if (strcmp(a, b) != 0 || !raw_equal(key, old_cfg, new_cfg)) {
 			put_change(out, max, n, section, name, rr_config_reload_class(section, name), a, b);
 			n++;
 		}
