@@ -2193,6 +2193,8 @@ static void feed_release_place(void *ctx, void *feed)
 	atomic_fetch_add(&f->released, 1u);
 }
 
+static uint16_t place_port;
+
 static unsigned places_released(void)
 {
 	unsigned n = 0;
@@ -2228,6 +2230,7 @@ static int fill_places(const rr_net_client_hooks_t *hooks, bool big, rr_net_peer
 	atomic_store(&place_big, big);
 	atomic_store(&closed_count, 0u);
 	CHECK(start(hooks, p, &port) == 0);
+	place_port = port;
 	CHECK(open_client(c, port, "client") == 0 && rrt_client_set_timeout(c, 5) == 0);
 	CHECK(send_hello(c, RR_NET_CLIENT_VERSION) == 0 && expect_hello(c, &h) == 0);
 
@@ -2329,6 +2332,16 @@ static int test_feed_no_place(void)
 	return 0;
 }
 
+/* Two answers on connection c: its loop thread went round at least once in between. */
+static int loop_turns(rrt_client_t *c)
+{
+	for (uint32_t i = 0; i < 2; i++) {
+		CHECK(send_topic_create(c, 1u + i) == 0 && expect_create_ok(c, 1u + i) == 0);
+	}
+
+	return 0;
+}
+
 /* A feed that is over keeps its place while a frame of it still waits to be sent. */
 static int test_feed_place_unsent(void)
 {
@@ -2346,15 +2359,21 @@ static int test_feed_place_unsent(void)
 	struct timespec ts = {0, 500 * 1000000L};
 	rr_net_peers_t *p = NULL;
 	rrt_client_t c;
+	rrt_client_t other;
+	rr_net_server_hello_t h;
 	unsigned gave = 0;
 	bool stuck = false;
 
 	atomic_store(&place_held, NULL);
 	CHECK(fill_places(&hooks, true, &p, &c) == 0);
+	CHECK(open_client(&other, place_port, "client") == 0);
+	CHECK(rrt_client_set_timeout(&other, 5) == 0);
+	CHECK(send_hello(&other, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&other, &h) == 0);
 
 	/*
 	 * The request for one more feed waits in the server, where it stops no pull. The client reads
 	 * nothing and sends nothing more: feed 0 gives frames until one waits behind a full socket.
+	 * The answers on the other connection show that the loop thread ran and still gave none.
 	 */
 	CHECK(send_topic_create(&c, RID_PLACE + RR_NET_CLIENT_FEEDS_MAX) == 0);
 	atomic_store(&place_feeds[0].ready, 1u);
@@ -2364,6 +2383,7 @@ static int test_feed_place_unsent(void)
 		unsigned before = atomic_load(&place_feeds[0].gave);
 
 		nanosleep(&ts, NULL);
+		CHECK(loop_turns(&other) == 0);
 		gave = atomic_load(&place_feeds[0].gave);
 		stuck = gave > 0 && gave == before && atomic_load(&place_held) != NULL;
 	}
@@ -2379,6 +2399,9 @@ static int test_feed_place_unsent(void)
 	req->reply.feed_key = 1u;
 	rr_net_client_complete(req);
 
+	/* The server refuses the feed before the client reads: a read makes room for the frame. */
+	CHECK(await_count(&place_feeds[RR_NET_CLIENT_FEEDS_MAX].released, 1u, 5000u) == 0);
+
 	for (unsigned i = 0; i < gave; i++) {
 		uint8_t type = 0;
 		size_t len = 0;
@@ -2390,6 +2413,7 @@ static int test_feed_place_unsent(void)
 	CHECK(expect_no_place(&c) == 0);
 	CHECK(atomic_load(&place_feeds[0].gave) == gave);
 	rrt_client_close(&c);
+	rrt_client_close(&other);
 	rr_net_peers_stop(p);
 	return 0;
 }
