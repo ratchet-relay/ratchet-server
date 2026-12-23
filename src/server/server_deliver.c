@@ -660,3 +660,8 @@ bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len)
 
 	return build(d, &c, visible, frame, len);
 }
+
+bool rr_delivery_over(const rr_delivery_t *d)
+{
+	return d->dead;
+}

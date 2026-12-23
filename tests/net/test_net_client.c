@@ -1806,6 +1806,594 @@ static int test_feed_keys(void)
 	return 0;
 }
 
+/* Three feeds of one key on one connection. Requests 700 to 702 open them, frames carry 710 up. */
+#define RID_TURN 700u
+#define RID_TURN_PUSH 710u
+#define TURN_FEEDS 3u
+#define TURN_BACKLOG 200u
+
+static uint8_t turn_frames[TURN_FEEDS][RR_NET_FRAME_HEADER_BYTES + 8u];
+static size_t turn_frame_len;
+static _Atomic unsigned turn_ready[TURN_FEEDS]; /* frames each may still give */
+
+static int handle_turns(void *ctx, uint64_t session_id, const char *principal,
+                        rr_net_client_req_t *req)
+{
+	(void) ctx;
+	(void) session_id;
+	(void) principal;
+
+	uint32_t rid = req->len >= 4 ? rr_get_le32(req->body) : 0;
+
+	answer_create(req);
+
+	if (rid >= RID_TURN && rid < RID_TURN + TURN_FEEDS) {
+		req->reply.feed = &turn_ready[rid - RID_TURN];
+		req->reply.feed_key = 1u;
+	}
+
+	return RR_NET_CLIENT_DONE;
+}
+
+static bool feed_next_turns(void *ctx, void *feed, const uint8_t **frame, size_t *len)
+{
+	(void) ctx;
+
+	size_t i = (size_t) ((_Atomic unsigned *) feed - turn_ready);
+	unsigned n = atomic_load(&turn_ready[i]);
+
+	if (n == 0) {
+		return false;
+	}
+
+	atomic_store(&turn_ready[i], n - 1u);
+	*frame = turn_frames[i];
+	*len = turn_frame_len;
+	return true;
+}
+
+/* Feed at has one frame, the others a backlog. *ahead: the backlog frames that went before it. */
+static int frames_ahead_of(uint16_t port, rr_net_peers_t *p, uint32_t at, unsigned *ahead)
+{
+	rrt_client_t c;
+	rr_net_server_hello_t h;
+	struct timespec ts = {0, 300 * 1000000L};
+	unsigned total = (TURN_FEEDS - 1u) * TURN_BACKLOG + 1u;
+	bool seen = false;
+
+	CHECK(open_client(&c, port, "client") == 0 && rrt_client_set_timeout(&c, 5) == 0);
+	CHECK(send_hello(&c, RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c, &h) == 0);
+
+	for (uint32_t i = 0; i < TURN_FEEDS; i++) {
+		CHECK(send_topic_create(&c, RID_TURN + i) == 0);
+		CHECK(expect_create_ok(&c, RID_TURN + i) == 0);
+	}
+
+	/* The pull after the last attach is over: from here only the wake asks the feeds. */
+	nanosleep(&ts, NULL);
+
+	for (uint32_t i = 0; i < TURN_FEEDS; i++) {
+		atomic_store(&turn_ready[i], i == at ? 1u : TURN_BACKLOG);
+	}
+
+	rr_net_peers_wake_clients(p, 1u);
+	*ahead = 0;
+
+	for (unsigned n = 0; n < total; n++) {
+		uint8_t type = 0;
+		uint8_t body[64];
+		size_t len = 0;
+
+		CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0 && len >= 4);
+		seen = seen || rr_get_le32(body) == RID_TURN_PUSH + at;
+		*ahead += seen ? 0u : 1u;
+	}
+
+	rrt_client_close(&c);
+	CHECK(seen);
+	return 0;
+}
+
+/* The feeds of one connection take turns: a backlog on two of them does not starve the third. */
+static int test_feeds_take_turns(void)
+{
+	static const uint32_t order[TURN_FEEDS] = {0, 2, 1};
+	rr_net_client_hooks_t hooks = {.handle = handle_turns,
+	                               .feed_next = feed_next_turns,
+	                               .feed_release = feed_release_test,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20,
+	                               .threads = 1};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	unsigned ahead[TURN_FEEDS] = {0};
+
+	for (uint32_t i = 0; i < TURN_FEEDS; i++) {
+		uint8_t b[8] = {0};
+
+		rr_put_le32(b, RID_TURN_PUSH + i);
+		turn_frame_len =
+		    rr_net_client_frame_build(turn_frames[i], RR_NET_FRAME_TOPIC_CREATE_OK, b, sizeof(b));
+	}
+
+	CHECK(start(&hooks, &p, &port) == 0);
+
+	for (size_t i = 0; i < TURN_FEEDS; i++) {
+		CHECK(frames_ahead_of(port, p, order[i], &ahead[order[i]]) == 0);
+	}
+
+	rr_net_peers_stop(p);
+	fprintf(stderr, "backlog frames sent before the one of feed 0, 1, 2: %u, %u, %u\n", ahead[0],
+	        ahead[1], ahead[2]);
+
+	/* A fair turn is 2 frames at most. */
+	CHECK(ahead[0] <= 10u && ahead[2] <= 10u);
+	CHECK(ahead[1] <= 10u);
+	return 0;
+}
+
+/* Request 800 + k opens a feed of key k at once, 850 + k when the test completes it. */
+#define RID_GROW_NOW 800u
+#define RID_GROW_LATER 850u
+#define RID_GROW_BLOCK 899u /* its handler holds the loop thread until the test lets go */
+#define GROW_KEYS 5u
+
+static _Atomic unsigned grow_ready[GROW_KEYS + 1u]; /* the feeds by key: frames each may give */
+static rr_net_client_req_t *_Atomic grow_held;
+static _Atomic unsigned grow_blocked;
+static _Atomic bool grow_go;
+
+static void answer_grow(rr_net_client_req_t *req, uint32_t key)
+{
+	answer_create(req);
+	req->reply.feed = &grow_ready[key];
+	req->reply.feed_key = key;
+}
+
+static int handle_grow(void *ctx, uint64_t session_id, const char *principal,
+                       rr_net_client_req_t *req)
+{
+	struct timespec ts = {0, 1000000L};
+	uint32_t rid = req->len >= 4 ? rr_get_le32(req->body) : 0;
+
+	(void) ctx;
+	(void) session_id;
+	(void) principal;
+
+	if (rid > RID_GROW_LATER && rid <= RID_GROW_LATER + GROW_KEYS) {
+		atomic_store(&grow_held, req);
+		return RR_NET_CLIENT_PENDING;
+	}
+
+	if (rid == RID_GROW_BLOCK) {
+		atomic_store(&grow_blocked, 1u);
+
+		while (!atomic_load(&grow_go)) {
+			nanosleep(&ts, NULL);
+		}
+	}
+
+	if (rid > RID_GROW_NOW && rid <= RID_GROW_NOW + GROW_KEYS) {
+		answer_grow(req, rid - RID_GROW_NOW);
+	} else {
+		answer_create(req);
+	}
+
+	return RR_NET_CLIENT_DONE;
+}
+
+static bool feed_next_grow(void *ctx, void *feed, const uint8_t **frame, size_t *len)
+{
+	_Atomic unsigned *ready = feed;
+	unsigned n = atomic_load(ready);
+
+	(void) ctx;
+
+	if (n == 0) {
+		return false;
+	}
+
+	atomic_store(ready, n - 1u);
+	*frame = push_frame;
+	*len = push_len;
+	return true;
+}
+
+/*
+ * In one pass of the loop, key 3 is woken and a request that opens a feed of key completes. *got:
+ * the consumer of key 3 receives its frame.
+ */
+static int wake_beside_attach(rr_net_peers_t *p, rrt_client_t *owner, rrt_client_t *blocker,
+                              rrt_client_t *consumer, uint32_t key, bool *got)
+{
+	struct timespec ts = {0, 5 * 1000000L};
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+
+	atomic_store(&grow_held, NULL);
+	atomic_store(&grow_blocked, 0u);
+	atomic_store(&grow_go, false);
+	CHECK(send_topic_create(owner, RID_GROW_LATER + key) == 0);
+
+	for (unsigned i = 0; i < rrt_ms(5000u) / 5u && atomic_load(&grow_held) == NULL; i++) {
+		nanosleep(&ts, NULL);
+	}
+
+	rr_net_client_req_t *req = atomic_load(&grow_held);
+
+	CHECK(req != NULL);
+	CHECK(send_topic_create(blocker, RID_GROW_BLOCK) == 0);
+	CHECK(await_count(&grow_blocked, 1u, 5000u) == 0);
+
+	/* The loop thread is held: it takes the wake and the completion together. */
+	atomic_store(&grow_ready[3], 1u);
+	rr_net_peers_wake_clients(p, 3u);
+	answer_grow(req, key);
+	rr_net_client_complete(req);
+	atomic_store(&grow_go, true);
+	CHECK(expect_create_ok(blocker, RID_GROW_BLOCK) == 0);
+	CHECK(expect_create_ok(owner, RID_GROW_LATER + key) == 0);
+	*got = rrt_client_recv_frame(consumer, &type, body, sizeof(body), &len) == 0;
+	CHECK(*got || consumer->recv_why == RRT_RECV_TIMEOUT);
+	CHECK(!*got || (len >= 4 && rr_get_le32(body) == RID_PUSH));
+	return 0;
+}
+
+/* A wake of a feed key reaches its feeds when the same pass attaches a feed of a new key. */
+static int test_wake_while_keys_grow(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_grow,
+	                               .feed_next = feed_next_grow,
+	                               .feed_release = feed_release_test,
+	                               .max_connections = 3,
+	                               .max_message_bytes = 1u << 20,
+	                               .threads = 1};
+	static const uint32_t owned[] = {1, 2, 4};
+	rr_net_peers_t *p = NULL;
+	uint16_t port = 0;
+	rrt_client_t c[3]; /* the owner of the other keys, the blocker, the consumer of key 3 */
+	rr_net_server_hello_t h;
+	struct timespec ts = {0, 300 * 1000000L};
+	bool known = false;
+	bool grown = false;
+
+	make_push(8);
+	CHECK(start(&hooks, &p, &port) == 0);
+
+	for (size_t i = 0; i < 3u; i++) {
+		CHECK(open_client(&c[i], port, "client") == 0 && rrt_client_set_timeout(&c[i], 2) == 0);
+		CHECK(send_hello(&c[i], RR_NET_CLIENT_VERSION) == 0 && expect_hello(&c[i], &h) == 0);
+	}
+
+	for (size_t i = 0; i < 3u; i++) {
+		CHECK(send_topic_create(&c[0], RID_GROW_NOW + owned[i]) == 0);
+		CHECK(expect_create_ok(&c[0], RID_GROW_NOW + owned[i]) == 0);
+	}
+
+	CHECK(send_topic_create(&c[2], RID_GROW_NOW + 3u) == 0);
+	CHECK(expect_create_ok(&c[2], RID_GROW_NOW + 3u) == 0);
+	nanosleep(&ts, NULL);
+
+	/* A second feed of key 4 needs no new entry. Key 5 is the fifth: the table of four grows. */
+	CHECK(wake_beside_attach(p, &c[0], &c[1], &c[2], 4u, &known) == 0);
+	CHECK(known);
+	CHECK(wake_beside_attach(p, &c[0], &c[1], &c[2], 5u, &grown) == 0);
+
+	unsigned left = atomic_load(&grow_ready[3]);
+
+	/* The feed itself works: the next wake of its key brings the frame. */
+	if (!grown) {
+		rr_net_peers_wake_clients(p, 3u);
+		CHECK(expect_create_ok(&c[2], RID_PUSH) == 0);
+	}
+
+	for (size_t i = 0; i < 3u; i++) {
+		rrt_client_close(&c[i]);
+	}
+
+	rr_net_peers_stop(p);
+
+	if (!grown) {
+		fprintf(stderr, "key 3 was woken, its feed still held %u frame after 2 s\n", left);
+	}
+
+	CHECK(grown);
+	return 0;
+}
+
+/* Request 900 + k opens feed k of key 1 on its connection. The frames of feed k carry 920 + k. */
+#define RID_PLACE 900u
+#define RID_PLACE_PUSH 920u
+#define PLACE_FEEDS (RR_NET_CLIENT_FEEDS_MAX + 1u)
+
+typedef struct place_feed {
+	_Atomic unsigned ready; /* frames it may still give */
+	_Atomic unsigned gave;  /* frames it gave */
+	_Atomic unsigned released;
+	_Atomic bool over;
+	uint8_t frame[RR_NET_FRAME_HEADER_BYTES + 8u];
+} place_feed_t;
+
+static place_feed_t place_feeds[PLACE_FEEDS];
+static size_t place_frame_len;
+static _Atomic bool place_big; /* every frame is push_frame, and a ready feed never runs dry */
+static rr_net_client_req_t *_Atomic place_held; /* place_big: the request past the last place */
+
+static int handle_place(void *ctx, uint64_t session_id, const char *principal,
+                        rr_net_client_req_t *req)
+{
+	(void) ctx;
+	(void) session_id;
+	(void) principal;
+
+	if (req->kind == RR_NET_CLIENT_REQ_CLOSED) {
+		atomic_fetch_add(&closed_count, 1u);
+		return RR_NET_CLIENT_DONE;
+	}
+
+	uint32_t rid = req->len >= 4 ? rr_get_le32(req->body) : 0;
+
+	if (rid == RID_PLACE + RR_NET_CLIENT_FEEDS_MAX && atomic_load(&place_big)) {
+		atomic_store(&place_held, req);
+		return RR_NET_CLIENT_PENDING;
+	}
+
+	answer_create(req);
+
+	if (rid >= RID_PLACE && rid < RID_PLACE + PLACE_FEEDS) {
+		req->reply.feed = &place_feeds[rid - RID_PLACE];
+		req->reply.feed_key = 1u;
+	}
+
+	return RR_NET_CLIENT_DONE;
+}
+
+static bool pipelines_place(uint8_t type)
+{
+	(void) type;
+	return true;
+}
+
+static bool feed_next_place(void *ctx, void *feed, const uint8_t **frame, size_t *len)
+{
+	place_feed_t *f = feed;
+	unsigned n = atomic_load(&f->ready);
+	bool big = atomic_load(&place_big);
+
+	(void) ctx;
+
+	if (n == 0 || atomic_load(&f->over)) {
+		return false;
+	}
+
+	if (!big) {
+		atomic_store(&f->ready, n - 1u);
+	}
+
+	atomic_fetch_add(&f->gave, 1u);
+	*frame = big ? push_frame : f->frame;
+	*len = big ? push_len : place_frame_len;
+	return true;
+}
+
+static bool feed_over_place(void *ctx, void *feed)
+{
+	place_feed_t *f = feed;
+
+	(void) ctx;
+	return atomic_load(&f->over);
+}
+
+static void feed_release_place(void *ctx, void *feed)
+{
+	place_feed_t *f = feed;
+
+	(void) ctx;
+	atomic_fetch_add(&f->released, 1u);
+}
+
+static unsigned places_released(void)
+{
+	unsigned n = 0;
+
+	for (size_t i = 0; i < PLACE_FEEDS; i++) {
+		n += atomic_load(&place_feeds[i].released);
+	}
+
+	return n;
+}
+
+/* One connection with a feed in every place. */
+static int fill_places(const rr_net_client_hooks_t *hooks, bool big, rr_net_peers_t **p,
+                       rrt_client_t *c)
+{
+	rr_net_server_hello_t h;
+	uint16_t port = 0;
+
+	for (uint32_t i = 0; i < PLACE_FEEDS; i++) {
+		uint8_t b[8] = {0};
+		place_feed_t *f = &place_feeds[i];
+
+		atomic_store(&f->ready, 0u);
+		atomic_store(&f->gave, 0u);
+		atomic_store(&f->released, 0u);
+		atomic_store(&f->over, false);
+		rr_put_le32(b, RID_PLACE_PUSH + i);
+		place_frame_len =
+		    rr_net_client_frame_build(f->frame, RR_NET_FRAME_TOPIC_CREATE_OK, b, sizeof(b));
+	}
+
+	make_push(64u << 10);
+	atomic_store(&place_big, big);
+	atomic_store(&closed_count, 0u);
+	CHECK(start(hooks, p, &port) == 0);
+	CHECK(open_client(c, port, "client") == 0 && rrt_client_set_timeout(c, 5) == 0);
+	CHECK(send_hello(c, RR_NET_CLIENT_VERSION) == 0 && expect_hello(c, &h) == 0);
+
+	for (uint32_t i = 0; i < RR_NET_CLIENT_FEEDS_MAX; i++) {
+		CHECK(send_topic_create(c, RID_PLACE + i) == 0);
+		CHECK(expect_create_ok(c, RID_PLACE + i) == 0);
+	}
+
+	return 0;
+}
+
+/* The connection refused its request with LIMIT, closed, and released every feed once. */
+static int expect_no_place(rrt_client_t *c)
+{
+	uint8_t type = 0;
+	uint8_t body[64];
+	size_t len = 0;
+	rr_net_error_t e;
+
+	CHECK(rrt_client_recv_frame(c, &type, body, sizeof(body), &len) == 0);
+	CHECK(type == RR_NET_FRAME_ERROR && rr_net_error_decode(body, len, &e) == RR_OK);
+	CHECK(e.code == RR_NET_ERR_LIMIT && e.request_id == 0);
+	CHECK(expect_closed(c) == 0);
+	CHECK(await_count(&closed_count, 1u, 5000u) == 0);
+
+	for (size_t i = 0; i < PLACE_FEEDS; i++) {
+		CHECK(atomic_load(&place_feeds[i].released) == 1u);
+	}
+
+	return 0;
+}
+
+/* With every place taken, a new feed gets the place of one that is over and sent. */
+static int test_feed_place_reused(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_place,
+	                               .feed_next = feed_next_place,
+	                               .feed_release = feed_release_place,
+	                               .feed_over = feed_over_place,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20,
+	                               .threads = 1};
+	rr_net_peers_t *p = NULL;
+	rrt_client_t c;
+
+	CHECK(fill_places(&hooks, false, &p, &c) == 0);
+
+	/* Feed 2 gives its last frame, which the client reads, and is over. */
+	atomic_store(&place_feeds[2].ready, 1u);
+	rr_net_peers_wake_clients(p, 1u);
+	CHECK(expect_create_ok(&c, RID_PLACE_PUSH + 2u) == 0);
+	atomic_store(&place_feeds[2].over, true);
+
+	CHECK(send_topic_create(&c, RID_PLACE + RR_NET_CLIENT_FEEDS_MAX) == 0);
+	CHECK(expect_create_ok(&c, RID_PLACE + RR_NET_CLIENT_FEEDS_MAX) == 0);
+	CHECK(await_count(&place_feeds[2].released, 1u, 5000u) == 0 && places_released() == 1u);
+
+	/* The new feed is reached by a wake of its key, and so is one that kept its place. */
+	atomic_store(&place_feeds[RR_NET_CLIENT_FEEDS_MAX].ready, 1u);
+	rr_net_peers_wake_clients(p, 1u);
+	CHECK(expect_create_ok(&c, RID_PLACE_PUSH + RR_NET_CLIENT_FEEDS_MAX) == 0);
+	atomic_store(&place_feeds[3].ready, 1u);
+	rr_net_peers_wake_clients(p, 1u);
+	CHECK(expect_create_ok(&c, RID_PLACE_PUSH + 3u) == 0);
+	CHECK(atomic_load(&place_feeds[2].gave) == 1u);
+
+	rrt_client_close(&c);
+	CHECK(await_count(&closed_count, 1u, 5000u) == 0);
+
+	for (size_t i = 0; i < PLACE_FEEDS; i++) {
+		CHECK(atomic_load(&place_feeds[i].released) == 1u);
+	}
+
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/* With every place taken by a live feed, a new feed is refused with LIMIT and a close. */
+static int test_feed_no_place(void)
+{
+	rr_net_client_hooks_t hooks = {.handle = handle_place,
+	                               .feed_next = feed_next_place,
+	                               .feed_release = feed_release_place,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20,
+	                               .threads = 1};
+	rr_net_peers_t *p = NULL;
+	rrt_client_t c;
+
+	/* No feed_over hook: a feed is never over, whatever its own flag says. */
+	CHECK(fill_places(&hooks, false, &p, &c) == 0);
+	atomic_store(&place_feeds[2].over, true);
+	CHECK(send_topic_create(&c, RID_PLACE + RR_NET_CLIENT_FEEDS_MAX) == 0);
+	CHECK(expect_no_place(&c) == 0);
+	rrt_client_close(&c);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
+/* A feed that is over keeps its place while a frame of it still waits to be sent. */
+static int test_feed_place_unsent(void)
+{
+	static uint8_t body[64u << 10];
+	rr_net_client_hooks_t hooks = {.handle = handle_place,
+	                               .feed_next = feed_next_place,
+	                               .feed_release = feed_release_place,
+	                               .feed_over = feed_over_place,
+	                               .pipelines = pipelines_place,
+	                               .asks = RR_NET_CLIENT_ASK_CLOSED,
+	                               .max_connections = 2,
+	                               .max_message_bytes = 1u << 20,
+	                               .send_stall_ms = 60000,
+	                               .threads = 1};
+	struct timespec ts = {0, 500 * 1000000L};
+	rr_net_peers_t *p = NULL;
+	rrt_client_t c;
+	unsigned gave = 0;
+	bool stuck = false;
+
+	atomic_store(&place_held, NULL);
+	CHECK(fill_places(&hooks, true, &p, &c) == 0);
+
+	/*
+	 * The request for one more feed waits in the server, where it stops no pull. The client reads
+	 * nothing and sends nothing more: feed 0 gives frames until one waits behind a full socket.
+	 */
+	CHECK(send_topic_create(&c, RID_PLACE + RR_NET_CLIENT_FEEDS_MAX) == 0);
+	atomic_store(&place_feeds[0].ready, 1u);
+	rr_net_peers_wake_clients(p, 1u);
+
+	for (unsigned i = 0; i < 40u && !stuck; i++) {
+		unsigned before = atomic_load(&place_feeds[0].gave);
+
+		nanosleep(&ts, NULL);
+		gave = atomic_load(&place_feeds[0].gave);
+		stuck = gave > 0 && gave == before && atomic_load(&place_held) != NULL;
+	}
+
+	CHECK(stuck);
+
+	rr_net_client_req_t *req = atomic_load(&place_held);
+
+	/* Feed 0 is over with that frame unsent, and the request is answered with a feed. */
+	atomic_store(&place_feeds[0].over, true);
+	answer_create(req);
+	req->reply.feed = &place_feeds[RR_NET_CLIENT_FEEDS_MAX];
+	req->reply.feed_key = 1u;
+	rr_net_client_complete(req);
+
+	for (unsigned i = 0; i < gave; i++) {
+		uint8_t type = 0;
+		size_t len = 0;
+
+		CHECK(rrt_client_recv_frame(&c, &type, body, sizeof(body), &len) == 0);
+		CHECK(type == RR_NET_FRAME_TOPIC_CREATE_OK && len >= 4 && rr_get_le32(body) == RID_PUSH);
+	}
+
+	CHECK(expect_no_place(&c) == 0);
+	CHECK(atomic_load(&place_feeds[0].gave) == gave);
+	rrt_client_close(&c);
+	rr_net_peers_stop(p);
+	return 0;
+}
+
 int main(void)
 {
 	rr_net_client_hooks_t hooks = {
@@ -1832,7 +2420,9 @@ int main(void)
 	    test_handshakes_full() != 0 || test_handshake_burst() != 0 || test_fresh_waves() != 0 ||
 	    test_pending_requests() != 0 || test_close_while_pending() != 0 ||
 	    test_more_connections_than_loops() != 0 || test_reply_before_feed() != 0 ||
-	    test_slow_reader() != 0 || test_feed_keys() != 0) {
+	    test_slow_reader() != 0 || test_feed_keys() != 0 || test_feeds_take_turns() != 0 ||
+	    test_wake_while_keys_grow() != 0 || test_feed_place_reused() != 0 ||
+	    test_feed_no_place() != 0 || test_feed_place_unsent() != 0) {
 		return 1;
 	}
 

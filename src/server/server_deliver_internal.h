@@ -95,4 +95,7 @@ rr_status_t rr_delivery_find_time(rr_delivery_t *d, uint64_t ts_us, uint64_t *se
  */
 bool rr_delivery_next(rr_delivery_t *d, const uint8_t **frame, size_t *len);
 
+/* Loop thread. True once rr_delivery_next gave its last frame: it returns false from then on. */
+bool rr_delivery_over(const rr_delivery_t *d);
+
 #endif

@@ -38,6 +38,21 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 572 · Server behavior: a connection reuses the place of an ended subscription
+
+- Server behavior: a connection holds at most 8 open subscriptions. One that the node ended with
+  `TOPIC_DELETED` or `DENIED` no longer counts: a later `SUBSCRIBE` on the same connection is
+  served. One that ended with `CURSOR_BEHIND_RETENTION` or `INTERNAL` still counts until the
+  connection closes, and its name cannot be subscribed again on that connection:
+  open a new connection. Before, the ninth `SUBSCRIBE` in the life of a connection got
+  `SUBSCRIBE_OK` and no message. A `SUBSCRIBE` that arrives while all 8 places are still taken and
+  passes the node's count ends the connection with `ERROR` `LIMIT`, request id 0.
+- Server behavior: with three or more subscriptions on one connection, the subscriptions now take
+  turns. The order of frames between subscriptions changes; the order inside one subscription does
+  not.
+- Impact: none for a client that opens one subscription per connection. A client with several
+  subscriptions on one connection treats `LIMIT` with request id 0 as the end of the connection.
+
 ### 2026-12-23 · PR 570 · Server behavior: a reload does not turn the topic encryption default on without a key
 
 - Server behavior: a reload of a config file that turns file encryption on, on a node that runs
