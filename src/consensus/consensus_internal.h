@@ -66,6 +66,9 @@ typedef struct rr_cons_inflight {
 #define RR_CONSENSUS_SNAPSHOT_WAIT_US (5ull * 1000000ull)
 #define RR_CONSENSUS_SNAPSHOT_RETRY_US (1ull * 1000000ull)
 
+/* A log read that keeps failing is tried again on every tick: it is logged once per interval. */
+#define RR_CONSENSUS_READ_WARN_US (1ull * 1000000ull)
+
 typedef struct rr_cons_snap_peer {
 	int32_t id;
 	bool used;
@@ -102,6 +105,7 @@ struct rr_consensus {
 	uint32_t append_bytes;
 	uint32_t inflight_cap;
 	uint64_t inflight_timeout_us;
+	uint64_t read_warn_until_us;  /* a failed log read is not logged again before this time */
 	rr_cons_inflight_t *inflight; /* one per peer, in the order of peers */
 	/* Scratch for the entries of one message. Grown on demand, never per message. */
 	rr_consensus_entry_t *msg_entries;

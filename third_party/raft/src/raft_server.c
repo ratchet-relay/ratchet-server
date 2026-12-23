@@ -830,7 +830,9 @@ int raft_recv_appendentries_response(raft_server_t *me,
         }
 
         raft_index_t current_idx = raft_get_current_idx(me);
-        raft_index_t next = min(resp->current_idx + 1, current_idx);
+        /* A follower that holds the last entry gets a message without entries:
+         * the last entry is checked, not the one before it. */
+        raft_index_t next = min(resp->current_idx, current_idx) + 1;
         assert(0 < next);
 
         raft_node_set_next_idx(node, next);
@@ -991,7 +993,16 @@ int raft_recv_appendentries(raft_server_t *me,
 
         raft_entry_t *existing_ety = raft_get_entry_from_idx(me, ety_index);
         if (!existing_ety) {
-            break;
+            if (ety_index > raft_get_current_idx(me)) {
+                break;
+            }
+
+            /* The entry is held but its read failed: appending here would
+             * put a copy at the tail. Refuse, the leader sends again. */
+            raft_log(me, "AE entry index:%ld is held but cannot be read",
+                     ety_index);
+            resp->success = 0;
+            goto out;
         }
 
         raft_term_t existing_term = existing_ety->term;
@@ -1662,35 +1673,37 @@ out:
     return 0;
 }
 
-raft_term_t raft_get_previous_log_term(raft_server_t *me, raft_index_t idx)
+/* Returns 0 when the term of the entry before idx is not known: the entry was
+ * deleted or its read failed. Term 0 is a valid answer only for idx 1. */
+static int previous_term_for(raft_server_t *me, raft_node_t *node,
+                             raft_index_t idx, raft_term_t *term)
 {
     assert(idx > 0);
 
+    *term = 0;
+
     if (idx == 1) {
-        return 0;
+        return 1;
+    }
+
+    if (me->cb.get_previous_term &&
+        me->cb.get_previous_term(me, me->udata, node, idx - 1, term)) {
+        return 1;
     }
 
     raft_entry_t *ety = raft_get_entry_from_idx(me, idx - 1);
-    if (!ety) {
-        return idx - 1 == me->snapshot_last_idx ? me->snapshot_last_term : 0;
+    if (ety) {
+        *term = ety->term;
+        raft_entry_release(ety);
+        return 1;
     }
 
-    raft_term_t term = ety->term;
-    raft_entry_release(ety);
-
-    return term;
-}
-
-static raft_term_t previous_term_for(raft_server_t *me, raft_node_t *node, raft_index_t idx)
-{
-    raft_term_t term = 0;
-
-    if (idx > 1 && me->cb.get_previous_term &&
-        me->cb.get_previous_term(me, me->udata, node, idx - 1, &term)) {
-        return term;
+    if (idx - 1 == me->snapshot_last_idx) {
+        *term = me->snapshot_last_term;
+        return 1;
     }
 
-    return raft_get_previous_log_term(me, idx);
+    return 0;
 }
 
 int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
@@ -1720,6 +1733,12 @@ int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
         }
 
         raft_index_t next_idx = raft_node_get_next_idx(node);
+        raft_term_t prev_log_term;
+
+        /* A follower takes a wrong term here as a conflict. Try later. */
+        if (!previous_term_for(me, node, next_idx, &prev_log_term)) {
+            return 0;
+        }
 
         raft_appendentries_req_t req = {
             .term = me->current_term,
@@ -1727,7 +1746,7 @@ int raft_send_appendentries(raft_server_t *me, raft_node_t *node)
             .leader_commit = me->commit_idx,
             .msg_id = ++me->msg_id,
             .prev_log_idx = next_idx - 1,
-            .prev_log_term = previous_term_for(me, node, next_idx),
+            .prev_log_term = prev_log_term,
             .entries = raft_get_entries(me, node, next_idx, &req.n_entries)
         };
 
