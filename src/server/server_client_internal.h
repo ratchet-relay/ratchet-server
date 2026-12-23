@@ -235,7 +235,8 @@ void rr_srvsetting_handle(struct rr_server *srv, client_req_t *req);
 
 /*
  * FOUND_PREPARE, FOUND_COMMIT and FOUND_ABORT (Raft thread). They need admin on "*" and a forming
- * node. FOUND_COMMIT saves the held member list and starts the exit of rr_server_run.
+ * node. FOUND_COMMIT saves the held member list and starts the exit of rr_server_run. A learner
+ * that was never added takes the list and settings it has saved again: that changes nothing.
  */
 void rr_srvfound_handle(struct rr_server *srv, client_req_t *req);
 void rr_srvextcmd_run(struct rr_server *srv, client_req_t *req);

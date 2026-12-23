@@ -158,6 +158,17 @@ rr_add_case_tests(rr_cluster_found test_rr_cluster_found
 	${CMAKE_CURRENT_SOURCE_DIR}/test_rr_cluster_found.c)
 set_tests_properties(${rr_cluster_found_CASE_TESTS} PROPERTIES TIMEOUT 120 PROCESSORS 3)
 
+if(RR_TEST_HOOKS)
+	add_executable(test_rr_cluster_join test_rr_cluster_join.c)
+	target_compile_definitions(test_rr_cluster_join PRIVATE
+		RR_CLUSTER_PATH="$<TARGET_FILE:rr_cluster>")
+	target_link_libraries(test_rr_cluster_join PRIVATE rr_testcluster rr_client)
+	add_dependencies(test_rr_cluster_join rr_cluster)
+	rr_add_case_tests(rr_cluster_join test_rr_cluster_join
+		${CMAKE_CURRENT_SOURCE_DIR}/test_rr_cluster_join.c)
+	set_tests_properties(${rr_cluster_join_CASE_TESTS} PROPERTIES TIMEOUT 120 PROCESSORS 3)
+endif()
+
 add_executable(test_rr_protobuf test_rr_protobuf.c)
 target_compile_definitions(test_rr_protobuf PRIVATE
 	RR_PROTOBUF_TOOL_PATH="$<TARGET_FILE:rr_protobuf_tool>" EXT_PROTOBUF="$<TARGET_FILE:rr_protobuf>")
@@ -169,6 +180,7 @@ set_tests_properties(rr_protobuf_tool PROPERTIES TIMEOUT 180)
 # The tools must not read a profile of the user who runs the tests.
 set_tests_properties(rr_topic rr_acl rr_publish rr_health rr_cluster rr_protobuf_tool cli_retry
 	${rr_cluster_found_CASE_TESTS}
+	${rr_cluster_join_CASE_TESTS}
 	PROPERTIES ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/testdata/no-profiles;RR_PROFILE=")
 
 rr_apply_quarantine()

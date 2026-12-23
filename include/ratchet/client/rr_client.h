@@ -987,7 +987,7 @@ rrc_status_t rrc_found_abort(rrc_conn_t *conn);
 
 /* What rrc_found_joiner did. */
 typedef struct rrc_found_joiner {
-	int prepared;     /* 1 when the new node saved the member list */
+	int prepared;     /* 1 when the new node has saved the member list, now or before */
 	unsigned voters;  /* the voters of the cluster that the list was built from */
 	int server_error; /* the RRC_SRV_* code when the new node refused, else RRC_SRV_NONE */
 } rrc_found_joiner_t;
@@ -1005,7 +1005,9 @@ typedef struct rrc_found_joiner {
  * RRC_ERR_ARG when the cluster has no 3 or 5 voters (see voters). Unlike other results, *out lives
  * in cluster and is set whatever the status once the arguments are valid and the member list was
  * read. After this, call rrc_node_add. A node that saved the list and was then not added keeps the
- * list: wipe its data folder to start it again.
+ * list: call this again. That works while the members, the voters and the settings of the cluster
+ * are as the node saved them, else server_error is RRC_SRV_NOT_FORMING: wipe its data folder. A
+ * node that was a member before, of this cluster or another, must always be wiped.
  */
 rrc_status_t rrc_found_joiner(rrc_conn_t *cluster, const rrc_options_t *base, const char *host,
                               uint16_t port, const rrc_found_joiner_t **out);

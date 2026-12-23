@@ -192,8 +192,12 @@ The leader makes it a voter by itself once it has caught up.
 The new node must be forming (no saved member list).
 The tool first gives it the member list of the cluster (2 or more voters), and the node saves
 it and starts as a member.
-If the leader then refuses the node, the node keeps that list: wipe its data folder to use it
+If the node was then not added, it keeps that list: run
+.Cm add-node
 again.
+That works while the members, the voters and the settings of the cluster are as the node saved
+them; once they changed, wipe its data folder to use it again.
+A node that was a member of a cluster before, this one or another, must always be wiped first.
 An even number of voters is less fault tolerant than the odd number below it (4 voters need 3
 up, as 3 voters need 2).
 .Bl -tag -width Ds
