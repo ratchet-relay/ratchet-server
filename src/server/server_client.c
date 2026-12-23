@@ -1745,6 +1745,12 @@ static void feed_release(void *ctx, void *feed)
 	rr_delivery_release(feed);
 }
 
+static bool feed_over(void *ctx, void *feed)
+{
+	RR_UNUSED(ctx);
+	return rr_delivery_over(feed);
+}
+
 _Static_assert(RR_CLIENT_MAX_IN_FLIGHT_MAX == RR_NET_CLIENT_IN_FLIGHT_MAX,
                "client_max_in_flight fits what a SERVER_HELLO announces");
 
@@ -1822,6 +1828,7 @@ void rr_server_clients_hooks(struct rr_server *srv, rr_net_client_hooks_t *out)
 	out->restricted = !srv->cfg.global.accept_clients;
 	out->feed_next = feed_next;
 	out->feed_release = feed_release;
+	out->feed_over = feed_over;
 	out->pipelines = pipelines;
 	out->max_connections = srv->cfg.global.max_connections;
 	out->keepalive_ms = srv->cfg.global.client_keepalive_ms;

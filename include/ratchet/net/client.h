@@ -22,7 +22,9 @@
  * The reply to one request: a whole frame type and body. Type 0 means no reply is sent. A request
  * that opens a feed sets feed and feed_key: the connection sends the reply, then asks the feed for
  * frames whenever rr_net_peers_wake_clients names its key, until the connection ends, and then
- * releases it. The reference it holds belongs to the connection.
+ * releases it. The reference it holds belongs to the connection. A connection whose places are
+ * all taken releases a feed that is over for the new one; with none over it releases the new feed,
+ * sends ERROR LIMIT in place of the reply and closes.
  */
 typedef struct rr_net_client_reply {
 	uint8_t type;
@@ -95,7 +97,8 @@ typedef struct rr_net_client_hooks {
 	 * messages. feed_next runs on the loop thread, never blocks, and gives a whole frame (header
 	 * and body) that stays valid until the next call for the same feed, or false when it has none
 	 * now. The connection calls it again soon, and after every frame that the client sends.
-	 * feed_release runs once per feed on the loop thread when the connection ends.
+	 * feed_release runs once per feed on the loop thread, when the connection ends or when a new
+	 * feed takes the place of one that is over.
 	 */
 	bool (*feed_next)(void *ctx, void *feed, const uint8_t **frame, size_t *len);
 	void (*feed_release)(void *ctx, void *feed);
@@ -138,6 +141,12 @@ typedef struct rr_net_client_hooks {
 	uint32_t send_stall_ms; /* close when nothing was sent for this long. 0 for the default */
 	uint32_t threads;       /* event loops for client connections, 0 for 1 */
 	void *ctx;
+	/*
+	 * Optional. Loop thread, never blocks. True when the feed gives no frame ever again: a
+	 * connection with every place taken gives the place of such a feed to a new one once the last
+	 * frame of the old one is sent. NULL: a feed is never over.
+	 */
+	bool (*feed_over)(void *ctx, void *feed);
 } rr_net_client_hooks_t;
 
 /* The bytes of one request slot with req_bytes of server space: what an extra request holds. */

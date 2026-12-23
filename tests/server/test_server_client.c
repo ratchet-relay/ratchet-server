@@ -24,6 +24,7 @@
 #include "ratchet/format/hdrblock.h"
 #include "ratchet/format/partition.h"
 #include "ratchet/format/topic_payload.h"
+#include "ratchet/net/client.h"
 #include "ratchet/net/client_frame.h"
 #include "ratchet/net/frame.h"
 #include "ratchet/platform/clock.h"
@@ -7307,6 +7308,101 @@ static int next_is_end(rrt_client_t *c, uint16_t code)
 }
 
 /*
+ * ended subscriptions of one connection end, with their topic or (acl not NULL: the version of the
+ * table) with a revoke of consume that is then granted again. Then it subscribes once more, to a
+ * topic with one message. *silent: the SUBSCRIBE was answered OK and nothing came after it.
+ */
+static int subscribe_after_ended(rrt_client_t *admin, uint32_t ended, const char *topic,
+                                 uint32_t *acl, bool *silent)
+{
+	rrt_client_t app;
+	reply_t r;
+	uint32_t id = 0;
+	uint8_t type = 0;
+	size_t len = 0;
+	char name[32];
+
+	CHECK(create(admin, 100, topic, 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 100, &id));
+	CHECK(connect_as(&app, ports[0], "user") == 0);
+
+	for (uint32_t i = 0; i < ended; i++) {
+		snprintf(name, sizeof(name), "old-%u", (unsigned) i);
+		CHECK(subscribe(&app, 101u + i, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, name, topic,
+		                &r) == 0);
+		CHECK(is_subscribe_ok(&r, 101u + i, 100, &id));
+	}
+
+	if (acl == NULL) {
+		CHECK(drop_for(admin, 120, topic, 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
+	} else {
+		CHECK(acl_change(admin, RR_NET_ACL_OP_REMOVE, 121, *acl, RR_NET_ACL_CONSUME, USER,
+		                 "events*", &r) == 0);
+		CHECK(is_acl_ok(&r, 121, *acl + 1u));
+		CHECK(acl_change(admin, RR_NET_ACL_OP_ADD, 122, *acl + 1u, RR_NET_ACL_CONSUME, USER,
+		                 "events*", &r) == 0);
+		CHECK(is_acl_ok(&r, 122, *acl + 2u));
+		*acl += 2u;
+	}
+
+	for (uint32_t i = 0; i < ended; i++) {
+		CHECK(next_is_end(&app, acl == NULL ? RR_NET_ERR_TOPIC_DELETED : RR_NET_ERR_DENIED) == 0);
+	}
+
+	/* The places of the ended ones are free again: the OK is followed by the message. */
+	snprintf(name, sizeof(name), "after-%u", (unsigned) ended);
+	CHECK(subscribe(&app, 130, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, 0, name, "events", &r) ==
+	      0);
+	CHECK(r.type == RR_NET_FRAME_SUBSCRIBE_OK);
+	*silent = rrt_client_recv_frame(&app, &type, dbuf, sizeof(dbuf), &len) != 0;
+	CHECK(!*silent || app.recv_why == RRT_RECV_TIMEOUT);
+	CHECK(*silent || type == RR_NET_FRAME_BATCH);
+
+	rrt_client_close(&app);
+	return 0;
+}
+
+/* An ended subscription does not count against a later one of the same connection. */
+static int test_subscribe_after_ended(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint32_t acl = 1;
+	bool silent = true;
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(publish(&user, 3, RR_NET_PUBLISH_ALONE, "events", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 3, 1, RR_NET_MSG_OK, 0));
+
+	CHECK(subscribe_after_ended(&admin, RR_NET_CLIENT_FEEDS_MAX - 1u, "events-7", NULL, &silent) ==
+	      0);
+	CHECK(!silent);
+	CHECK(subscribe_after_ended(&admin, RR_NET_CLIENT_FEEDS_MAX, "events-8", NULL, &silent) == 0);
+
+	if (silent) {
+		fprintf(stderr, "after 8 ended subscriptions: SUBSCRIBE_OK, then no frame for 5 s\n");
+	}
+
+	CHECK(!silent);
+
+	/* The same when a revoke of consume ended them. */
+	CHECK(subscribe_after_ended(&admin, RR_NET_CLIENT_FEEDS_MAX, "events-9", &acl, &silent) == 0);
+	CHECK(!silent);
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
+/*
  * A change of the ACL table that leaves consume to the principal keeps its subscription open. A
  * revoke of consume ends it and its standby with DENIED, and a standby of another principal that
  * keeps consume takes the stream over after the last ack.
@@ -12540,6 +12636,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(retention_late_partition_dry_run),
     RRT_CASE(topic_drop),
     RRT_CASE(topic_drop_prepared),
+    RRT_CASE(subscribe_after_ended),
     RRT_CASE(revoke_ends_stream),
     RRT_CASE(seek),
     RRT_CASE(seek_standby),

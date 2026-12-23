@@ -128,28 +128,9 @@ static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 
 	RR_UNUSED(st);
 
-	/* A slot posted again while it runs goes on a new list: walk the copy of the links. */
-	while (list != NULL) {
-		rr_net_client_slot_t *s = list;
-
-		list = s->taken_next;
-
-		if (!s->attached) {
-			s->attached = true;
-			lp->conns[lp->conn_count++] = s;
-		}
-
-		rr_net_client_run(s, now);
-	}
-
-	if (budget) {
-		rr_net_budget_run(lp, now);
-	}
-
 	/*
-	 * The connections with a feed of a woken key look now; no other connection is touched. They
-	 * are gathered first: a run may end a connection, which unlinks its feeds, or attach a feed,
-	 * which may move the table.
+	 * The connections with a feed of a woken key are gathered before any run: a run may end a
+	 * connection, which unlinks its feeds, or attach a feed, which may replace keys and taken.
 	 */
 	size_t woken = 0;
 
@@ -173,6 +154,25 @@ static void take_ready(rr_net_client_loop_t *lp, uint64_t now)
 		             (unsigned) k->key, feeds);
 	}
 
+	/* A slot posted again while it runs goes on a new list: walk the copy of the links. */
+	while (list != NULL) {
+		rr_net_client_slot_t *s = list;
+
+		list = s->taken_next;
+
+		if (!s->attached) {
+			s->attached = true;
+			lp->conns[lp->conn_count++] = s;
+		}
+
+		rr_net_client_run(s, now);
+	}
+
+	if (budget) {
+		rr_net_budget_run(lp, now);
+	}
+
+	/* The woken connections look now; no other connection is touched. */
 	for (size_t i = 0; i < woken; i++) {
 		rr_net_client_slot_t *s = lp->woken[i];
 
@@ -261,17 +261,13 @@ bool rr_net_client_loop_link(rr_net_client_slot_t *s, size_t i, uint32_t key)
 	return true;
 }
 
-void rr_net_client_loop_unlink(rr_net_client_slot_t *s)
+/* Take the linked feeds in places [from, to) out of the lists of their keys. */
+static void unlink_places(rr_net_client_slot_t *s, size_t from, size_t to)
 {
 	rr_net_client_loop_t *lp = s->loop;
-
-	if (s->feed_count == 0) {
-		return;
-	}
-
 	bool locked = rr_mutex_lock(&lp->mu) == RR_OK;
 
-	for (size_t i = 0; i < s->feed_count; i++) {
+	for (size_t i = from; i < to; i++) {
 		rr_net_feed_ref_t *r = &s->feed_refs[i];
 
 		if (r->slot == NULL) {
@@ -305,6 +301,18 @@ void rr_net_client_loop_unlink(rr_net_client_slot_t *s)
 		RR_LOG_ERROR("cannot lock the loop of client session %llu: its feed keys keep their count",
 		             (unsigned long long) s->session_id);
 	}
+}
+
+void rr_net_client_loop_unlink(rr_net_client_slot_t *s)
+{
+	if (s->feed_count > 0) {
+		unlink_places(s, 0, s->feed_count);
+	}
+}
+
+void rr_net_client_loop_unlink_feed(rr_net_client_slot_t *s, size_t i)
+{
+	unlink_places(s, i, i + 1u);
 }
 
 /* Let go of the connections that ended. */

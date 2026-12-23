@@ -366,6 +366,9 @@ bool rr_net_client_loop_link(rr_net_client_slot_t *s, size_t i, uint32_t key);
 /* Take every feed of the slot out of the lists of its loop. Loop thread. */
 void rr_net_client_loop_unlink(rr_net_client_slot_t *s);
 
+/* Take feed place i of the slot out of the list of its key. Loop thread. */
+void rr_net_client_loop_unlink_feed(rr_net_client_slot_t *s, size_t i);
+
 /* Connection steps (client_serve.c). Loop thread. */
 
 /* Run the connection: what its events, its completion and its timers allow. */

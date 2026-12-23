@@ -357,6 +357,20 @@ static bool queue_reply(rr_net_client_slot_t *s, rr_net_client_reply_t *reply)
 	return true;
 }
 
+/* A place whose feed is over with no frame left to send, or RR_NET_CLIENT_FEEDS_MAX for none. */
+static size_t ended_place(const rr_net_client_slot_t *s)
+{
+	const rr_net_client_hooks_t *hk = hooks_of(s);
+
+	for (size_t i = 0; hk->feed_over != NULL && i < s->feed_count; i++) {
+		if (!busy(s, RR_NET_SEND_FEED_BIT(i)) && hk->feed_over(hk->ctx, s->feeds[i])) {
+			return i;
+		}
+	}
+
+	return RR_NET_CLIENT_FEEDS_MAX;
+}
+
 /*
  * The answer to a request frame. Rule A: a feed starts only after its reply is queued. The slot
  * stays put while its reply is in the send queue.
@@ -392,8 +406,24 @@ static void after_frame(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint64_t 
 
 	void *feed = reply->feed;
 	uint32_t feed_key = reply->feed_key;
+	size_t place = s->feed_count;
 
 	reply->feed = NULL;
+
+	if (feed != NULL && hk->feed_release != NULL && place == RR_NET_CLIENT_FEEDS_MAX) {
+		place = ended_place(s);
+
+		if (place == RR_NET_CLIENT_FEEDS_MAX) {
+			RR_LOG_WARN("closing client session %llu: a new feed finds all %u places of the "
+			            "connection taken",
+			            (unsigned long long) s->session_id, (unsigned) RR_NET_CLIENT_FEEDS_MAX);
+			hk->feed_release(hk->ctx, feed);
+			drop_reply(s, reply);
+			recycle(s, r);
+			refuse(s, RR_NET_ERR_LIMIT);
+			return;
+		}
+	}
 
 	if (!queue_reply(s, reply)) {
 		if (feed != NULL && hk->feed_release != NULL) {
@@ -412,17 +442,22 @@ static void after_frame(rr_net_client_slot_t *s, rr_net_conn_req_t *r, uint64_t 
 	}
 
 	if (feed != NULL && hk->feed_release != NULL) {
-		if (s->feed_count >= RR_NET_CLIENT_FEEDS_MAX) {
-			hk->feed_release(hk->ctx, feed);
-		} else if (!rr_net_client_loop_link(s, s->feed_count, feed_key)) {
+		if (place < s->feed_count) {
+			rr_net_client_loop_unlink_feed(s, place);
+			hk->feed_release(hk->ctx, s->feeds[place]);
+		} else {
+			s->feed_count++;
+		}
+
+		/* The place holds the feed from here, linked or not: the close releases it once. */
+		s->feeds[place] = feed;
+
+		if (!rr_net_client_loop_link(s, place, feed_key)) {
 			/* A feed that no wake can reach would stall: end the connection instead. */
 			RR_LOG_ERROR("closing client session %llu: no memory for the key of a new feed",
 			             (unsigned long long) s->session_id);
-			hk->feed_release(hk->ctx, feed);
 			begin_close(s);
 			return;
-		} else {
-			s->feeds[s->feed_count++] = feed;
 		}
 	}
 
@@ -825,8 +860,10 @@ static void pull_feeds(rr_net_client_slot_t *s, bool *progress)
 	/* Set again by a wake of a feed key, an answer, or a write that made room. */
 	s->feeds_due = false;
 
+	size_t start = s->feed_next;
+
 	for (size_t i = 0; i < s->feed_count && s->out.bytes < s->owner->send_buffer_bytes; i++) {
-		size_t at = (s->feed_next + i) % s->feed_count;
+		size_t at = (start + i) % s->feed_count;
 		const uint8_t *frame = NULL;
 		size_t len = 0;
 
