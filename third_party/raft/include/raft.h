@@ -1305,7 +1305,8 @@ const char *raft_get_state_str(raft_server_t *me);
 const char *raft_get_error_str(int err);
 
 /** Get the most recent log's term
- * @return the last log term */
+ * @return the last log term, 0 when the log is empty or its last entry cannot
+ * be read */
 raft_term_t raft_get_last_log_term(raft_server_t *me);
 
 /** Become leader
