@@ -38,6 +38,22 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 574 · C API behavior: a failed redirect and a connection ended by the node no longer leave a dead connection
+
+- C API behavior: a request whose redirect target cannot be opened still returns the status of
+  that open (`RRC_ERR_IO`, `RRC_ERR_TIMEOUT`, `RRC_ERR_TLS` and so on). The link is closed, and the
+  next call, `rrc_publish_send` included, opens it again to the node the connection was on. Before,
+  every later call returned `RRC_ERR_IO` without dialing. `rrc_redirect_target` names the target;
+  `rrc_peer_host` and `rrc_peer_port` name the node the connection was on.
+- C API behavior: an `ERROR` with request id 0 on a serving connection (the node stopped accepting
+  clients, `NOT_ACCEPTING`) gives `RRC_ERR_SERVER` with its code on a request, was
+  `RRC_ERR_PROTOCOL`. The link is closed and the next call opens it again; while the node still
+  refuses, that call gets the refusal of the hello. `rrc_publish_poll` answers every unanswered
+  publish `RRC_ERR_SERVER` with `server_error` set to that code, was `RRC_ERR_PROTOCOL`.
+  `rrc_not_taken` is still 0 for `RRC_SRV_NOT_ACCEPTING`.
+- Impact: optional. No frame, error code or limit changes. An SDK should treat an `ERROR` with
+  request id 0 as the end of the connection and report its code.
+
 ### 2026-12-23 · PR 572 · Server behavior: a connection reuses the place of an ended subscription
 
 - Server behavior: a connection holds at most 8 open subscriptions. One that the node ended with

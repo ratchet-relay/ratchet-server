@@ -7,13 +7,17 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 
-/* Close the link: every unanswered publish is answered with status, and the next send reopens. */
+/*
+ * Close the link: every unanswered publish is answered with status, and with the code the node
+ * gave when status is RRC_ERR_SERVER. The next send reopens.
+ */
 static void lose(rrc_conn_t *c, rrc_status_t status)
 {
 	rrci_link_close(c);
 	c->reopen = true;
 	c->pub_lost = c->pub_count;
 	c->pub_lost_status = status;
+	c->pub_lost_error = status == RRC_ERR_SERVER ? c->server_error : RRC_SRV_NONE;
 }
 
 /* Make the window hold max_in_flight slots. Only an empty window changes size. */
@@ -92,7 +96,10 @@ rrc_status_t rrc_publish_send(rrc_conn_t *c, const char *topic, const uint8_t *i
 	return rc;
 }
 
-/* Turn the frame that answers request_id into done. RRC_ERR_PROTOCOL when it is not one. */
+/*
+ * Turn the frame that answers request_id into done. RRC_ERR_PROTOCOL when it is not one, and
+ * RRC_ERR_SERVER for an ERROR with request id 0: the node ended the connection.
+ */
 static rrc_status_t answer(rrc_conn_t *c, uint8_t type, size_t len, uint32_t request_id,
                            rrc_publish_done_t *done)
 {
@@ -116,11 +123,17 @@ static rrc_status_t answer(rrc_conn_t *c, uint8_t type, size_t len, uint32_t req
 	if (type == RR_NET_FRAME_ERROR) {
 		rr_net_error_t e;
 
-		if (rr_net_error_decode(body, len, &e) != RR_OK || e.request_id != request_id) {
+		if (rr_net_error_decode(body, len, &e) != RR_OK ||
+		    (e.request_id != request_id && e.request_id != 0)) {
 			return RRC_ERR_PROTOCOL;
 		}
 
 		c->server_error = e.code;
+
+		if (e.request_id == 0) {
+			return RRC_ERR_SERVER;
+		}
+
 		done->server_error = e.code;
 		done->status = RRC_ERR_SERVER;
 		return RRC_OK;
@@ -173,6 +186,7 @@ rrc_status_t rrc_publish_poll(rrc_conn_t *c, uint32_t wait_ms, const rrc_publish
 
 		if (c->pub_lost != 0) {
 			done->status = c->pub_lost_status;
+			done->server_error = c->pub_lost_error;
 			c->pub_lost--;
 		} else {
 			uint8_t type = RRCI_NO_FRAME;

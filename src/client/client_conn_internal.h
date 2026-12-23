@@ -139,7 +139,7 @@ struct rrc_conn {
 	char *server_id;
 	uint32_t timeout_ms;
 	uint32_t max_redirects;
-	bool reopen; /* a request timed out and closed the link: the next request opens it again */
+	bool reopen; /* the library closed the link: the next request or send opens it again */
 	uint32_t next_id;
 	uint64_t last_rx_us; /* when the last frame was read, PING and PONG included */
 	int server_error;
@@ -156,6 +156,7 @@ struct rrc_conn {
 	uint32_t pub_count;
 	uint32_t pub_lost; /* the first pub_lost of them are answered pub_lost_status */
 	rrc_status_t pub_lost_status;
+	int pub_lost_error; /* the RRC_SRV_* code when pub_lost_status is RRC_ERR_SERVER */
 	rrci_buf_t pub_buf;
 	rrc_publish_done_t pub_done; /* the answer the last rrc_publish_poll gave */
 	uint16_t redirect_port;
@@ -210,9 +211,11 @@ rrc_status_t rrci_link_recv_wait(rrc_conn_t *c, uint32_t wait_ms, rrci_buf_t *bu
 
 /*
  * Send a request and read its reply. A REDIRECT moves the connection to its target and sends the
- * request again; with max_redirects 0 it gives RRC_ERR_REDIRECT and keeps the link. An ERROR gives
- * RRC_ERR_SERVER at once. A reply that is not of reply_type is RRC_ERR_PROTOCOL. The body starts
- * with the request id.
+ * request again; with max_redirects 0 it gives RRC_ERR_REDIRECT and keeps the link. A target that
+ * cannot be opened gives the status of that open: the link is closed, the address stays the node
+ * it was on, and the next request opens it again. An ERROR gives RRC_ERR_SERVER at once; one with
+ * request id 0 also closes the link, and the next request opens it again. A reply that is not of
+ * reply_type is RRC_ERR_PROTOCOL. The body starts with the request id.
  */
 rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,
                           uint8_t reply_type, uint8_t *reply, size_t cap, size_t *reply_len);

@@ -14,6 +14,7 @@
 #include "ratchet/platform/dir.h"
 #include "testcluster.h"
 #include "testpki.h"
+#include "testport.h"
 
 #define CHECK(c)                                                                                   \
 	do {                                                                                           \
@@ -274,6 +275,133 @@ static int test_timeout_reopens(void)
 	return 0;
 }
 
+/*
+ * A redirect whose target takes the connect and does not answer times out, and the next request
+ * opens the link again. The node redirects to itself, so the first node and the target are one.
+ */
+static int test_redirect_timeout_reopens(void)
+{
+	fs_t fs;
+	rrc_options_t *o = NULL;
+	rrc_conn_t *c = NULL;
+	const rrc_topic_drop_info_t *info = NULL;
+	rr_socket_t dead;
+	size_t dialed = 0;
+	void *result = NULL;
+
+	CHECK(listen_here(&fs) == 0);
+
+	const fs_step_t redirects[] = {ACCEPT(), EXPECT(),
+	                               SEND(RR_NET_FRAME_REDIRECT, redirect, redirect_len)};
+	const fs_step_t serves[] = {ACCEPT(), EXPECT(),
+	                            SEND(RR_NET_FRAME_TOPIC_DROP_OK, drop_ok_2, drop_ok_2_len), END()};
+
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", redirects,
+	               sizeof(redirects) / sizeof(redirects[0])) == 0);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs.port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 1000) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
+	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_TIMEOUT);
+	CHECK(rrc_redirect_group(c) == 7);
+
+	/* The script ended and the listener stays open: drop the connects that nobody answered. */
+	CHECK(rr_thread_join(&fs.thread, &result) == RR_OK);
+	CHECK(atomic_load(&fs.done) == sizeof(redirects) / sizeof(redirects[0]));
+
+	while (rr_socket_accept(&fs.listener, 0, &dead) == RR_OK) {
+		rr_socket_close(&dead);
+		dialed++;
+	}
+
+	CHECK(dialed >= 1);
+
+	/* The node answers again. */
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", serves,
+	               sizeof(serves) / sizeof(serves[0])) == 0);
+
+	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);
+
+	fprintf(stderr, "request after the failed redirect: %s\n", rrc_strerror(st));
+	CHECK(st == RRC_OK);
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
+	return 0;
+}
+
+/*
+ * A redirect to a node that refuses the connect fails, and the connection goes back to the node it
+ * was on: the next request, or with publish the next rrc_publish_send, dials that node.
+ */
+static int test_redirect_refused_reopens(bool publish)
+{
+	static const uint8_t msg_id[RRC_ID_BYTES] = {1};
+	const uint8_t stored = RR_NET_MSG_OK;
+	fs_t fs;
+	rrc_options_t *o = NULL;
+	rrc_conn_t *c = NULL;
+	const rrc_topic_drop_info_t *info = NULL;
+	const rrc_publish_done_t *done = NULL;
+	const char *host = NULL;
+	uint8_t to_down[RR_NET_REDIRECT_FIXED + RR_NET_HOST_MAX];
+	uint8_t publish_ok_2[RR_NET_PUBLISH_OK_FIXED + 1u];
+	size_t to_down_len = 0;
+	size_t ok_len = 0;
+	uint16_t port = 0;
+	rr_net_redirect_t to = {.request_id = 1,
+	                        .term = 3,
+	                        .host = "127.0.0.1",
+	                        .group_id = 7,
+	                        .role = RR_NET_REDIRECT_LEADER};
+
+	CHECK(listen_here(&fs) == 0);
+
+	/* Nothing listens on a reserved port, and no other test takes it. */
+	to.port = rrt_port_reserve();
+	CHECK(to.port != 0 && to.port != fs.port);
+	CHECK(rr_net_redirect_encode(&to, to_down, &to_down_len) == RR_OK);
+	rr_net_publish_ok_encode(2, &stored, 1, publish_ok_2, &ok_len);
+
+	const fs_step_t steps[] = {
+	    ACCEPT(),
+	    EXPECT(),
+	    SEND(RR_NET_FRAME_REDIRECT, to_down, to_down_len),
+	    ACCEPT(),
+	    {FS_EXPECT, publish ? RR_NET_FRAME_PUBLISH : RR_NET_FRAME_TOPIC_DROP, NULL, 0, 0, NULL},
+	    publish ? (fs_step_t) SEND(RR_NET_FRAME_PUBLISH_OK, publish_ok_2, ok_len)
+		        : (fs_step_t) SEND(RR_NET_FRAME_TOPIC_DROP_OK, drop_ok_2, drop_ok_2_len),
+	    END()};
+
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               sizeof(steps) / sizeof(steps[0])) == 0);
+	CHECK(rrc_options_new(&o) == RRC_OK);
+	CHECK(rrc_options_set_node(o, "127.0.0.1", fs.port) == RRC_OK);
+	CHECK(rrc_options_set_tls(o, FAKE "/user.crt", FAKE "/user.key", FAKE "/ca.crt") == RRC_OK);
+	CHECK(rrc_options_set_timeout_ms(o, 5000) == RRC_OK);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
+	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_IO);
+	CHECK(rrc_redirect_target(c, &host, &port) == RRC_OK && port == to.port);
+	CHECK(rrc_peer_port(c) == fs.port && strcmp(rrc_peer_host(c), "127.0.0.1") == 0);
+
+	if (publish) {
+		CHECK(rrc_publish_send(c, "orders", msg_id, NULL, 0, "v", 1, NULL, 0, 5) == RRC_OK);
+		CHECK(rrc_publish_poll(c, 5000, &done) == RRC_OK);
+		CHECK(done != NULL && done->tag == 5 && done->status == RRC_OK);
+	} else {
+		CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_OK);
+	}
+
+	CHECK(rrc_peer_port(c) == fs.port);
+	rrc_close(c);
+
+	/* Every step ran: the node took the second connection. */
+	CHECK(fs_join(&fs) == 0);
+	return 0;
+}
+
 /* An SSL error the caller left queued does not turn a read timeout into RRC_ERR_IO. */
 static int test_stale_error_read_timeout(void)
 {
@@ -344,6 +472,9 @@ int main(void)
 	CHECK(test_no_leader_then_ok() == 0);
 	CHECK(test_timeout_reopens() == 0);
 	CHECK(test_stale_error_read_timeout() == 0);
+	CHECK(test_redirect_timeout_reopens() == 0);
+	CHECK(test_redirect_refused_reopens(false) == 0);
+	CHECK(test_redirect_refused_reopens(true) == 0);
 	puts("request_retry: ok");
 	return 0;
 }

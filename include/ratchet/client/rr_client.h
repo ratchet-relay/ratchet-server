@@ -120,8 +120,11 @@ typedef enum rrc_server_error {
 	RRC_SRV_EXT_MISSING = 23,      /* an extension is not loaded on a node */
 	RRC_SRV_EXT_UNKNOWN_OP = 24,   /* no such extension or op, or not enabled on the topic */
 	RRC_SRV_EXT_FAILED = 25, /* an extension of the topic failed on this node: publishes refused */
-	RRC_SRV_NOT_ACCEPTING =
-	    26, /* this node takes no clients without admin or monitor: try another */
+	/*
+	 * This node takes no clients without admin or monitor: try another. On an open connection the
+	 * node closed the link with it, and the next call opens it again.
+	 */
+	RRC_SRV_NOT_ACCEPTING = 26,
 	RRC_SRV_MEMBER_EXISTS = 27,      /* the node is already a member */
 	RRC_SRV_NOT_MEMBER = 28,         /* the node is not a member */
 	RRC_SRV_NOT_CAUGHT_UP = 29,      /* retry later: the node has not caught up with the log */
@@ -178,13 +181,17 @@ rrc_status_t rrc_options_set_server_id(rrc_options_t *opts, const char *server_i
 /*
  * Connect, read and write, 0 means 10,000. A request with no reply by then returns
  * RRC_ERR_TIMEOUT: its outcome is unknown, the link is closed, and the next call opens it again
- * to the same node.
+ * to the same node. A redirect whose target cannot be opened returns the status of that open,
+ * RRC_ERR_TIMEOUT included: the request was not taken, the link is closed, and the next call opens
+ * it again to the node the connection was on.
  */
 rrc_status_t rrc_options_set_timeout_ms(rrc_options_t *opts, uint32_t timeout_ms);
 
 /*
  * The redirects one request follows; a new object holds 5. 0 does not follow: a REDIRECT gives
- * RRC_ERR_REDIRECT, the link stays open, and rrc_redirect_target names the node.
+ * RRC_ERR_REDIRECT, the link stays open, and rrc_redirect_target names the node. A followed
+ * redirect whose target cannot be opened ends the request with that failure:
+ * rrc_redirect_target names the target, and rrc_peer_host the node the connection was on.
  */
 rrc_status_t rrc_options_set_max_redirects(rrc_options_t *opts, uint32_t max_redirects);
 
@@ -561,8 +568,10 @@ rrc_status_t rrc_publish_send(rrc_conn_t *conn, const char *topic, const uint8_t
  * answer: RRC_ERR_SERVER (server_error), RRC_ERR_REJECTED (reject_code; the extension and text are
  * rrc_last_rejection), RRC_ERR_REDIRECT (the node is rrc_redirect_target; the link stays open), and
  * RRC_ERR_IO, RRC_ERR_TIMEOUT or RRC_ERR_PROTOCOL when the link was lost or closed: the outcome is
- * unknown, so publish again with the same id (RRC_PUBLISH_CONFLICT means it was stored). After a
- * lost link, the next send opens it again. Returns RRC_ERR_ARG for a NULL conn or out, else RRC_OK.
+ * unknown, so publish again with the same id (RRC_PUBLISH_CONFLICT means it was stored). When the
+ * node ends the connection (RRC_SRV_NOT_ACCEPTING), the link is closed and every unanswered
+ * publish is answered RRC_ERR_SERVER with that code. After a lost or closed link, the next send
+ * opens it again. Returns RRC_ERR_ARG for a NULL conn or out, else RRC_OK.
  */
 rrc_status_t rrc_publish_poll(rrc_conn_t *conn, uint32_t wait_ms, const rrc_publish_done_t **out);
 
