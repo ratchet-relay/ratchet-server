@@ -830,9 +830,9 @@ const _Atomic uint64_t *rr_apply_topic_first(const rr_apply_t *a, uint32_t topic
  */
 
 /*
- * Remove a topic of a group that is being deleted, with no log entry: the drop op runs, then the
- * writers are drained so drop_files runs too, prepared transactions stay. An unknown topic is a
- * no-op. Apply thread only.
+ * Remove a topic of a group that is being deleted, with no log entry: the drop op runs, then
+ * drop_files, prepared transactions stay. An unknown topic is a no-op. After rr_apply_store_stop
+ * and rr_apply_writers_stop. Apply thread only.
  */
 void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id);
 

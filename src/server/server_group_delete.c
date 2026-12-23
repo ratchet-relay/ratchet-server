@@ -94,8 +94,9 @@ static rr_status_t delete_group(struct rr_server *srv, uint32_t id)
 	} else {
 		g->deleting = true;
 
-		/* A topic removal changes the store's table from this thread. */
+		/* A topic removal changes the store's table from this thread, with no writer to wait on. */
 		rr_apply_store_stop(g->replay.apply);
+		rr_apply_writers_stop(g->replay.apply);
 
 		/* The extensions hear of each topic: its TOPIC_DETACH entry may never come. */
 		while (rr_apply_topic_count(g->replay.apply) > 0) {
