@@ -323,6 +323,8 @@ static int verify(uint64_t acked_index, int *dropped)
 
 	uint64_t first_applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
 
+	/* The create may stop its replay early, before the messages that the child acked. */
+	CHECK(run_to(srv, acked_index) == 0);
 	CHECK(run_written(srv) == 0);
 	found = rr_server_topic_find(srv, TOPIC_NAME, &topic_id);
 
