@@ -27,11 +27,23 @@ void rr_srvheard_note(struct rr_server *srv, int32_t from)
 		}
 	}
 
-	if (srv->heard_count < RR_CONSENSUS_MEMBERS_MAX) {
-		srv->heard[srv->heard_count].id = from;
-		srv->heard[srv->heard_count].us = now;
+	size_t slot = srv->heard_count;
+
+	if (slot < RR_CONSENSUS_MEMBERS_MAX) {
 		srv->heard_count++;
+	} else {
+		/* The live peers are fewer than the entries: the oldest entry left or is down. */
+		slot = 0;
+
+		for (size_t i = 1; i < RR_CONSENSUS_MEMBERS_MAX; i++) {
+			if (now - srv->heard[i].us > now - srv->heard[slot].us) {
+				slot = i;
+			}
+		}
 	}
+
+	srv->heard[slot].id = from;
+	srv->heard[slot].us = now;
 }
 
 /* True when this node and the voters heard within the window are a majority of the voters. */

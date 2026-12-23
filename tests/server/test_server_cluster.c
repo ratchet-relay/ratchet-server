@@ -9116,6 +9116,193 @@ static int test_stale_cluster_guard(void)
 	return 0;
 }
 
+/* Counts the vote answers that reached a stand-in. */
+static rr_status_t count_votes(void *ctx, uint32_t group_id, int32_t from,
+                               const rr_consensus_msg_t *m)
+{
+	RR_UNUSED(group_id);
+	RR_UNUSED(from);
+	*(int *) ctx += m->type == RR_CONSENSUS_VOTE_RESP;
+	return RR_OK;
+}
+
+/* Tick until the cluster group and the default group have n members on every running node. */
+static int wait_both_members(size_t n)
+{
+	static rr_server_test_group_t t;
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);; sleep_ms(1)) {
+		bool all = true;
+
+		CHECK(now_ms() < end && tick_all() == 0);
+
+		for (int i = 0; i < SLOTS; i++) {
+			for (uint32_t g = 0; g <= RR_GROUP_DEFAULT_ID && srv[i] != NULL; g++) {
+				all = all && rr_server_test_group(srv[i], g, &t) == RR_OK && t.member_count == n;
+			}
+		}
+
+		if (all) {
+			return 0;
+		}
+	}
+}
+
+/* A node at a new address joins, node to hears it and answers, and the node is dropped again. */
+static int visit_from_stranger(int to)
+{
+	const char *cert = ROOT "/stranger.crt";
+	const char *key = ROOT "/stranger.key";
+	uint16_t port = rrt_port_reserve();
+	rr_net_peer_t peer = {.id = node_id_of(to), .host = "127.0.0.1", .port = ports[to]};
+	rr_net_peers_config_t pc = {.peers = &peer,
+	                            .peer_count = 1,
+	                            .listen_addr = "127.0.0.1",
+	                            .listen_port = port,
+	                            .cert_path = cert,
+	                            .key_path = key,
+	                            .ca_path = ROOT "/ca.crt",
+	                            .frame_bytes = 64u * 1024u};
+	rr_consensus_msg_t m = {.type = RR_CONSENSUS_VOTE_REQ};
+	rr_net_peers_t *net = NULL;
+	int32_t id = 0;
+	int answers = 0;
+	int cl = cluster_leader();
+
+	CHECK(port != 0 && rr_crypto_node_id("127.0.0.1", port, &id) == RR_OK);
+	CHECK(rrt_issue_node(pki_ca, "127.0.0.1", port, cert, key) == 0);
+	pc.node_id = id;
+	m.candidate_id = id;
+	CHECK(cl >= 0 && rr_server_member_add(srv[cl], id, "127.0.0.1", port, true) == RR_OK);
+	CHECK(rr_net_peers_start(&pc, &net) == RR_OK);
+	CHECK(wait_both_members(NODES + 1) == 0);
+
+	/* A vote request of term 0 changes nothing, and its answer shows that the node was heard. */
+	for (uint64_t end = now_ms() + rrt_ms(30000); answers == 0; sleep_ms(5)) {
+		CHECK(now_ms() < end && tick_all() == 0);
+		CHECK(rr_net_peers_send(net, RR_GROUP_CLUSTER_ID, node_id_of(to), &m) == RR_OK);
+		CHECK(rr_net_peers_drain(net, 64, count_votes, &answers) == RR_OK);
+	}
+
+	cl = cluster_leader();
+	CHECK(cl >= 0 && rr_server_member_remove(srv[cl], id) == RR_OK);
+	CHECK(wait_both_members(NODES) == 0);
+	rr_net_peers_stop(net);
+	rr_file_unlink(cert);
+	rr_file_unlink(key);
+	return 0;
+}
+
+/*
+ * Fill the logs of both groups until every founder has deleted the files with the entries so far:
+ * a node that joins then starts from a snapshot, not from each member change before it.
+ */
+static int cut_both_logs(int leader)
+{
+	static uint8_t data[8192];
+	rr_server_extfile_spec_t fs = {
+	    .ext = "alpha", .name = "schemas", .data = data, .len = sizeof(data)};
+	uint64_t upto[2] = {applied_of(leader, 0), applied_of(leader, 1)};
+	uint64_t last = 0;
+	bool cut = false;
+
+	for (uint64_t end = now_ms() + rrt_ms(30000), seq = 1; !cut; seq += 40) {
+		CHECK(now_ms() < end);
+		data[0]++;
+		CHECK(put_file(&fs) == 0);
+		CHECK(commit_ticking(leader, seq, 40, &last) == 0 && wait_applied(last, 15000) == 0);
+		tick_for(100);
+		cut = true;
+
+		for (int i = 0; i < NODES; i++) {
+			cut = cut && first_group_index(i, 0) > upto[0] && first_group_index(i, 1) > upto[1];
+		}
+	}
+
+	return 0;
+}
+
+/* Tick for ms: node a leads the default group and is not fenced on any tick. */
+static int never_fenced(int a, long ms, const char *when)
+{
+	for (long n = 0; n < ms; n++) {
+		CHECK(step() == 0);
+		CHECK(rr_server_is_leader(srv[a], RR_GROUP_DEFAULT_ID));
+
+		if (rr_server_lease_fenced(srv[a], RR_GROUP_DEFAULT_ID) != 0) {
+			fprintf(stderr, "the leader is fenced %s\n", when);
+			CHECK(0);
+		}
+	}
+
+	return 0;
+}
+
+/* Node a commits one entry and every running node applies it. */
+static int quorum_works(int a, uint64_t seq)
+{
+	uint64_t last = 0;
+
+	CHECK(commit_n(a, seq, 1, &last) == 0 && wait_applied(last, 15000) == 0);
+	CHECK(rr_server_is_leader(srv[a], RR_GROUP_DEFAULT_ID));
+	return 0;
+}
+
+/* Stop founder down for 3 s: three of four voters run, so leader a is never fenced. */
+static int fence_with_one_down(int a, int down, uint64_t seq, int strangers)
+{
+	rr_server_destroy(srv[down]);
+	srv[down] = NULL;
+
+	if (never_fenced(a, 3000, "with 3 of 4 voters up") != 0) {
+		fprintf(stderr, "node %d is down, after %d nodes came and went\n", down + 1, strangers);
+		CHECK(0);
+	}
+
+	CHECK(quorum_works(a, seq) == 0);
+	CHECK(rr_server_create(&cfgs[down], &srv[down]) == RR_OK);
+	return quorum_works(a, seq + 1);
+}
+
+/*
+ * The default group's leader has heard that many nodes that came and went. Then node 4 joins as a
+ * voter. With each founder stopped in turn, three of four voters run, so the leader must not fence
+ * itself.
+ */
+static int fence_after_strangers(int strangers)
+{
+	int a = -1;
+
+	limit_owner_ms = 1000;
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&a) == 0);
+
+	for (int n = 0; n < strangers; n++) {
+		CHECK(visit_from_stranger(a) == 0);
+	}
+
+	CHECK(cut_both_logs(a) == 0);
+	CHECK(make_joiner() == 0 && join_and_promote(a) == 0);
+	CHECK(wait_both_groups(node_id_of(3)) == 0);
+	hold_clock();
+	CHECK(never_fenced(a, 3000, "with 4 of 4 voters up") == 0);
+
+	int down = bystander(a, cluster_leader());
+
+	CHECK(fence_with_one_down(a, down, 1000000, strangers) == 0);
+	CHECK(fence_with_one_down(a, bystander(a, down), 1000002, strangers) == 0);
+	limit_owner_ms = 0;
+	return 0;
+}
+
+static int reset_nodes(void);
+
+static int test_fence_after_node_changes(void)
+{
+	CHECK(fence_after_strangers(0) == 0);
+	CHECK(reset_nodes() == 0);
+	return fence_after_strangers(RR_CONSENSUS_MEMBERS_MAX - NODES + 1);
+}
+
 /* One client request, sent from its own thread while the test thread ticks the nodes. */
 typedef struct ask {
 	char cert[64];
@@ -13509,6 +13696,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(stale_copy_guard),
     RRT_HOOK_CASE(stale_cluster),
     RRT_HOOK_CASE(stale_cluster_guard),
+    RRT_HOOK_CASE(fence_after_node_changes),
     RRT_HOOK_CASE(group_elsewhere),
     RRT_HOOK_CASE(founding_window),
     RRT_HOOK_CASE(group_elsewhere_read),
