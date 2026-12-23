@@ -161,7 +161,6 @@ static void child_main(int fd, uint32_t round)
 	uint32_t topic_id = 0;
 	uint64_t index = 0;
 	uint64_t last = 0;
-	uint8_t ready = 1;
 
 	make_config(&cfg);
 
@@ -192,7 +191,7 @@ static void child_main(int fd, uint32_t round)
 		}
 	}
 
-	if (run_to(srv, last) != 0 || write(fd, &ready, 1) != 1) {
+	if (run_to(srv, last) != 0 || write(fd, &last, sizeof(last)) != (ssize_t) sizeof(last)) {
 		_exit(5);
 	}
 
@@ -237,14 +236,25 @@ static rr_status_t count_segment(const char *name, void *ctx)
 		return RR_OK;
 	}
 
-	if (snprintf(path, sizeof(path), "%s/%s", cur_part_dir, name) >= (int) sizeof(path) ||
-	    rr_segment_reader_open(path, NULL, &r) != RR_OK) {
+	if (snprintf(path, sizeof(path), "%s/%s", cur_part_dir, name) >= (int) sizeof(path)) {
+		c->bad = 1;
+		return RR_OK;
+	}
+
+	rr_status_t st = rr_segment_reader_open(path, NULL, &r);
+
+	if (st != RR_OK) {
+		fprintf(stderr, "cannot open %s, status %d\n", path, (int) st);
 		c->bad = 1;
 		return RR_OK;
 	}
 
 	while (got) {
-		if (rr_segment_reader_next(r, &v, &got) != RR_OK) {
+		st = rr_segment_reader_next(r, &v, &got);
+
+		if (st != RR_OK) {
+			fprintf(stderr, "cannot read %s after %llu records in all, status %d\n", path,
+			        (unsigned long long) c->records, (int) st);
 			c->bad = 1;
 			break;
 		}
@@ -300,7 +310,7 @@ static int run_gone(rr_server_t *srv)
 }
 
 /* Restart after the kill. The drop is whole or absent. A node that holds the topic drops it. */
-static int verify(int *dropped)
+static int verify(uint64_t acked_index, int *dropped)
 {
 	static rr_config_t cfg;
 	rr_server_t *srv = NULL;
@@ -310,6 +320,9 @@ static int verify(int *dropped)
 	make_config(&cfg);
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && srv != NULL);
 	CHECK(rr_server_is_leader(srv, RR_GROUP_DEFAULT_ID));
+
+	uint64_t first_applied = rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID);
+
 	CHECK(run_written(srv) == 0);
 	found = rr_server_topic_find(srv, TOPIC_NAME, &topic_id);
 
@@ -322,6 +335,18 @@ static int verify(int *dropped)
 
 		CHECK(found == RR_OK);
 		CHECK(rr_dir_list(TOPIC_DIR, count_parts, &c) == RR_OK);
+
+		if (c.bad != 0 || c.files < (int) PARTITIONS || c.records != MESSAGES) {
+			fprintf(
+			    stderr,
+			    "bad %d, files %d, records %llu of %u, acked index %llu, applied %llu at create "
+			    "and %llu now, written %llu\n",
+			    c.bad, c.files, (unsigned long long) c.records, MESSAGES,
+			    (unsigned long long) acked_index, (unsigned long long) first_applied,
+			    (unsigned long long) rr_server_applied_index(srv, RR_GROUP_DEFAULT_ID),
+			    (unsigned long long) rr_server_written_index(srv, RR_GROUP_DEFAULT_ID));
+		}
+
 		CHECK(c.bad == 0 && c.files >= (int) PARTITIONS && c.records == MESSAGES);
 		found = rr_server_topic_drop(srv, TOPIC_NAME, &index);
 
@@ -347,7 +372,7 @@ static int test_kill_during_drop(void)
 
 	for (uint32_t round = 0; round < ROUNDS; round++) {
 		int fds[2];
-		uint8_t ready = 0;
+		uint64_t acked = 0;
 		int dropped = 0;
 		int status = 0;
 		struct timespec jitter = {0, (long) (((uint64_t) round * 1973u) % 40000u) * 1000L};
@@ -365,14 +390,14 @@ static int test_kill_during_drop(void)
 		}
 
 		close(fds[1]);
-		CHECK(read(fds[0], &ready, 1) == 1 && ready == 1);
+		CHECK(read(fds[0], &acked, sizeof(acked)) == (ssize_t) sizeof(acked) && acked > 0);
 		nanosleep(&jitter, NULL);
 		CHECK(kill(pid, SIGKILL) == 0);
 		CHECK(waitpid(pid, &status, 0) == pid);
 		CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 		close(fds[0]);
 
-		CHECK(verify(&dropped) == 0);
+		CHECK(verify(acked, &dropped) == 0);
 
 		if (dropped) {
 			gone++;
