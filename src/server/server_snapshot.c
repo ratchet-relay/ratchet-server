@@ -339,6 +339,17 @@ rr_status_t rr_srvsnap_build(rr_server_group_t *g, rr_snapshot_t *out)
 		st = RR_ERR_CONFLICT;
 	}
 
+	/* A PREPARE payload is in the log only, and a joiner starts its log after the snapshot. */
+	if (st == RR_OK && m.prepared_count > 0) {
+		RR_LOG_WARN("snapshot: the checkpoint at index %llu holds %zu prepared transactions, the "
+		            "oldest is %u:%llu: no snapshot is sent until they are decided and the next "
+		            "checkpoint is saved (prepared_txn_max_age = %llu ms)",
+		            (unsigned long long) out->index, m.prepared_count, (unsigned) g->id,
+		            (unsigned long long) m.prepared[0].index,
+		            (unsigned long long) g->srv->cfg.global.prepared_txn_max_age_ms);
+		st = RR_ERR_CONFLICT;
+	}
+
 	if (st == RR_OK) {
 		out->group_id = m.group_id;
 		st = read_meta_bytes(g, out);

@@ -80,6 +80,10 @@ typedef struct rr_snapshot {
  * not recorded, RR_ERR_INVALID when an encrypted file has no KEK, RR_ERR_CRYPTO for a wrong KEK,
  * RR_ERR_LIMIT above RR_SNAPSHOT_FILES_MAX files. Every failure of the state is logged at ERROR
  * with the topic and partition.
+ *
+ * RR_ERR_CONFLICT, logged at WARN with the oldest transaction, while the checkpoint holds a
+ * prepared transaction: its payload is in the log only, which a joiner does not get. The build
+ * works again at the first checkpoint that holds none.
  */
 rr_status_t rr_snapshot_build(rr_server_t *srv, uint32_t group_id, rr_snapshot_t *out);
 

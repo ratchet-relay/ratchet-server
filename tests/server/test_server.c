@@ -2906,6 +2906,60 @@ static int test_snapshot(bool encrypted)
 	return 0;
 }
 
+/* No manifest is built while the saved checkpoint holds a prepared transaction. */
+static int test_snapshot_prepared(void)
+{
+	static const uint8_t value[1] = {7};
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_snapshot_t s;
+	rr_meta_t meta;
+	rr_txn_msg_t m = {0};
+	rr_txn_payload_t p = {0};
+	uint8_t buf[256];
+	size_t len = 0;
+	uint32_t id = 0;
+	uint64_t prepared = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.checkpoint_interval_ms = 50;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(create_topic(srv, SNAP_TOPIC, 1, &id) == 0);
+	CHECK(commit_to_topic(srv, id, 1, 1) == 0);
+
+	m.topic_id = id;
+	memset(m.rec.idem_key, 2, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	p.producer_id = 1;
+	p.txn_seq = 2;
+	p.msgs = &m;
+	p.msg_count = 1;
+	CHECK(rr_txn_payload_encode(&p, buf, sizeof(buf), &len) == RR_OK);
+	CHECK(rr_server_prepare_encoded(srv, RR_GROUP_DEFAULT_ID, "p", 1, 2, 1,
+	                                buf + RR_TXN_PAYLOAD_FIXED_BYTES,
+	                                len - RR_TXN_PAYLOAD_FIXED_BYTES, &prepared) == RR_OK);
+	CHECK(run_to(srv, prepared) == 0);
+	CHECK(tick_checkpoint(srv, 300) == 0);
+	CHECK(rr_meta_load(GROUP_DIR, 1, &meta) == RR_OK && meta.prepared_count == 1 &&
+	      meta.prepared[0].index == prepared);
+	rr_meta_free(&meta);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s) == RR_ERR_CONFLICT);
+	CHECK(s.meta == NULL && s.files == NULL);
+	rr_snapshot_free(&s);
+
+	CHECK(rr_server_decide(srv, RR_GROUP_DEFAULT_ID, true, prepared, 1, 2, &index) == RR_OK);
+	CHECK(run_to(srv, index) == 0);
+	CHECK(tick_checkpoint(srv, 300) == 0);
+	CHECK(rr_snapshot_build(srv, RR_GROUP_DEFAULT_ID, &s) == RR_OK && s.index >= index);
+	rr_snapshot_free(&s);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 static uint8_t g_stream[1u << 20];
 static uint8_t g_chunk[1u << 20];
 
@@ -4887,8 +4941,8 @@ int main(void)
 	    test_snapshot_stage_sealed() != 0 || test_snapshot_stream(false) != 0 ||
 	    test_snapshot_stream(true) != 0 || test_snapshot_pin() != 0 ||
 	    test_snapshot_after_drop() != 0 || test_snapshot_stage() != 0 ||
-	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_ext_precheck() != 0 ||
-	    test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
+	    test_snapshot(false) != 0 || test_snapshot(true) != 0 || test_snapshot_prepared() != 0 ||
+	    test_ext_precheck() != 0 || test_start_twice(false) != 0 || test_start_twice(true) != 0 ||
 	    test_refuse_to_start() != 0 || test_role_checks() != 0 || test_commit_and_restart() != 0 ||
 	    test_cluster_group() != 0 || test_topics(false) != 0 || test_topics(true) != 0 ||
 	    test_topic_settings_frozen() != 0 || test_topic_file_lost() != 0 ||

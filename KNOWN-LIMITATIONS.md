@@ -286,6 +286,32 @@ Fix planned: yes. A backup and restore tool that takes a consistent copy from a 
 founds a new cluster from it.
 
 
+## A node cannot join a data group by snapshot while a transaction is prepared
+
+What happens: a node that is added to a data group gets the last checkpoint of the leader as a
+snapshot when the leader's log no longer starts at its first entry. The payload of a prepared
+transaction is in the transaction log only, and the snapshot does not carry the log. So while the
+saved checkpoint of the group holds a prepared transaction, the leader sends no snapshot. It logs
+the WARN "snapshot: the checkpoint at index N holds M prepared transactions, the oldest is
+GROUP:INDEX: no snapshot is sent until they are decided" and tries again every 5 s. The join
+goes on by itself at the first checkpoint that holds no prepared transaction. With
+`prepared_txn_max_age = 0`, the default, nothing ends an abandoned transaction, so the join can
+wait forever. A steady load of two-phase publishes can also keep a prepared transaction in every
+checkpoint. A node that was wiped and joins again waits the same way, and the group stays one
+copy short until then. A follower that still holds data and fell behind the start of the leader's
+log does not catch up after the decision: it refuses every snapshot. Wipe it and let it join again.
+
+Who is affected: an operator who adds a node, or repairs one, in a cluster whose clients use
+PREPARE.
+
+What to do: commit or roll back the transaction that the WARN names (`rr_cluster resolve-txn
+--id=GROUP:INDEX --abort --force` rolls it back; see the next entry first). Set
+`prepared_txn_max_age` to bound the wait for abandoned transactions.
+
+Fix planned: yes. A local store for the payloads of open prepared transactions (issue 238); the
+snapshot can then carry them.
+
+
 ## The resolve-txn dry run does not show the state of the transaction
 
 What happens: `rr_cluster resolve-txn --id=GROUP:INDEX --abort` without `--force` prints the id
