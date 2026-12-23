@@ -1439,10 +1439,12 @@ static int test_diff_long_extension_list(void)
 				other = cfg;
 			}
 
-			used += (size_t) snprintf(
+			int n = snprintf(
 			    text + used, sizeof(text) - used,
 			    "extension = /usr/local/lib/ratchet-relay/extensions/rr_module_%d.so\n", i);
-			CHECK(used < sizeof(text));
+
+			CHECK(n > 0 && (size_t) n < sizeof(text) - used);
+			used += (size_t) n;
 		}
 
 		CHECK(load(text, "/d") == RR_OK);

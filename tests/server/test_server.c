@@ -1397,9 +1397,9 @@ static int topic_is(uint32_t topic_id, uint32_t partitions, bool encrypted)
 /* The line of a reload of an unchanged file: the tests run with a smaller log file than it has. */
 #define UNCHANGED "reload done: 0 setting(s) applied, 1 need a restart, 0 failed"
 
-static const char *const CONF_ENC =
-    "[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[logging]\nlevel = info\n[security]\n"
-    "kek_path = kek.bin\nfile_encryption_enabled = %s\n[topic_defaults]\npartitions = %d\n%s";
+#define CONF_ENC                                                                                   \
+	"[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[logging]\nlevel = info\n[security]\n"       \
+	"kek_path = kek.bin\nfile_encryption_enabled = %s\n[topic_defaults]\npartitions = %d\n%s"
 
 /*
  * A reload cannot turn the encryption default on while the node runs without a key: the default
@@ -1606,8 +1606,8 @@ static int test_reload_extensions_long_list(void)
 	/* The same file under a longer name: "/." in front of an absolute path changes nothing. */
 	while (used + strlen(EXT_SETTINGS) < RR_CONFIG_VALUE_TEXT_MAX + 32u) {
 		CHECK(used + 2u < sizeof(path));
-		memcpy(path + used, "/.", 2);
-		used += 2;
+		path[used++] = '/';
+		path[used++] = '.';
 	}
 
 	CHECK(used + strlen(EXT_SETTINGS) < sizeof(path));
@@ -1905,9 +1905,11 @@ static int test_reload_ext_setting_no_room(bool full_section)
 	}
 
 	for (unsigned i = 0; i < held; i++) {
-		used += (size_t) snprintf(text + used, sizeof(text) - used,
-		                          full_section ? "k%u = 1\n" : "[ext.other%u]\nx = 1\n", i);
-		CHECK(used < sizeof(text));
+		int n = snprintf(text + used, sizeof(text) - used,
+		                 full_section ? "k%u = 1\n" : "[ext.other%u]\nx = 1\n", i);
+
+		CHECK(n > 0 && (size_t) n < sizeof(text) - used);
+		used += (size_t) n;
 	}
 
 	snprintf(done, sizeof(done), "reload done: 0 setting(s) applied, %u need a restart, 1 failed",
