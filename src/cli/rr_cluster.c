@@ -617,11 +617,31 @@ static int found_with(const cli_conn_opts_t *conn, const found_node_t *nodes, si
 		failed++;
 
 		if (committed == 0) {
-			abort_all(conns, i, count, nodes);
+			int err = st[i] == RRC_ERR_SERVER ? rrc_last_server_error(conns[i]) : RRC_SRV_NONE;
+			int exit_code = cli_result_exit(st[i], err);
+
+			/* A node saves before it answers: only a refusal from before the save rules one out. */
+			if (st[i] == RRC_ERR_SERVER && err != RRC_SRV_INTERNAL) {
+				abort_all(conns, i, count, nodes);
+				fprintf(stderr, "rr_cluster: the founding was aborted: no node committed, nothing "
+				                "is saved\n");
+			} else {
+				/* Either answer leaves the outcome open: a node that saved refuses the abort. */
+				(void) rrc_found_abort(conns[i]);
+				abort_all(conns, i + 1, count, nodes);
+				fprintf(
+				    stderr,
+				    "rr_cluster: the founding was aborted: node %s:%u may have saved the member "
+				    "list, the other nodes saved nothing\n"
+				    "  it saved the list if its log says \"the member list of %u nodes is "
+				    "saved\" or it no longer answers as forming\n"
+				    "  fix: if it did, stop that node and wipe its data folder; then run "
+				    "start-cluster again\n",
+				    nodes[i].host, (unsigned) nodes[i].port, (unsigned) count);
+			}
+
 			close_all(conns, count);
-			fprintf(stderr, "rr_cluster: the founding was aborted: no node committed, nothing is "
-			                "saved\n");
-			return cli_result_exit(st[i], rrc_last_server_error(conns[i]));
+			return exit_code;
 		}
 	}
 
