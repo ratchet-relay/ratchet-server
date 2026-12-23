@@ -82,6 +82,8 @@ typedef struct node {
 	int hold_sync;               /* the writer is slow: synced does not move */
 	uint64_t gone_below;         /* the log files below this index are deleted */
 	size_t gone_reads;           /* reads of a deleted entry */
+	rr_status_t read_fail;       /* what every read returns, RR_OK to read */
+	size_t failed_reads;
 	int down;
 	uint8_t stop_tag;  /* the apply switches itself off after this tag, 0 for never */
 	size_t snap_total; /* the size of the snapshot stream that this node serves, 0 for none */
@@ -301,6 +303,12 @@ static rr_status_t op_read(void *ctx, uint64_t first, uint32_t max_entries, uint
 
 	if (first == 0 || first > n->log_n) {
 		return RR_ERR_NOT_FOUND;
+	}
+
+	if (n->read_fail != RR_OK) {
+		n->failed_reads++;
+
+		return n->read_fail;
 	}
 
 	n->reads++;
@@ -2713,6 +2721,114 @@ static int test_committed_floor(void)
 	return mem_clean();
 }
 
+/* Candidate from asks f for its vote in term. *granted is the answer that f sends. */
+static int ask_vote(node_t *f, int32_t from, bool prevote, uint64_t term, uint64_t last_idx,
+                    int *granted)
+{
+	sim_t *s = f->sim;
+	rr_consensus_msg_t m;
+
+	for (size_t i = 0; i < MAX_MSGS; i++) {
+		if (s->msgs[i].used) {
+			msg_free(&s->msgs[i]);
+		}
+	}
+
+	memset(&m, 0, sizeof(m));
+	m.type = RR_CONSENSUS_VOTE_REQ;
+	m.term = term;
+	m.prevote = prevote ? 1 : 0;
+	m.candidate_id = from;
+	m.last_log_idx = last_idx;
+	m.last_log_term = f->log[last_idx - 1].term;
+	*granted = -1;
+	CHECK(rr_consensus_recv(f->c, from, &m) == RR_OK);
+
+	for (size_t i = 0; i < MAX_MSGS; i++) {
+		if (s->msgs[i].used && s->msgs[i].from == f->id &&
+		    s->msgs[i].m.type == RR_CONSENSUS_VOTE_RESP) {
+			*granted = s->msgs[i].m.vote_granted;
+		}
+	}
+
+	CHECK(*granted >= 0);
+	return 0;
+}
+
+/*
+ * The removal of a conflicting tail leaves a voter with no entry in memory. While its last entry
+ * cannot be read, it knows no term to compare a candidate with: it gives no vote and no prevote.
+ */
+static int vote_with_unread_tail(rr_status_t fail)
+{
+	sim_t *s = &g_sim;
+	node_t *l = NULL;
+	rr_consensus_entry_t e;
+	rr_consensus_msg_t m;
+	int granted = 0;
+
+	CHECK(start_three(s, &l) == 0);
+
+	for (uint8_t t = 1; t <= 3; t++) {
+		CHECK(propose_tag(l, t) == 0);
+	}
+
+	CHECK(sim_run(s, 2000) == 0);
+
+	node_t *f = node_by_id(s, l->id == 1 ? 2 : 1);
+	int32_t other = 6 - l->id - f->id;
+	size_t k = f->log_n;
+
+	CHECK(k >= 4 && f->applied_n == k && rr_consensus_commit_index(f->c) == k);
+
+	/* An entry that is never committed, then a later leader that has another one in its place. */
+	conflict_msg(l, f, false, &m, &e);
+	m.term--;
+	e.term--;
+	m.prev_log_idx = k;
+	m.prev_log_term = f->log[k - 1].term;
+	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_OK && f->log_n == k + 1);
+
+	/* The tick lets the applied entries go from memory: only the last one stays. */
+	f->synced = f->log_n;
+	CHECK(rr_consensus_tick(f->c) == RR_OK);
+	conflict_msg(l, f, true, &m, &e);
+	CHECK(rr_consensus_recv(f->c, l->id, &m) == RR_OK && f->log_n == k);
+
+	uint64_t term = m.term + 1;
+
+	/* The candidate lacks committed entries. */
+	f->read_fail = fail;
+	CHECK(ask_vote(f, other, false, term, 1, &granted) == 0);
+	CHECK(f->failed_reads > 0);
+	CHECK(granted == 0 && f->vote != other);
+	CHECK(ask_vote(f, other, true, term + 1, 1, &granted) == 0);
+	CHECK(granted == 0);
+
+	/* Nor does it trust one that has them all: it cannot tell. */
+	CHECK(ask_vote(f, other, false, term, k, &granted) == 0);
+	CHECK(granted == 0 && f->vote != other);
+
+	/* The read works again: the same term still has its vote to give. */
+	f->read_fail = RR_OK;
+	CHECK(ask_vote(f, other, false, term, 1, &granted) == 0);
+	CHECK(granted == 0 && f->vote != other);
+	CHECK(ask_vote(f, other, false, term, k, &granted) == 0);
+	CHECK(granted == 1 && f->vote == other);
+
+	sim_free(s);
+
+	return mem_clean();
+}
+
+static int test_no_vote_with_an_unread_tail(void)
+{
+	CHECK(vote_with_unread_tail(RR_ERR_IO) == 0);
+	CHECK(vote_with_unread_tail(RR_ERR_NOMEM) == 0);
+
+	return 0;
+}
+
 static int test_transfer_to_voter(void)
 {
 	sim_t *s = &g_sim;
@@ -2897,7 +3013,7 @@ int main(void)
 	         test_deleted_entry_is_not_sent() | test_transfer_to_voter() |
 	         test_transfer_refuses_learner() | test_transfer_times_out() |
 	         test_timeout_now_from_follower_dropped() | test_read_confirm() |
-	         test_admit_unknown_leader();
+	         test_admit_unknown_leader() | test_no_vote_with_an_unread_tail();
 
 	if (rc == 0) {
 		puts("cluster ok");

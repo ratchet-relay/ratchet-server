@@ -1112,6 +1112,11 @@ int raft_recv_requestvote(raft_server_t *me,
     raft_index_t current_idx = raft_get_current_idx(me);
     raft_term_t ety_term = raft_get_last_log_term(me);
 
+    /* The last entry could not be read: this log cannot be compared. */
+    if (current_idx > 0 && ety_term == 0) {
+        goto done;
+    }
+
     if (req->last_log_term < ety_term ||
         (req->last_log_term == ety_term && req->last_log_idx < current_idx)) {
         goto done;
