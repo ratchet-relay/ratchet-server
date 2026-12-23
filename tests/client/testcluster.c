@@ -511,6 +511,28 @@ int tc_resume_joiner(void)
 	return start_slot(TC_NODES);
 }
 
+int tc_lose_joiner_cluster_copy(void)
+{
+	const char *txlog = cfgs[TC_NODES].global.txlog_dir;
+	rr_path_kind_t kind = RR_PATH_OTHER;
+	char copy[RR_PATH_MAX + 16];
+	char mark[RR_PATH_MAX + 16];
+	char data[RR_PATH_MAX + 16];
+
+	snprintf(copy, sizeof(copy), "%s/0", txlog);
+	snprintf(mark, sizeof(mark), "%s/0.held", txlog);
+	snprintf(data, sizeof(data), "%s/1", txlog);
+
+	if (rr_path_kind(copy, &kind) != RR_OK || rr_path_kind(mark, &kind) != RR_OK ||
+	    rr_path_kind(data, &kind) != RR_OK) {
+		return 1;
+	}
+
+	rm_tree(copy);
+
+	return rr_file_unlink(mark) != RR_OK || rr_path_kind(copy, &kind) != RR_ERR_NOT_FOUND;
+}
+
 int tc_found_again(void)
 {
 	for (int i = 0; i < TC_NODES; i++) {

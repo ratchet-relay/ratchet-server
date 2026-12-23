@@ -310,18 +310,22 @@ static int test_add_node_setting_changed(void)
 	return rc;
 }
 
-/*
- * Start a cluster and a learner in it that applied a topic, then stop the learner. With crash it
- * stops before its first checkpoint: its saved state alone says that it never applied an entry.
- */
-static int start_with_old_learner(bool crash, char *add, size_t cap)
+/* How the old learner ends. */
+typedef enum old_end {
+	END_CLEAN,
+	END_CRASH,    /* before its first checkpoint: the saved state says it never applied an entry */
+	END_LOST_COPY /* its cluster copy and held mark are lost, its data group copy is not */
+} old_end_t;
+
+/* Start a cluster and a learner in it that applied a topic, then stop the learner. */
+static int start_with_old_learner(old_end_t how, char *add, size_t cap)
 {
 	rrc_options_t *o = NULL;
 	rrc_conn_t *c = NULL;
 	uint32_t id = 0;
 	bool applied = false;
 
-	tc_set_checkpoint_interval(crash ? 30000u : 0);
+	tc_set_checkpoint_interval(how == END_CRASH ? 30000u : 0);
 	CHECK(tc_start() == 0);
 	CHECK(tc_start_joiner() == 0);
 	snprintf(add, cap, "add-node --read-only --host=127.0.0.1 --port=%u --node=127.0.0.1:%u",
@@ -343,24 +347,35 @@ static int start_with_old_learner(bool crash, char *add, size_t cap)
 
 	CHECK(applied);
 
-	if (crash) {
+	if (how == END_CRASH) {
 		tc_crash_node(TC_NODES);
 	} else {
 		tc_stop_node(TC_NODES);
+	}
+
+	if (how == END_LOST_COPY) {
+		CHECK(tc_lose_joiner_cluster_copy() == 0);
 	}
 
 	return 0;
 }
 
 /* A learner of a cluster that was wiped and founded again on the same addresses kept its disk. */
-static int add_node_of_old_cluster(bool crash)
+static int add_node_of_old_cluster(old_end_t how)
 {
 	char add[128];
+	char voter[128];
 
-	CHECK(start_with_old_learner(crash, add, sizeof(add)) == 0);
+	CHECK(start_with_old_learner(how, add, sizeof(add)) == 0);
 	CHECK(tc_found_again() == 0);
 	CHECK(tc_resume_joiner() == 0);
 	CHECK(run_tool("admin", add) == 1);
+	CHECK(output_has("already a member of a cluster") && output_has("was not added"));
+
+	/* Nor is it taken as a voter. */
+	snprintf(voter, sizeof(voter), "add-node --host=127.0.0.1 --port=%u --node=127.0.0.1:%u",
+	         (unsigned) tc_ports[0], (unsigned) tc_ports[TC_NODES]);
+	CHECK(run_tool("admin", voter) == 1);
 	CHECK(output_has("already a member of a cluster") && output_has("was not added"));
 
 	/* Control: the same node with its data wiped is added. */
@@ -373,7 +388,7 @@ static int test_add_node_of_old_cluster(void)
 {
 	CHECK(tc_setup(ROOT) == 0);
 
-	int rc = add_node_of_old_cluster(false);
+	int rc = add_node_of_old_cluster(END_CLEAN);
 
 	tc_stop();
 	return rc;
@@ -383,15 +398,25 @@ static int test_add_node_of_old_cluster_crashed(void)
 {
 	CHECK(tc_setup(ROOT) == 0);
 
-	int rc = add_node_of_old_cluster(true);
+	int rc = add_node_of_old_cluster(END_CRASH);
 
 	tc_stop();
 	tc_set_checkpoint_interval(0);
 	return rc;
 }
 
+static int test_add_node_of_old_cluster_lost_copy(void)
+{
+	CHECK(tc_setup(ROOT) == 0);
+
+	int rc = add_node_of_old_cluster(END_LOST_COPY);
+
+	tc_stop();
+	return rc;
+}
+
 /* A node that was dropped while it was down does not know it: its list is still the same. */
-static int add_node_after_drop(bool crash)
+static int add_node_after_drop(old_end_t how)
 {
 	char add[128];
 	char args[128];
@@ -400,7 +425,7 @@ static int add_node_after_drop(bool crash)
 	rrc_node_list_t *rows = NULL;
 	bool gone = false;
 
-	CHECK(start_with_old_learner(crash, add, sizeof(add)) == 0);
+	CHECK(start_with_old_learner(how, add, sizeof(add)) == 0);
 	snprintf(args, sizeof(args), "drop-node --host=127.0.0.1 --port=%u --node=127.0.0.1:%u",
 	         (unsigned) tc_ports[0], (unsigned) tc_ports[TC_NODES]);
 	CHECK(run_tool("admin", args) == 0);
@@ -429,7 +454,7 @@ static int test_add_node_after_drop(void)
 {
 	CHECK(tc_setup(ROOT) == 0);
 
-	int rc = add_node_after_drop(false);
+	int rc = add_node_after_drop(END_CLEAN);
 
 	tc_stop();
 	return rc;
@@ -439,10 +464,20 @@ static int test_add_node_after_drop_crashed(void)
 {
 	CHECK(tc_setup(ROOT) == 0);
 
-	int rc = add_node_after_drop(true);
+	int rc = add_node_after_drop(END_CRASH);
 
 	tc_stop();
 	tc_set_checkpoint_interval(0);
+	return rc;
+}
+
+static int test_add_node_after_drop_lost_copy(void)
+{
+	CHECK(tc_setup(ROOT) == 0);
+
+	int rc = add_node_after_drop(END_LOST_COPY);
+
+	tc_stop();
 	return rc;
 }
 
@@ -456,8 +491,10 @@ static const rrt_case_t cases[] = {
     RRT_CASE(add_node_setting_changed),
     RRT_CASE(add_node_of_old_cluster),
     RRT_CASE(add_node_of_old_cluster_crashed),
+    RRT_CASE(add_node_of_old_cluster_lost_copy),
     RRT_CASE(add_node_after_drop),
     RRT_CASE(add_node_after_drop_crashed),
+    RRT_CASE(add_node_after_drop_lost_copy),
 };
 /* clang-format on */
 

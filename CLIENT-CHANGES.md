@@ -40,10 +40,10 @@ Newest first.
 
 ### 2026-12-23 · PR 577 · Protocol and server behavior: a node that was never added takes its saved member list again
 
-- Server behavior: a node that saved a member list as a learner, and that no leader ever reached,
-  answers `FOUND_OK` to a `FOUND_PREPARE` with the same nodes, voters and settings, in any order,
-  and to its `FOUND_COMMIT`. It saves nothing and does not restart. Before, it answered
-  `NOT_FORMING`. Any other node with a saved list, and any other list, still gets `NOT_FORMING`,
+- Server behavior: a node that saved a member list as a learner, that no leader ever reached and
+  that holds no copy of a data group, answers `FOUND_OK` to a `FOUND_PREPARE` with the same nodes,
+  voters and settings, in any order, and to its `FOUND_COMMIT`. It saves nothing and does not
+  restart. Before, it answered `NOT_FORMING`. Any other node with a saved list, and any other list, still gets `NOT_FORMING`,
   and so does `FOUND_ABORT`.
 - C API behavior: `rrc_found_joiner` returns `RRC_OK` with `prepared` 1 for such a node, so the
   caller goes on to `rrc_node_add`. No signature, struct or constant changes.

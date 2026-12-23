@@ -64,10 +64,17 @@ static int check_list(const struct rr_server *srv, const rr_net_found_prepare_t 
 static bool never_added(const struct rr_server *srv)
 {
 	const rr_meta_t *meta = &srv->cluster.replay.meta;
+	uint32_t any = 0;
+	uint32_t listed = 0;
 
 	if (srv->forming || srv->cluster.held_out || srv->cluster.consensus == NULL ||
-	    rr_consensus_term(srv->cluster.consensus) != 0 ||
+	    srv->cluster.vote.join_floor != 0 || rr_consensus_term(srv->cluster.consensus) != 0 ||
 	    rr_consensus_last_index(srv->cluster.consensus) != 0) {
+		return false;
+	}
+
+	/* A member that lost its cluster copy starts at term 0: its data group copies tell. */
+	if (rr_server_group_first_copy(srv, &any, &listed) != RR_OK || any != 0) {
 		return false;
 	}
 

@@ -70,6 +70,9 @@ int tc_restart_joiner(void);
 /* Start the joiner again, after tc_stop_node or tc_crash_node, with its data. 0 on success. */
 int tc_resume_joiner(void);
 
+/* Delete the cluster group copy of the stopped joiner and its held mark. 0 on success. */
+int tc_lose_joiner_cluster_copy(void);
+
 /* Stop the three nodes, wipe them and found a new cluster on the same ports. 0 on success. */
 int tc_found_again(void);
 
