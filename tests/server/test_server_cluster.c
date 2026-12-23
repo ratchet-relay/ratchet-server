@@ -1021,6 +1021,8 @@ static const char *const watch_needles[] = {
 #define WATCH_NEEDLES (sizeof(watch_needles) / sizeof(watch_needles[0]))
 static _Atomic int watch_seen[WATCH_NEEDLES];
 static atomic_bool watching;
+/* WARN lines of a leader that holds a snapshot back for a prepared transaction. */
+static _Atomic int snap_held;
 
 static void watch_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
 {
@@ -1032,6 +1034,10 @@ static void watch_sink(void *ctx, rr_log_level_t level, const char *line, size_t
 
 	if (lost && strstr(buf, "group default lost its leader") != NULL) {
 		atomic_fetch_add(&leader_lost, 1);
+	}
+
+	if (level == RR_LOG_WARN && strstr(buf, "no snapshot is sent until they are decided") != NULL) {
+		atomic_fetch_add(&snap_held, 1);
 	}
 
 	if (!atomic_load(&watching)) {
@@ -4878,6 +4884,92 @@ static int test_join_restart(void)
 	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
 	CHECK(same_topic_files(leader, 3, "orders") == 0);
 	return 0;
+}
+
+static int reset_nodes(void);
+
+/*
+ * A node joins by a snapshot that covers a prepared transaction. decided: the transaction is
+ * decided before the node joins, else it is open for the first 10 s of the join. commit: how it is
+ * decided.
+ */
+static int join_over_prepared(bool decided, bool commit)
+{
+	uint32_t topic_id = 0;
+	uint64_t prepared = 0;
+	uint64_t last = 0;
+	int leader = -1;
+
+	CHECK(compacted_cluster(&leader, &topic_id) == 0);
+	CHECK(prepare_msg(leader, topic_id, 201, 201, &prepared) == 0);
+
+	if (decided) {
+		CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, commit, prepared, 2, 3, &last) ==
+		      RR_OK);
+	}
+
+	CHECK(commit_msg(leader, topic_id, 100, 300, &last) == 0 && last > prepared);
+	CHECK(wait_applied(last, 15000) == 0);
+	CHECK(wait_for(snapshot_to, leader, last, 15000) == 0);
+
+	CHECK(make_joiner() == 0 && join_forming(3) == 0);
+
+	int cl = cluster_leader();
+
+	CHECK(cl >= 0);
+	CHECK(rr_server_member_add(srv[cl], node_id_of(3), "127.0.0.1", ports[3], false) == RR_OK);
+	atomic_store(&snap_held, 0);
+	rr_log_set_level(RR_LOG_WARN);
+
+	for (uint64_t end = now_ms() + rrt_ms(10000);
+	     now_ms() < end && rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) < last;
+	     sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	rr_log_set_level(RR_LOG_ERROR);
+
+	int held = atomic_load(&snap_held);
+
+	CHECK(wait_leader(&leader) == 0);
+
+	if (!decided) {
+		CHECK(rr_server_decide(srv[leader], RR_GROUP_DEFAULT_ID, commit, prepared, 2, 3, &last) ==
+		      RR_OK);
+	}
+
+	CHECK(commit_msg(leader, topic_id, 140, 400, &last) == 0);
+	CHECK(wait_founders(last, 15000) == 0);
+
+	for (uint64_t end = now_ms() + rrt_ms(30000);
+	     now_ms() < end && rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) < last;
+	     sleep_ms(1)) {
+		CHECK(tick_all() == 0);
+	}
+
+	/* The joiner has the state, the message of a committed transaction with it. */
+	CHECK(rr_server_applied_index(srv[3], RR_GROUP_DEFAULT_ID) >= last);
+	CHECK(first_log_index(3) > 1);
+	CHECK(same_topic_files(leader, 3, "orders") == 0);
+	/* The leader held the snapshot back while the transaction was open, and only then. */
+	CHECK(decided ? held == 0 : held >= 1);
+	return 0;
+}
+
+/* A snapshot taken while a transaction is prepared does not break the copy of the joiner. */
+static int test_join_open_prepared(void)
+{
+	CHECK(join_over_prepared(true, true) == 0);
+	CHECK(reset_nodes() == 0);
+	return join_over_prepared(false, true);
+}
+
+/* The same when the transaction is rolled back, before the join or during it. */
+static int test_join_open_prepared_abort(void)
+{
+	CHECK(join_over_prepared(true, false) == 0);
+	CHECK(reset_nodes() == 0);
+	return join_over_prepared(false, false);
 }
 
 /* Put a marker where a cut-short install of a group leaves it. */
@@ -13584,6 +13676,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(pipeline_budget_wake),
     RRT_CASE(join_state),
     RRT_CASE(join_restart),
+    RRT_CASE(join_open_prepared),
+    RRT_CASE(join_open_prepared_abort),
     RRT_CASE(join_interrupted),
     RRT_CASE(join_retention),
     RRT_CASE(join_keys),
