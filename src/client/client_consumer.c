@@ -429,12 +429,14 @@ static rrc_status_t receive(rrc_consumer_t *c, uint64_t until_us)
 		uint64_t wait_us = !dead && end > now ? end - now : 0;
 		uint8_t type = RRCI_NO_FRAME;
 		size_t len = 0;
+		uint64_t rx_before = conn->last_rx_us;
 
 		rc = rrci_link_recv_wait(conn, (uint32_t) ((wait_us + 999u) / 1000u), &c->buf, &type, &len);
 
 		if (rc == RRC_OK && type == RRCI_NO_FRAME) {
+			/* The read can take a waiting PING or PONG and still give no frame. */
 			if (dead) {
-				rc = RRC_ERR_TIMEOUT;
+				rc = conn->last_rx_us == rx_before ? RRC_ERR_TIMEOUT : RRC_OK;
 			} else if (end == until_us) {
 				break;
 			}

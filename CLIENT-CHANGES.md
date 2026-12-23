@@ -38,6 +38,17 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 575 · C API behavior: rrc_consumer_next reports a dead connection only when nothing was read
+
+- C API: `rrc_consumer_next` no longer returns `RRC_ERR_TIMEOUT`, or reconnects, when a frame was
+  waiting unread after 3 x `keepalive_ms` or more: the PONG to its own PING, or a PING of the
+  server. It hit a caller that polls with a zero or short timeout and pauses that long between
+  calls. Such a call now waits for the time it has left and returns `RRC_OK`, keeps the connection
+  and the delivered range, and `rrc_consumer_ack` of a sequence from before the pause is sent. A
+  connection that is really silent is reported dead as before. The text in `rr_client.h` already
+  said so and does not change.
+- Impact: none. No frame, error code or limit changes.
+
 ### 2026-12-23 · PR 574 · C API behavior: a failed redirect and a connection ended by the node no longer leave a dead connection
 
 - C API behavior: a request whose redirect target cannot be opened still returns the status of
