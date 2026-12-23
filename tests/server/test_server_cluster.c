@@ -13891,7 +13891,13 @@ static int recreate_setup(uint32_t halt, int *f, uint32_t *id, uint64_t *create,
 	cl = cluster_leader();
 	CHECK(cl >= 0 && rr_server_topic_create(srv[cl], &spec, id, create) == RR_OK);
 	CHECK(settle_except(*f, *create, *id) == 0);
-	CHECK(!rr_server_topic_settled(srv[*f], *create, *id) && seen(W_HOLD_START, 1));
+
+	/* Only *f logs the hold, and it may reach the attach after the others settled it. */
+	for (uint64_t end = guard_ms() + rrt_ms(20000); !seen(W_HOLD_START, 1);) {
+		CHECK(guard_ms() < end && step() == 0);
+	}
+
+	CHECK(!rr_server_topic_settled(srv[*f], *create, *id));
 	return 0;
 }
 
