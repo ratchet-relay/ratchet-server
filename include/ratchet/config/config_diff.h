@@ -30,8 +30,9 @@ rr_config_reload_class_t rr_config_reload_class(const char *section, const char 
 /*
  * Compare every setting of the file, and the [ext.<name>] items, and write the ones that differ to
  * out, at most max. Returns the number found (it may be above max: the extra are not written).
- * Values are text for the log. The files hold no secret that this text could expose: a setting that
- * holds a key or a password must never be added to the file.
+ * A change is found on the stored values. The values in out are text for the log: a text that does
+ * not fit is cut and ends in "...". The files hold no secret that this text could expose: a setting
+ * that holds a key or a password must never be added to the file.
  */
 size_t rr_config_diff(const rr_config_t *old_cfg, const rr_config_t *new_cfg,
                       rr_config_change_t *out, size_t max);

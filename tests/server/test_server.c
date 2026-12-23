@@ -1349,6 +1349,148 @@ static int test_reload(void)
 	return 0;
 }
 
+/* Counts of the log lines with the text g_line_needle. */
+static const char *g_line_needle;
+static int g_line_seen;
+
+static void line_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	(void) ctx;
+	(void) level;
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, g_line_needle) != NULL) {
+		g_line_seen++;
+	}
+}
+
+static int lines_after_reload(rr_server_t *srv, const char *needle)
+{
+	g_line_needle = needle;
+	g_line_seen = 0;
+	rr_log_set_sink(line_sink, NULL);
+	rr_server_request_reload(srv);
+
+	if (tick_for(srv, 100) != 0) {
+		g_line_seen = -1;
+	}
+
+	rr_log_set_sink(NULL, NULL);
+	return g_line_seen;
+}
+
+static int topic_is(uint32_t topic_id, uint32_t partitions, bool encrypted)
+{
+	rr_meta_t m;
+	rr_topic_def_t def;
+
+	CHECK(rr_meta_load(GROUP_DIR, 1, &m) == RR_OK);
+	CHECK(rr_meta_topic_def(rr_meta_find_topic(&m, topic_id), &def));
+	CHECK(def.partition_count == partitions && def.encrypted == encrypted);
+	rr_meta_free(&m);
+	return 0;
+}
+
+/* The line of a reload of an unchanged file: the tests run with a smaller log file than it has. */
+#define UNCHANGED "reload done: 0 setting(s) applied, 1 need a restart, 0 failed"
+
+#define CONF_ENC                                                                                   \
+	"[server]\ntls_cert = c\ntls_key = k\ntls_ca = a\n[logging]\nlevel = info\n[security]\n"       \
+	"kek_path = kek.bin\nfile_encryption_enabled = %s\n[topic_defaults]\npartitions = %d\n%s"
+
+/*
+ * A reload cannot turn the encryption default on while the node runs without a key: the default
+ * stays, the other defaults of the same file apply, and a default create keeps working.
+ */
+static int test_reload_encryption_no_key(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[512];
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), CONF_ENC, "false", 2, "");
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+
+	/* The file leaves the default out: it follows file_encryption_enabled. */
+	snprintf(text, sizeof(text), CONF_ENC, "true", 3, "");
+	CHECK(write_conf(text) == 0);
+	CHECK(lines_after_reload(srv, "encryption = true needs file_encryption_enabled, which needs "
+	                              "a restart: the running value stays "
+	                              "(file_encryption_enabled = false)") == 1);
+	CHECK(create_topic(srv, "orders", 0, &id) == 0 && id == 1);
+
+	/* The same file again: partitions is applied by now, the two encryption settings still wait. */
+	CHECK(lines_after_reload(srv, "reload done: 0 setting(s) applied, 3 need a restart, 0 "
+	                              "failed") == 1);
+	CHECK(lines_after_reload(srv, "encryption = true needs file_encryption_enabled") == 1);
+	CHECK(create_topic(srv, "payments", 0, &id) == 0 && id == 2);
+
+	/* The default written out in the file is held back the same way. */
+	snprintf(text, sizeof(text), CONF_ENC, "true", 4, "encryption = true\n");
+	CHECK(write_conf(text) == 0);
+	CHECK(lines_after_reload(srv, "reload done: 1 setting(s) applied, 3 need a restart, 0 "
+	                              "failed") == 1);
+	CHECK(create_topic(srv, "audit", 0, &id) == 0 && id == 3);
+
+	rr_server_destroy(srv);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(topic_is(1, 3, false) == 0 && topic_is(2, 3, false) == 0 && topic_is(3, 4, false) == 0);
+	return 0;
+}
+
+/* On a node that runs with a key, a reload turns the encryption default on and off. */
+static int test_reload_encryption_with_key(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[512];
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	CHECK(rr_crypto_create_kek(KEK) == RR_OK);
+	snprintf(text, sizeof(text), CONF_ENC, "true", 2, "encryption = false\n");
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(create_topic(srv, "orders", 0, &id) == 0 && id == 1);
+
+	snprintf(text, sizeof(text), CONF_ENC, "true", 2, "encryption = true\n");
+	CHECK(write_conf(text) == 0);
+	CHECK(lines_after_reload(srv, "[topic_defaults] encryption changed from 'false' to "
+	                              "'true'") == 1);
+	CHECK(create_topic(srv, "payments", 0, &id) == 0 && id == 2);
+
+	snprintf(text, sizeof(text), CONF_ENC, "true", 2, "encryption = false\n");
+	CHECK(write_conf(text) == 0);
+	CHECK(lines_after_reload(srv, "[topic_defaults] encryption changed from 'true' to "
+	                              "'false'") == 1);
+	CHECK(create_topic(srv, "audit", 0, &id) == 0 && id == 3);
+
+	rr_server_destroy(srv);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(topic_is(1, 2, false) == 0 && topic_is(2, 2, true) == 0 && topic_is(3, 2, false) == 0);
+	return 0;
+}
+
 /* Counts of the log lines that a reload of the extension list writes. */
 #define EXT_NEEDLES 4
 
@@ -1448,6 +1590,62 @@ static int test_reload_extensions(void)
 	return 0;
 }
 
+/* An extension line added after a list that is longer than the text of a reload log line loads. */
+static int test_reload_extensions_long_list(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char path[RR_PATH_MAX];
+	char text[1536];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_ext_spec_t spec = {path};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0, NULL};
+	size_t used = 0;
+
+	/* The same file under a longer name: "/." in front of an absolute path changes nothing. */
+	while (used + strlen(EXT_SETTINGS) < RR_CONFIG_VALUE_TEXT_MAX + 32u) {
+		CHECK(used + 2u < sizeof(path));
+		path[used++] = '/';
+		path[used++] = '.';
+	}
+
+	CHECK(used + strlen(EXT_SETTINGS) < sizeof(path));
+	memcpy(path + used, EXT_SETTINGS, strlen(EXT_SETTINGS) + 1u);
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	snprintf(text, sizeof(text), "%s2\n[logging]\nlevel = info\n[extensions]\nextension = %s\n",
+	         CONF_HEAD, path);
+	CHECK(write_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(rr_ext_count(ext) == 1 && rr_ext_has_path(ext, path));
+
+	snprintf(text, sizeof(text),
+	         "%s2\n[logging]\nlevel = info\n[extensions]\nextension = %s\nextension = %s\n",
+	         CONF_HEAD, path, EXT_LEADER);
+	CHECK(write_conf(text) == 0);
+	CHECK(lines_after_reload(srv, "extension test_leader loaded") == 1);
+	CHECK(rr_ext_count(ext) == 2 && rr_ext_has_path(ext, EXT_LEADER));
+
+	/* The same file again is no change. */
+	CHECK(lines_after_reload(srv, UNCHANGED) == 1);
+	CHECK(rr_ext_count(ext) == 2);
+
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
 static uint64_t ext_num(const rr_dl_t *dl, const char *name, int idx)
 {
 	rr_dl_fn_t fn = NULL;
@@ -1516,6 +1714,231 @@ static int test_reload_ext_settings(void)
 	CHECK(tick_for(srv, 100) == 0);
 	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 60 &&
 	      ext_num(&dl, "rr_test_ext_num", 0) == 5 && ext_num(&dl, "rr_test_ext_sc", 0) == 2);
+
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
+/* A live [ext.<name>] item set back to its value of the start goes back in the extension too. */
+static int test_reload_ext_setting_back(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_dl_t dl;
+	rr_ext_spec_t spec = {EXT_SETTINGS};
+	rr_ext_item_t item = {"lcount", "10", 1};
+	rr_ext_section_t section = {"test_settings", 1, &item, 1};
+	rr_ext_settings_t settings = {ROOT, &section, 1, 0, NULL};
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 10\n") == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_dl_open(EXT_SETTINGS, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, &settings, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 10);
+
+	uint64_t calls = ext_num(&dl, "rr_test_ext_sc", 0);
+
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 20\n") == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 20 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 1u);
+
+	/* The same file again, as a log rotation does. */
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 20);
+
+	uint64_t repeated = ext_num(&dl, "rr_test_ext_sc", 0) - calls - 1u;
+
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 10\n") == 0);
+	rr_server_request_reload(srv);
+	CHECK(tick_for(srv, 100) == 0);
+
+	uint64_t back = ext_num(&dl, "rr_test_ext_live_read", 0);
+
+	if (back != 10 || repeated != 0) {
+		fprintf(stderr,
+		        "lcount = 10 in the file, %llu in the extension; %llu hook calls for a reload of "
+		        "an unchanged file\n",
+		        (unsigned long long) back, (unsigned long long) repeated);
+	}
+
+	CHECK(back == 10);
+	CHECK(repeated == 0);
+
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
+/*
+ * An applied live [ext.<name>] item is the running value: the same file again calls no hook, the
+ * hook gets the value it had as the old one, and a refused change leaves the running value.
+ */
+static int test_reload_ext_setting_kept(void)
+{
+	static rr_config_t cfg;
+	char err[256];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_dl_t dl;
+	rr_dl_fn_t fn = NULL;
+	rr_ext_spec_t spec = {EXT_SETTINGS};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0, NULL};
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	CHECK(write_ext_conf("") == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_dl_open(EXT_SETTINGS, &dl) == RR_OK);
+	CHECK(rr_dl_sym(&dl, "rr_test_ext_sc_result", &fn) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+
+	uint64_t calls = ext_num(&dl, "rr_test_ext_sc", 0);
+
+	/* The file gets the section: the item is new in the running config. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 20\n") == 0);
+	CHECK(lines_after_reload(srv, "[ext.test_settings] lcount changed") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 20 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 1u);
+	CHECK(lines_after_reload(srv, UNCHANGED) == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_sc", 0) == calls + 1u);
+
+	/* A second item of the section is added next to the one that is kept. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 20\nlmode = full\n") == 0);
+	CHECK(lines_after_reload(srv, "[ext.test_settings] lmode changed") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_sc", 0) == calls + 2u &&
+	      ext_num(&dl, "rr_test_ext_sc", 2) == 1);
+	CHECK(lines_after_reload(srv, UNCHANGED) == 1);
+
+	/* A value out of range is refused on every reload and is never the running value. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 500\nlmode = full\n") == 0);
+	CHECK(lines_after_reload(srv, "reload done: 0 setting(s) applied, 1 need a restart, 1 "
+	                              "failed") == 1);
+	CHECK(lines_after_reload(srv, "reload done: 0 setting(s) applied, 1 need a restart, 1 "
+	                              "failed") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 20 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 2u);
+
+	/* A valid value after it is applied once, and the hook gets 20 as the old value. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 30\nlmode = full\n") == 0);
+	CHECK(lines_after_reload(srv, "[ext.test_settings] lcount changed") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 30 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 3u &&
+	      ext_num(&dl, "rr_test_ext_sc", 4) == 20);
+	CHECK(lines_after_reload(srv, UNCHANGED) == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_sc", 0) == calls + 3u);
+
+	/* The hook refuses 40: the running value stays 30, so the next reload offers 40 again. */
+	((void (*)(int)) fn)(1);
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 40\nlmode = full\n") == 0);
+	CHECK(lines_after_reload(srv, "lcount not applied, the old value stays") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 30 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 4u);
+	((void (*)(int)) fn)(0);
+	CHECK(lines_after_reload(srv, "[ext.test_settings] lcount changed") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 40 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 5u &&
+	      ext_num(&dl, "rr_test_ext_sc", 4) == 30);
+
+	/* An item that leaves the file keeps its running value and is reported on every reload. */
+	CHECK(write_ext_conf("[ext.test_settings]\nlmode = full\n") == 0);
+	CHECK(lines_after_reload(srv, "[ext.test_settings] lcount changed from '40' to '': needs a "
+	                              "restart") == 1);
+	CHECK(lines_after_reload(srv, "[ext.test_settings] lcount changed from '40' to '': needs a "
+	                              "restart") == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 40 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls + 5u);
+
+	rr_server_destroy(srv);
+	rr_ext_unload(ext);
+	rr_dl_close(&dl);
+	rr_log_set_level(RR_LOG_ERROR);
+	return 0;
+}
+
+/*
+ * A live item is not applied when the running config cannot keep it: every section is taken by
+ * another name, or the section of the extension is full of other items.
+ */
+static int test_reload_ext_setting_no_room(bool full_section)
+{
+	static rr_config_t cfg;
+	char err[256];
+	char text[512];
+	rr_server_t *srv = NULL;
+	rr_ext_manager_t *ext = NULL;
+	rr_dl_t dl;
+	rr_ext_spec_t spec = {EXT_SETTINGS};
+	rr_ext_settings_t none = {ROOT, NULL, 0, 0, NULL};
+	size_t used = 0;
+
+	unsigned held = full_section ? RR_EXT_ITEMS_MAX : RR_EXTENSIONS_MAX;
+	char done[96];
+
+	if (full_section) {
+		used = (size_t) snprintf(text, sizeof(text), "[ext.test_settings]\n");
+	}
+
+	for (unsigned i = 0; i < held; i++) {
+		int n = snprintf(text + used, sizeof(text) - used,
+		                 full_section ? "k%u = 1\n" : "[ext.other%u]\nx = 1\n", i);
+
+		CHECK(n > 0 && (size_t) n < sizeof(text) - used);
+		used += (size_t) n;
+	}
+
+	snprintf(done, sizeof(done), "reload done: 0 setting(s) applied, %u need a restart, 1 failed",
+	         held + 1u);
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	CHECK(write_ext_conf(text) == 0);
+	rr_config_defaults(&cfg);
+	CHECK(rr_config_load(&cfg, ROOT, CONF, err, sizeof(err)) == RR_OK);
+	CHECK(rr_config_validate(&cfg, err, sizeof(err)) == RR_OK);
+	cfg.global.txlog_file_bytes = 4ull << 20;
+	CHECK(cfg.ext_section_count == (full_section ? 1u : RR_EXTENSIONS_MAX));
+	CHECK(cfg.ext_sections[0].count == (full_section ? RR_EXT_ITEMS_MAX : 1u));
+	rr_log_set_level(RR_LOG_INFO);
+	CHECK(rr_dl_open(EXT_SETTINGS, &dl) == RR_OK);
+	CHECK(rr_ext_load(&spec, 1, &none, &ext) == RR_OK && ext != NULL);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	rr_server_set_extensions(srv, &ext);
+	CHECK(tick_for(srv, 100) == 0);
+
+	uint64_t calls = ext_num(&dl, "rr_test_ext_sc", 0);
+
+	CHECK(write_ext_conf("[ext.test_settings]\nlcount = 20\n") == 0);
+	CHECK(lines_after_reload(srv, "lcount not applied, the old value stays: the running settings "
+	                              "have no room for it") == 1);
+	CHECK(lines_after_reload(srv, done) == 1);
+	CHECK(ext_num(&dl, "rr_test_ext_live_read", 0) == 5 &&
+	      ext_num(&dl, "rr_test_ext_sc", 0) == calls);
 
 	rr_server_destroy(srv);
 	rr_ext_unload(ext);
@@ -5029,7 +5452,11 @@ int main(void)
 	    test_topic_settings_frozen() != 0 || test_topic_file_lost() != 0 ||
 	    test_topic_drop_crash() != 0 || test_compaction(0, 1) != 0 ||
 	    test_compaction(1u << 20, 0) != 0 || test_reload() != 0 || test_reload_table() != 0 ||
-	    test_reload_extensions() != 0 || test_reload_ext_settings() != 0 || test_topic_ext() != 0 ||
+	    test_reload_encryption_no_key() != 0 || test_reload_encryption_with_key() != 0 ||
+	    test_reload_extensions() != 0 || test_reload_extensions_long_list() != 0 ||
+	    test_reload_ext_settings() != 0 || test_reload_ext_setting_back() != 0 ||
+	    test_reload_ext_setting_kept() != 0 || test_reload_ext_setting_no_room(false) != 0 ||
+	    test_reload_ext_setting_no_room(true) != 0 || test_topic_ext() != 0 ||
 	    test_ext_restore() != 0 || test_ext_missing() != 0 || test_standalone_new_group() != 0 ||
 	    test_unknown_group() != 0 || test_standalone_lost_group() != 0 ||
 	    test_group_open_fails() != 0 || test_group_open_lasting() != 0 ||

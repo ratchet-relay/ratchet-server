@@ -196,7 +196,25 @@ static reload_result_t apply_extensions(struct rr_server *srv, const rr_config_t
 /* The defaults of a topic made later. A topic that exists keeps the values of its own entry. */
 static reload_result_t apply_topic_defaults(struct rr_server *srv, const rr_config_t *cand)
 {
-	srv->cfg.topic_defaults = cand->topic_defaults;
+	srv->cfg.topic_defaults.partitions = cand->topic_defaults.partitions;
+	srv->cfg.topic_defaults.segment_bytes = cand->topic_defaults.segment_bytes;
+	srv->cfg.topic_defaults.retention_ms = cand->topic_defaults.retention_ms;
+	srv->cfg.topic_defaults.max_message_bytes = cand->topic_defaults.max_message_bytes;
+	return RELOAD_APPLIED;
+}
+
+/* The key is loaded at the start only: without it a default of encrypted refuses every create. */
+static reload_result_t apply_topic_encryption(struct rr_server *srv, const rr_config_t *cand)
+{
+	if (cand->topic_defaults.encryption_enabled && !srv->has_kek) {
+		RR_LOG_WARN("reload: [topic_defaults] encryption = true needs file_encryption_enabled, "
+		            "which needs a restart: the running value stays (file_encryption_enabled = "
+		            "%s)",
+		            srv->cfg.global.encryption_enabled ? "true" : "false");
+		return RELOAD_RESTART;
+	}
+
+	srv->cfg.topic_defaults.encryption_enabled = cand->topic_defaults.encryption_enabled;
 	return RELOAD_APPLIED;
 }
 
@@ -384,7 +402,7 @@ static const struct {
     {"topic_defaults", "segment_bytes", apply_topic_defaults},
     {"topic_defaults", "retention", apply_topic_defaults},
     {"topic_defaults", "max_message_bytes", apply_topic_defaults},
-    {"topic_defaults", "encryption", apply_topic_defaults},
+    {"topic_defaults", "encryption", apply_topic_encryption},
 };
 
 static apply_fn find_handler(const char *section, const char *name)
@@ -441,12 +459,88 @@ static void reopen_log_file(void)
 
 #define RES_NONE (-1)
 
+static uint32_t ext_section_at(const rr_config_t *cfg, const char *name)
+{
+	uint32_t i = 0;
+
+	while (i < cfg->ext_section_count && strcmp(cfg->ext_sections[i].name, name) != 0) {
+		i++;
+	}
+
+	return i;
+}
+
+static uint32_t ext_item_at(const rr_ext_section_config_t *sec, const char *key)
+{
+	uint32_t i = 0;
+
+	while (i < sec->count && strcmp(sec->items[i].key, key) != 0) {
+		i++;
+	}
+
+	return i;
+}
+
+/* Whether cand has these items of [ext.<ext>] and the running config has room for them. */
+static bool ext_items_fit(const struct rr_server *srv, const rr_config_t *cand, const char *ext,
+                          const rr_ext_setting_change_item_t *items, size_t count)
+{
+	uint32_t c = ext_section_at(cand, ext);
+	uint32_t r = ext_section_at(&srv->cfg, ext);
+	bool held = r < srv->cfg.ext_section_count;
+
+	if (c == cand->ext_section_count || (!held && r == RR_EXTENSIONS_MAX)) {
+		return false;
+	}
+
+	const rr_ext_section_config_t *from = &cand->ext_sections[c];
+	const rr_ext_section_config_t *to = &srv->cfg.ext_sections[r];
+	size_t total = held ? to->count : 0;
+
+	for (size_t k = 0; k < count; k++) {
+		if (ext_item_at(from, items[k].key) == from->count) {
+			return false;
+		}
+
+		total += !held || ext_item_at(to, items[k].key) == to->count;
+	}
+
+	return total <= RR_EXT_ITEMS_MAX;
+}
+
+/* Keep the applied items in the running config. The caller checked ext_items_fit. */
+static void ext_items_store(struct rr_server *srv, const rr_config_t *cand, const char *ext,
+                            const rr_ext_setting_change_item_t *items, size_t count)
+{
+	const rr_ext_section_config_t *from = &cand->ext_sections[ext_section_at(cand, ext)];
+	uint32_t r = ext_section_at(&srv->cfg, ext);
+	rr_ext_section_config_t *to = &srv->cfg.ext_sections[r];
+
+	if (r == srv->cfg.ext_section_count) {
+		memcpy(to->name, from->name, sizeof(to->name));
+		to->line = from->line;
+		to->count = 0;
+		srv->cfg.ext_section_count++;
+	}
+
+	for (size_t k = 0; k < count; k++) {
+		uint32_t j = ext_item_at(to, items[k].key);
+
+		if (j == to->count) {
+			to->count++;
+		}
+
+		to->items[j] = from->items[ext_item_at(from, items[k].key)];
+	}
+}
+
 /*
  * The live items of [ext.<name>] are applied per extension, all or nothing. res[i] stays RES_NONE
  * for every other change. A removed item (new value empty) cannot go back to its default here.
+ * An applied item is kept in the running config, so the next reload compares with it.
  */
-static void apply_ext_settings(struct rr_server *srv, const rr_config_change_t *chg, size_t n,
-                               int *res)
+static void apply_ext_settings(struct rr_server *srv, const rr_config_t *cand,
+                               const rr_config_change_t *chg, size_t n, int *res)
 {
 	bool visited[CHANGES_MAX] = {false};
 
@@ -493,9 +587,18 @@ static void apply_ext_settings(struct rr_server *srv, const rr_config_change_t *
 		}
 
 		rr_status_t st = RR_ERR_INVALID;
+		bool room = true;
 
 		if (!bad && count > 0) {
+			room = ext_items_fit(srv, cand, ext, items, count);
+		}
+
+		if (!bad && count > 0 && room) {
 			st = rr_ext_settings_apply(*srv->ext, ext, items, count, srv->cfg.global.datadir);
+		}
+
+		if (st == RR_OK) {
+			ext_items_store(srv, cand, ext, items, count);
 		}
 
 		for (size_t k = 0; count > 0 && k < count; k++) {
@@ -507,6 +610,12 @@ static void apply_ext_settings(struct rr_server *srv, const rr_config_change_t *
 				RR_LOG_WARN("reload: [%s] %s not applied: another value of the extension is "
 				            "invalid",
 				            chg[at[k]].section, chg[at[k]].name);
+			} else if (!room) {
+				RR_LOG_ERROR("reload: [%s] %s not applied, the old value stays: the running "
+				             "settings have no room for it (at most %u extensions with %u items "
+				             "each)",
+				             chg[at[k]].section, chg[at[k]].name, (unsigned) RR_EXTENSIONS_MAX,
+				             (unsigned) RR_EXT_ITEMS_MAX);
 			} else {
 				RR_LOG_ERROR("reload: [%s] %s not applied, the old value stays (status = %d)",
 				             chg[at[k]].section, chg[at[k]].name, (int) st);
@@ -526,7 +635,7 @@ static void apply_changes(struct rr_server *srv, const rr_config_t *cand,
 	int ext_res[CHANGES_MAX];
 
 	srv->reload_tls = 0;
-	apply_ext_settings(srv, chg, n, ext_res);
+	apply_ext_settings(srv, cand, chg, n, ext_res);
 
 	for (size_t i = 0; i < n; i++) {
 		apply_fn fn =

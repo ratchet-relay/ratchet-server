@@ -1420,6 +1420,138 @@ static int test_diff(void)
 	return 0;
 }
 
+/* An extension line that is added shows as a change, however long the list already is. */
+static int test_diff_long_extension_list(void)
+{
+	static rr_config_t other;
+	rr_config_change_t chg[64];
+
+	/* The list of the node before the change: 1 entry (short), then 5 entries (over 255 bytes). */
+	for (int before = 1; before <= 5; before += 4) {
+		char text[1024];
+		size_t used = (size_t) snprintf(text, sizeof(text), "[extensions]\n");
+		size_t listed = 0;
+
+		for (int i = 0; i <= before; i++) {
+			if (i == before) {
+				CHECK(load(text, "/d") == RR_OK);
+				CHECK(cfg.global.extension_count == (uint32_t) before);
+				other = cfg;
+			}
+
+			int n = snprintf(
+			    text + used, sizeof(text) - used,
+			    "extension = /usr/local/lib/ratchet-relay/extensions/rr_module_%d.so\n", i);
+
+			CHECK(n > 0 && (size_t) n < sizeof(text) - used);
+			used += (size_t) n;
+		}
+
+		CHECK(load(text, "/d") == RR_OK);
+		CHECK(cfg.global.extension_count == (uint32_t) before + 1u);
+
+		for (int i = 0; i < before; i++) {
+			CHECK(strcmp(other.global.extensions[i].path, cfg.global.extensions[i].path) == 0);
+			listed += strlen(other.global.extensions[i].path);
+		}
+
+		CHECK((before == 1) == (listed < RR_CONFIG_VALUE_TEXT_MAX));
+
+		size_t n = rr_config_diff(&other, &cfg, chg, 64);
+
+		if (n != 1) {
+			fprintf(stderr, "%d extensions listed (%zu bytes), one added: %zu changes\n", before,
+			        listed, n);
+		}
+
+		CHECK(n == 1);
+		CHECK(find_change(chg, n, "extensions", "extension") != NULL);
+	}
+
+	return 0;
+}
+
+/* A change past the end of the log text is a change: a long string, and the last of the tags. */
+static int test_diff_long_values(void)
+{
+	static rr_config_t other;
+	rr_config_change_t chg[64];
+	const rr_config_change_t *c;
+	char mark[RR_CONFIG_VALUE_TEXT_MAX];
+
+	memset(mark, 'a', sizeof(mark));
+	memcpy(mark, "spiffe://", 9);
+	memcpy(mark + sizeof(mark) - 4, "...", 4);
+
+	CHECK(load("", "/d") == RR_OK);
+	memset(cfg.global.admin_principal, 'a', 310);
+	memcpy(cfg.global.admin_principal, "spiffe://", 9);
+	cfg.global.admin_principal[310] = '\0';
+	other = cfg;
+	CHECK(rr_config_diff(&other, &cfg, chg, 64) == 0);
+	cfg.global.admin_principal[305] = 'b';
+
+	size_t n = rr_config_diff(&other, &cfg, chg, 64);
+
+	CHECK(n == 1);
+	c = find_change(chg, n, "security", "admin_principal");
+	CHECK(c != NULL && c->cls == RR_RELOAD_LIVE);
+	CHECK(strcmp(c->old_value, mark) == 0 && strcmp(c->new_value, mark) == 0);
+
+	/* A value that fits is not marked, to its last byte. */
+	cfg = other;
+	other.global.admin_principal[RR_CONFIG_VALUE_TEXT_MAX - 1u] = '\0';
+	n = rr_config_diff(&other, &cfg, chg, 64);
+	CHECK(n == 1 && strcmp(chg[0].old_value, other.global.admin_principal) == 0 &&
+	      strcmp(chg[0].new_value, mark) == 0);
+
+	CHECK(load("", "/d") == RR_OK);
+	memset(cfg.global.tls_cert_path, 'p', 400);
+	cfg.global.tls_cert_path[0] = '/';
+	cfg.global.tls_cert_path[400] = '\0';
+	other = cfg;
+	cfg.global.tls_cert_path[399] = 'q';
+	n = rr_config_diff(&other, &cfg, chg, 64);
+	CHECK(n == 1 && find_change(chg, n, "server", "tls_cert") != NULL);
+
+	CHECK(load("", "/d") == RR_OK);
+	cfg.global.tag_count = RR_TAGS_MAX;
+
+	for (uint32_t i = 0; i < RR_TAGS_MAX; i++) {
+		memset(cfg.global.tags[i], 't', RR_TAG_MAX);
+		cfg.global.tags[i][0] = (char) ('a' + (int) i);
+		cfg.global.tags[i][RR_TAG_MAX] = '\0';
+	}
+
+	other = cfg;
+	CHECK(rr_config_diff(&other, &cfg, chg, 64) == 0);
+	cfg.global.tags[RR_TAGS_MAX - 1u][RR_TAG_MAX - 1u] = 'u';
+	n = rr_config_diff(&other, &cfg, chg, 64);
+	CHECK(n == 1);
+	c = find_change(chg, n, "server", "tags");
+	CHECK(c != NULL && strlen(c->old_value) == RR_CONFIG_VALUE_TEXT_MAX - 1u);
+	CHECK(strcmp(c->old_value + RR_CONFIG_VALUE_TEXT_MAX - 4u, "...") == 0);
+
+	/* The same number of extensions, with another file as the last one. */
+	CHECK(load("", "/d") == RR_OK);
+	cfg.global.extension_count = 6;
+
+	for (uint32_t i = 0; i < 6; i++) {
+		snprintf(cfg.global.extensions[i].path, sizeof(cfg.global.extensions[i].path),
+		         "/usr/local/lib/ratchet-relay/extensions/rr_module_%u.so", (unsigned) i);
+	}
+
+	other = cfg;
+	CHECK(rr_config_diff(&other, &cfg, chg, 64) == 0);
+	cfg.global.extensions[5].path[1] = 'o';
+	n = rr_config_diff(&other, &cfg, chg, 64);
+	CHECK(n == 1);
+	c = find_change(chg, n, "extensions", "extension");
+	CHECK(c != NULL && strcmp(c->old_value, c->new_value) == 0);
+	CHECK(strcmp(c->old_value + RR_CONFIG_VALUE_TEXT_MAX - 4u, "...") == 0);
+	return 0;
+}
+
 static rr_status_t load_ext(const char *text, const char *name)
 {
 	if (write_text(text, strlen(text)) != 0) {
@@ -1469,7 +1601,8 @@ int main(void)
 	    test_client_worker_threads() != 0 || test_admin_principal_limit() != 0 ||
 	    test_listen_addr_limit() != 0 || test_memory_settings() != 0 || test_memory_plan() != 0 ||
 	    test_ext_sections() != 0 || test_pid_file() != 0 || test_log_file() != 0 ||
-	    test_reload_classes() != 0 || test_diff() != 0 || test_load_ext() != 0) {
+	    test_reload_classes() != 0 || test_diff() != 0 || test_diff_long_extension_list() != 0 ||
+	    test_diff_long_values() != 0 || test_load_ext() != 0) {
 		return 1;
 	}
 

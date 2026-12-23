@@ -1455,6 +1455,7 @@ static int is_health(const reply_t *r, uint32_t rid, uint8_t state, uint32_t rea
 static int reload_accept = 1;
 static const char *reload_retain; /* when set, the reload file has this txlog_retain_bytes */
 static uint32_t reload_in_flight; /* when set, the reload file has this client_max_in_flight */
+static bool reload_encrypt;       /* when set, the reload file turns file encryption on */
 
 static atomic_int g_reload_errors;
 
@@ -1504,9 +1505,9 @@ static int write_reload_conf(uint32_t txn_messages)
 
 	fprintf(f,
 	        "\n[security]\nadmin_principal = %s\nfile_encryption_enabled = "
-	        "false\n\n[transactions]\ntxn_timeout_ms = 400\n"
+	        "%s\n\n[transactions]\ntxn_timeout_ms = 400\n"
 	        "txn_max_messages = %u\n",
-	        ADMIN, (unsigned) txn_messages);
+	        ADMIN, reload_encrypt ? "true\nkek_path = kek.bin" : "false", (unsigned) txn_messages);
 
 	if (reload_retain != NULL) {
 		fprintf(f, "\n[storage]\ntxlog_retain_bytes = %s\n", reload_retain);
@@ -1581,6 +1582,73 @@ static int test_reload_limits(void)
 	limit_messages = 0;
 	limit_timeout_ms = 0;
 	CHECK(reload_errors == 0);
+	return 0;
+}
+
+static atomic_int g_reload_ends;
+
+static void reload_end_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "reload") != NULL) {
+		rr_log_stderr_sink(ctx, level, line, len);
+	}
+
+	if (strstr(buf, "reload done") != NULL || strstr(buf, "reload failed") != NULL) {
+		atomic_fetch_add(&g_reload_ends, 1);
+	}
+}
+
+/*
+ * file_encryption_enabled = true in the file of a node that runs without a key: until the restart,
+ * a topic create that leaves the encryption to the default keeps working.
+ */
+static int test_reload_encryption_default(void)
+{
+	rrt_client_t admin;
+	reply_t r;
+	uint32_t id = 0;
+
+	clean_nodes();
+	reload_conf = ROOT "/reload.conf";
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(rr_file_unlink(KEK) != RR_ERR_IO && rr_crypto_create_kek(KEK) == RR_OK);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(create(&admin, 1, "before", 1, RR_NET_ENC_DEFAULT, &r) == 0 && is_ok(&r, 1, &id));
+
+	reload_encrypt = true;
+	CHECK(write_reload_conf(1000) == 0);
+	reload_encrypt = false;
+	atomic_store(&g_reload_ends, 0);
+	rr_log_set_sink(reload_end_sink, NULL);
+	rr_log_set_level(RR_LOG_INFO);
+	rr_server_request_reload(srv[0]);
+
+	for (uint64_t waited = 0; waited < rrt_ms(10000) && atomic_load(&g_reload_ends) == 0;
+	     waited += 20) {
+		sleep_ms(20);
+	}
+
+	rr_log_set_level(RR_LOG_ERROR);
+	rr_log_set_sink(NULL, NULL);
+	CHECK(atomic_load(&g_reload_ends) == 1);
+
+	/* The node still creates topics: only the default is in question. */
+	CHECK(create(&admin, 2, "plain", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 2, &id));
+	CHECK(create(&admin, 3, "after", 1, RR_NET_ENC_DEFAULT, &r) == 0);
+
+	if (is_error(&r, 3, RR_NET_ERR_BAD_REQUEST)) {
+		fprintf(stderr, "a create with the default encryption is refused: BAD_REQUEST\n");
+	}
+
+	CHECK(is_ok(&r, 3, &id));
+	rrt_client_close(&admin);
+	stop_nodes(1);
+	reload_conf = NULL;
 	return 0;
 }
 
@@ -12443,6 +12511,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(large_publish_plain),
     RRT_CASE(large_publish_encrypted),
     RRT_CASE(reload_limits),
+    RRT_CASE(reload_encryption_default),
     RRT_CASE(ext_hooks),
     RRT_CASE(topic_ext),
     RRT_CASE(topic_ext_force),

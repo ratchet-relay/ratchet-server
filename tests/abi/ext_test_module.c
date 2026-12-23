@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ratchet/abi/rr_ext.h"
@@ -338,7 +339,8 @@ static int on_topic_ext_changed(void *ext_ctx, const rr_ext_topic_change_event_t
 	return g_tce_result;
 }
 
-static _Atomic int g_sc[4]; /* calls, lcount seen in the hook, item count, lmode letter */
+/* calls, lcount seen in the hook, item count, lmode letter, old lcount given to the hook */
+static _Atomic int g_sc[5];
 
 static _Atomic int g_sc_result;
 
@@ -376,6 +378,13 @@ static int on_settings_changed(void *ext_ctx, const rr_ext_settings_change_event
 	g_sc[1] = (int) rr_test_ext_live_read(0);
 	g_sc[2] = (int) ev->count;
 	g_sc[3] = (int) rr_test_ext_live_read(1);
+
+	for (uint32_t i = 0; i < ev->count; i++) {
+		if (strcmp(ev->items[i].key, "lcount") == 0) {
+			g_sc[4] = (int) strtol(ev->items[i].old_value, NULL, 10);
+		}
+	}
+
 	g_sc[0]++;
 	return g_sc_result;
 }

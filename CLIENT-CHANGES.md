@@ -38,6 +38,15 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 570 · Server behavior: a reload does not turn the topic encryption default on without a key
+
+- Server behavior: a reload of a config file that turns file encryption on, on a node that runs
+  without a key, no longer switches the topic default to encrypted. A `CREATE_TOPIC` that leaves
+  encryption to the default kept failing with `BAD_REQUEST` until the restart; it now uses the
+  running default, so the topic is created and is not encrypted. The node logs that
+  `[topic_defaults] encryption` needs a restart.
+- Impact: none. No frame, error code or limit changes.
+
 ### 2026-12-23 · PR 568 · Server behavior: a retention cut no longer hides messages inside the retention window
 
 - Server behavior: after a retention cut on a topic with several partitions, the first sequence
