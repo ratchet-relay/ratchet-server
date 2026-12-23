@@ -3824,6 +3824,23 @@ static int test_index_job_pins_file(void)
 	sleep_ms(600);
 	CHECK(first_base() == 0 && second_base() == waiting);
 
+	/* The cut is applied and only the hold keeps the files: a dry run still counts them. */
+	rr_net_topic_alter_t m = {.request_id = 300,
+	                          .flags = RR_NET_ALTER_DRY_RUN,
+	                          .mask = RR_NET_ALTER_RETENTION,
+	                          .expected_version = 1,
+	                          .retention_ms = 900,
+	                          .name = "events"};
+	rr_net_topic_alter_ok_t ok;
+	uint8_t body[RR_NET_TOPIC_ALTER_FIXED + RR_NET_TOPIC_NAME_BYTES];
+	size_t len = 0;
+
+	CHECK(rr_net_topic_alter_encode(&m, body, &len) == RR_OK);
+	CHECK(rrt_client_send_frame(&admin, RR_NET_FRAME_TOPIC_ALTER, body, len) == 0);
+	CHECK(recv_reply(&admin, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_ALTER_OK);
+	CHECK(rr_net_topic_alter_ok_decode(r.body, r.len, &ok) == RR_OK);
+	CHECK(ok.detach_files > 0 && ok.detach_bytes > 0);
+
 	rr_server_test_index_hold(srv[0], false);
 
 	for (int round = 0; round < 100 && first_base() == 0; round++) {

@@ -315,17 +315,14 @@ rr_status_t rr_srvret_preview(const rr_server_group_t *g, const rr_topic_def_t *
 
 	rr_status_t st = plan_topic(g, def, last - retention_ms * 1000u, &d, &cut);
 
-	if (st != RR_OK || !cut) {
-		return st;
-	}
-
+	/* cut says whether to propose now. Files that are held go later: they count here. */
 	for (uint32_t p = 0; st == RR_OK && p < def->partition_count; p++) {
 		if (d.floors[p] != 0) {
+			out->first_seq = d.first_seq;
 			st = count_cut(g, def, p, d.floors[p], out);
 		}
 	}
 
-	out->first_seq = d.first_seq;
 	return st;
 }
 
