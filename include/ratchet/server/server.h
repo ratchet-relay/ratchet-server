@@ -732,8 +732,10 @@ uint64_t rr_server_snapshot_index(const rr_server_t *srv, uint32_t group_id);
 
 /*
  * Replace the state of this node by the verified staging folder of a snapshot at index and term
- * (see snapshot_recv.h). Raft thread only, and only on a node that holds no state. It stops the
- * flusher, closes the log, the segments and the apply step, installs the files (see
+ * (see snapshot_recv.h). staging holds meta.mta and extensions/. The topic folders are not in it:
+ * they must be in <data_dir>/<group_id>/RR_SNAPSHOT_TOPICS_STAGING (snapshot_install.h), and a
+ * missing folder there is RR_ERR_CORRUPT. Raft thread only, and only on a node that holds no state.
+ * It stops the flusher, closes the log, the segments and the apply step, installs the files (see
  * snapshot_install.h), opens everything again at index, and restarts the flusher. members gets
  * the group of the checkpoint (at most max, *count of them). After an error other than
  * RR_ERR_INVALID the old state is gone and the node cannot run: stop it.

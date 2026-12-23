@@ -210,6 +210,7 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 	char ext_from[PATH_BYTES];
 	char ext_to[PATH_BYTES];
 	char staging[PATH_BYTES];
+	bool has_topics = cfg->data_dir != NULL && cfg->topics_staging != NULL;
 	rr_path_kind_t kind = RR_PATH_OTHER;
 	rr_status_t st = marker_path(cfg, marker);
 
@@ -217,8 +218,9 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		st = join(meta, cfg->staging, META_FILE);
 	}
 
-	if (st == RR_OK) {
-		st = join(topics, cfg->staging, "topics");
+	if (st == RR_OK && has_topics &&
+	    snprintf(topics, sizeof(topics), "%s", cfg->topics_staging) >= (int) sizeof(topics)) {
+		st = RR_ERR_INVALID;
 	}
 
 	if (st == RR_OK) {
@@ -241,6 +243,14 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 	if (rr_path_kind(meta, &kind) != RR_OK || kind != RR_PATH_FILE) {
 		RR_LOG_ERROR("snapshot install: the staging folder has no meta.mta (staging = %s)",
 		             cfg->staging);
+
+		return RR_ERR_CORRUPT;
+	}
+
+	if (has_topics && (rr_path_kind(topics, &kind) != RR_OK || kind != RR_PATH_DIR)) {
+		RR_LOG_ERROR("snapshot install: the folder of the staged topics is missing "
+		             "(topics_staging = %s)",
+		             topics);
 
 		return RR_ERR_CORRUPT;
 	}
@@ -278,7 +288,7 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		st = rr_dir_create_all(cfg->data_dir);
 	}
 
-	if (st == RR_OK && cfg->data_dir != NULL) {
+	if (st == RR_OK && has_topics) {
 		st = move_all(topics, cfg->data_dir);
 	}
 
@@ -305,6 +315,10 @@ rr_status_t rr_snapshot_install(const rr_snapshot_install_cfg_t *cfg, uint64_t i
 		return st;
 	}
 
+	if (has_topics) {
+		rr_srvsnap_remove_tree(topics);
+	}
+
 	rr_srvsnap_remove_tree(staging);
 	(void) rr_file_unlink(marker);
 
@@ -315,7 +329,9 @@ rr_status_t rr_snapshot_install_recover(const rr_snapshot_install_cfg_t *cfg, bo
 {
 	char ext[PATH_BYTES];
 	char staging[PATH_BYTES];
+	char topics[PATH_BYTES];
 	char marker[PATH_BYTES];
+	bool has_topics = cfg->data_dir != NULL && cfg->topics_staging != NULL;
 
 	*wiped = false;
 
@@ -325,7 +341,9 @@ rr_status_t rr_snapshot_install_recover(const rr_snapshot_install_cfg_t *cfg, bo
 
 	if ((cfg->data_dir != NULL && join(ext, cfg->datadir, "extensions") != RR_OK) ||
 	    marker_path(cfg, marker) != RR_OK ||
-	    snprintf(staging, sizeof(staging), "%s", cfg->staging) >= (int) sizeof(staging)) {
+	    snprintf(staging, sizeof(staging), "%s", cfg->staging) >= (int) sizeof(staging) ||
+	    (has_topics &&
+	     snprintf(topics, sizeof(topics), "%s", cfg->topics_staging) >= (int) sizeof(topics))) {
 		return RR_ERR_INVALID;
 	}
 
@@ -336,6 +354,10 @@ rr_status_t rr_snapshot_install_recover(const rr_snapshot_install_cfg_t *cfg, bo
 	if (cfg->data_dir != NULL) {
 		sweep_dir(cfg->data_dir, false, true);
 		rr_srvsnap_remove_tree(ext);
+	}
+
+	if (has_topics) {
+		rr_srvsnap_remove_tree(topics);
 	}
 
 	rr_srvsnap_remove_tree(staging);

@@ -31,6 +31,7 @@
 #include "ratchet/platform/thread.h"
 #include "ratchet/server/server.h"
 #include "ratchet/server/snapshot.h"
+#include "ratchet/server/snapshot_install.h"
 #include "ratchet/server/snapshot_recv.h"
 #include "ratchet/storage/extblob.h"
 #include "ratchet/storage/extfile.h"
@@ -3443,6 +3444,7 @@ static int test_snapshot_stage_sealed(void)
 }
 
 #define RECV ROOT "/snapshot-in"
+#define RECV_TOPICS TOPICS "/1/" RR_SNAPSHOT_TOPICS_STAGING
 
 /* The bytes of the record that comes before the data of a file in the stream. */
 static uint64_t rec_len(const rr_snapshot_file_t *f)
@@ -3549,7 +3551,7 @@ static int refused(const uint8_t *bad, size_t len, const uint8_t *kek, rr_status
 	rr_snapshot_recv_t *r = NULL;
 	rr_status_t st = RR_OK;
 
-	CHECK(rr_snapshot_recv_open(RECV, 1, kek, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, kek, &r) == RR_OK);
 	feed_all(r, bad, len, 4096, &st);
 	CHECK(st == want && !rr_snapshot_recv_done(r));
 	CHECK(rr_snapshot_recv_feed(r, rr_snapshot_recv_next_offset(r), bad, 1, false) == want);
@@ -3590,20 +3592,20 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 	const rr_snapshot_file_t *f0 = &s->files[0];
 
 	CHECK((f0->flags & RR_SNAPSHOT_FILE_STAGED) == 0);
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_OK);
 	snprintf(path, sizeof(path), "%s/topics/%.*s", RECV, (int) f0->name_len,
 	         rr_snapshot_file_name(s, 0));
 
 	if (jk != NULL) {
 		CHECK(rr_crypto_random(other, sizeof(other)) == RR_OK);
-		CHECK(rr_snapshot_verify(RECV, meta, NULL) == RR_ERR_INVALID);
-		CHECK(rr_snapshot_verify(RECV, meta, other) == RR_ERR_CRYPTO);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, NULL) == RR_ERR_INVALID);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, other) == RR_ERR_CRYPTO);
 	}
 
 	CHECK(flip_byte(path, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5) == 0);
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
 	CHECK(flip_byte(path, RR_FILE_HEADER_BYTES + RR_BLOCK_HEADER_BYTES + 5) == 0);
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_OK);
 
 	/* The checkpoint says more offsets, or another length for the open file, than the files hold.
 	 */
@@ -3611,13 +3613,13 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 		rr_meta_topic_t *t = &meta->topics[0];
 
 		t->next_offsets[0]++;
-		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
 		t->next_offsets[0]--;
 		CHECK(t->active_bytes != NULL && t->active_bytes[1] != 0);
 		t->active_bytes[1]++;
-		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
 		t->active_bytes[1]--;
-		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_OK);
 	}
 
 	/* A file in the middle gone is a gap; a file that is a copy of another has the wrong offsets.
@@ -3638,17 +3640,17 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 		CHECK(slurp(p1, one, sizeof(one), &n1) == 0 && slurp(p2, two, sizeof(two), &n2) == 0);
 
 		CHECK(rr_file_unlink(p1) == RR_OK);
-		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
-		CHECK(put_file(p1, one, n1) == 0 && rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
+		CHECK(put_file(p1, one, n1) == 0 && rr_snapshot_verify(RECV "/topics", meta, jk) == RR_OK);
 
 		CHECK(put_file(p2, one, n1) == 0);
-		CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
-		CHECK(put_file(p2, two, n2) == 0 && rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+		CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
+		CHECK(put_file(p2, two, n2) == 0 && rr_snapshot_verify(RECV "/topics", meta, jk) == RR_OK);
 	}
 
 	/* The first file gone looks like retention and is fine; the newest file gone is not. */
 	CHECK(rr_file_unlink(path) == RR_OK);
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_OK);
 
 	for (size_t i = s->file_count; i-- > 0;) {
 		if ((s->files[i].flags & RR_SNAPSHOT_FILE_STAGED) == 0) {
@@ -3659,7 +3661,7 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 	}
 
 	CHECK(rr_file_unlink(path) == RR_OK);
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
 
 	/* A partition with no file at all is refused, even when the checkpoint says it is empty. */
 	snprintf(path, sizeof(path), "%s/topics/%.*s", RECV, (int) s->files[4].name_len,
@@ -3667,7 +3669,7 @@ static int verify_cases(const rr_snapshot_t *s, const rr_meta_t *meta, const uin
 	CHECK(rr_file_unlink(path) == RR_OK);
 	meta->topics[0].next_offsets[1] = 0;
 	meta->topics[0].active_bytes[1] = 0;
-	CHECK(rr_snapshot_verify(RECV, meta, jk) == RR_ERR_CORRUPT);
+	CHECK(rr_snapshot_verify(RECV "/topics", meta, jk) == RR_ERR_CORRUPT);
 	return 0;
 }
 
@@ -3690,7 +3692,7 @@ static int disk_full_case(const rr_snapshot_t *s, const uint8_t *stream, size_t 
 	lim.rlim_cur = (rlim_t) s->files[0].length - 1u;
 	CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0);
 
-	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 	feed_all(r, stream, len, 4096, &st);
 
 	int failed = (st == RR_ERR_IO || st == RR_ERR_NOSPACE) && !rr_snapshot_recv_done(r) &&
@@ -3701,10 +3703,73 @@ static int disk_full_case(const rr_snapshot_t *s, const uint8_t *stream, size_t 
 	(void) signal(SIGXFSZ, old_sig);
 	CHECK(failed);
 
-	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 	feed_all(r, stream, len, 4096, &st);
 	CHECK(st == RR_OK && rr_snapshot_recv_done(r) && check_received(s, jk) == 0);
 	rr_snapshot_recv_close(r);
+	return 0;
+}
+
+/* The segment files go to the topics folder that the caller names, and only there. */
+static int recv_topics_cases(const rr_snapshot_t *s, const uint8_t *stream, size_t len,
+                             const uint8_t *jk)
+{
+	static char deep[RR_SNAPSHOT_RECV_TOPICS_MAX + 2u];
+	char path[400];
+	rr_snapshot_recv_t *r = NULL;
+	rr_status_t st = RR_OK;
+	rr_path_kind_t kind;
+	const rr_snapshot_file_t *f0 = &s->files[0];
+
+	CHECK((f0->flags & RR_SNAPSHOT_FILE_STAGED) == 0);
+
+	/* A receive that is cut leaves files: the next one starts from empty folders. */
+	CHECK(rr_snapshot_recv_open(RECV, ROOT "/in", 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_feed(r, 0, stream, len / 2u, false) == RR_OK);
+	CHECK(!rr_snapshot_recv_done(r));
+	rr_snapshot_recv_close(r);
+	CHECK(rr_dir_create_all(ROOT "/in/old/00000") == RR_OK);
+	CHECK(put_file(ROOT "/in/old/00000/stale.prt", stream, 16) == 0);
+	CHECK(put_file(RECV "/stale", stream, 16) == 0);
+
+	CHECK(rr_snapshot_recv_open(RECV, ROOT "/in", 1, jk, &r) == RR_OK);
+	CHECK(rr_path_kind(ROOT "/in", &kind) == RR_OK && kind == RR_PATH_DIR);
+	CHECK(rr_path_kind(ROOT "/in/old", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(RECV "/stale", &kind) == RR_ERR_NOT_FOUND);
+	feed_all(r, stream, len, 4096, &st);
+	CHECK(st == RR_OK && rr_snapshot_recv_done(r));
+	snprintf(path, sizeof(path), ROOT "/in/%.*s", (int) f0->name_len, rr_snapshot_file_name(s, 0));
+	CHECK(rr_path_kind(path, &kind) == RR_OK && kind == RR_PATH_FILE);
+	CHECK(rr_path_kind(RECV "/topics", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(RECV "/meta.mta", &kind) == RR_OK);
+	CHECK(rr_snapshot_verify(ROOT "/in", rr_snapshot_recv_meta(r), jk) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV "/topics", rr_snapshot_recv_meta(r), jk) != RR_OK);
+	rr_snapshot_recv_close(r);
+	rr_snapshot_recv_wipe(ROOT "/in");
+
+	/* The longest topics folder of a node is longer than a staging folder may be. */
+	size_t n = (size_t) snprintf(deep, sizeof(deep), ROOT "/deep");
+
+	while (n < RR_SNAPSHOT_RECV_TOPICS_MAX) {
+		size_t part =
+		    RR_SNAPSHOT_RECV_TOPICS_MAX - n < 101u ? RR_SNAPSHOT_RECV_TOPICS_MAX - n : 101u;
+
+		deep[n] = '/';
+		memset(deep + n + 1u, 'd', part - 1u);
+		n += part;
+	}
+
+	deep[n] = '\0';
+	CHECK(strlen(deep) == RR_SNAPSHOT_RECV_TOPICS_MAX);
+	CHECK(rr_snapshot_recv_open(RECV, deep, 1, jk, &r) == RR_OK);
+	CHECK(rr_path_kind(deep, &kind) == RR_OK && kind == RR_PATH_DIR);
+	rr_snapshot_recv_close(r);
+	deep[n] = 'd';
+	deep[n + 1u] = '\0';
+	r = NULL;
+	CHECK(rr_snapshot_recv_open(RECV, deep, 1, jk, &r) == RR_ERR_INVALID && r == NULL);
+	CHECK(rr_snapshot_recv_open(RECV, "", 1, jk, &r) == RR_ERR_INVALID && r == NULL);
+	rr_snapshot_recv_wipe(ROOT "/deep");
 	return 0;
 }
 
@@ -3753,7 +3818,7 @@ static int test_snapshot_recv(bool encrypted)
 		size_t got_len = 0;
 		uint32_t version = 0;
 
-		CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+		CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 		feed_all(r, stream, len, chunks[c], &st);
 		CHECK(st == RR_OK && rr_snapshot_recv_done(r));
 		CHECK(rr_snapshot_recv_index(r) == s->index && rr_snapshot_recv_term(r) == s->term);
@@ -3787,7 +3852,7 @@ static int test_snapshot_recv(bool encrypted)
 	}
 
 	/* A chunk at the wrong offset changes nothing: the next offset says where to go on. */
-	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 	CHECK(rr_snapshot_recv_feed(r, 0, stream, 100, false) == RR_OK);
 	CHECK(rr_snapshot_recv_feed(r, 90, stream + 90, 50, false) == RR_ERR_CONFLICT);
 	CHECK(rr_snapshot_recv_feed(r, 200, stream + 200, 50, false) == RR_ERR_CONFLICT);
@@ -3797,19 +3862,19 @@ static int test_snapshot_recv(bool encrypted)
 	rr_snapshot_recv_close(r);
 
 	/* A stream that is cut short is not done, and a last chunk before the end is refused. */
-	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 	CHECK(rr_snapshot_recv_feed(r, 0, stream, len - 1, false) == RR_OK &&
 	      !rr_snapshot_recv_done(r));
 	CHECK(rr_snapshot_recv_feed(r, len - 1, stream + len - 1, 1, true) == RR_OK &&
 	      rr_snapshot_recv_done(r));
 	rr_snapshot_recv_close(r);
-	CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 	CHECK(rr_snapshot_recv_feed(r, 0, stream, len / 2, true) == RR_ERR_CORRUPT);
 	CHECK(rr_snapshot_recv_feed(r, len / 2, stream + len / 2, 1, false) == RR_ERR_CORRUPT);
 	rr_snapshot_recv_close(r);
 
 	/* Another group, and every byte of the head changed: each is refused and stays refused. */
-	CHECK(rr_snapshot_recv_open(RECV, 2, jk, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 2, jk, &r) == RR_OK);
 	feed_all(r, stream, len, 4096, &st);
 	CHECK(st == RR_ERR_INVALID);
 	rr_snapshot_recv_close(r);
@@ -3873,7 +3938,7 @@ static int test_snapshot_recv(bool encrypted)
 		memcpy(bad, stream, len);
 		rr_put_le32(bad + 32, RR_SNAPSHOT_FILES_MAX + k);
 		rr_put_le32(bad + 40, rr_crc32c(bad, 40));
-		CHECK(rr_snapshot_recv_open(RECV, 1, jk, &r) == RR_OK);
+		CHECK(rr_snapshot_recv_open(RECV, NULL, 1, jk, &r) == RR_OK);
 		st = rr_snapshot_recv_feed(r, 0, bad, RR_SNAPSHOT_HEAD_BYTES, false);
 		CHECK(st == (k == 0 ? RR_OK : RR_ERR_LIMIT));
 		rr_snapshot_recv_close(r);
@@ -3943,6 +4008,7 @@ static int test_snapshot_recv(bool encrypted)
 		}
 	}
 
+	CHECK(recv_topics_cases(s, stream, len, jk) == 0);
 	rr_snapshot_recv_wipe(RECV);
 
 	rr_path_kind_t kind;
@@ -3991,10 +4057,11 @@ static int test_snapshot_swap(bool encrypted)
 	}
 
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
-	CHECK(rr_snapshot_recv_open(RECV, 1, encrypted ? kek : NULL, &r) == RR_OK);
+	CHECK(rr_snapshot_recv_open(RECV, RECV_TOPICS, 1, encrypted ? kek : NULL, &r) == RR_OK);
 	feed_all(r, stream, len, 4096, &st);
 	CHECK(st == RR_OK && rr_snapshot_recv_done(r));
-	CHECK(rr_snapshot_verify(RECV, rr_snapshot_recv_meta(r), encrypted ? kek : NULL) == RR_OK);
+	CHECK(rr_snapshot_verify(RECV_TOPICS, rr_snapshot_recv_meta(r), encrypted ? kek : NULL) ==
+	      RR_OK);
 	rr_snapshot_recv_close(r);
 
 	CHECK(rr_server_snapshot_install(srv, RR_GROUP_DEFAULT_ID, RECV, x, term, members,
@@ -4004,6 +4071,8 @@ static int test_snapshot_swap(bool encrypted)
 	rr_path_kind_t kind;
 
 	CHECK(rr_path_kind(RECV, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(RECV_TOPICS, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(SNAP_DIR SEG_FILE, &kind) == RR_OK && kind == RR_PATH_FILE);
 	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
 	rr_server_destroy(srv);
 
@@ -4033,7 +4102,19 @@ static int test_snapshot_swap(bool encrypted)
 	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
 	CHECK(rr_path_kind(SNAP_DIR, &kind) == RR_ERR_NOT_FOUND);
 	CHECK(rr_server_checkpoint_index(srv, RR_GROUP_DEFAULT_ID) == 0 && default_ready(srv) == 0);
+
+	/* Topic folders outside the topics staging folder of the group: refused, with no marker. */
+	CHECK(rr_snapshot_recv_open(RECV, NULL, 1, encrypted ? kek : NULL, &r) == RR_OK);
+	feed_all(r, stream, len, 4096, &st);
+	CHECK(st == RR_OK && rr_snapshot_recv_done(r));
+	rr_snapshot_recv_close(r);
+	CHECK(rr_path_kind(RECV_TOPICS, &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_server_snapshot_install(srv, RR_GROUP_DEFAULT_ID, RECV, x, term, members,
+	                                 RR_CONSENSUS_MEMBERS_MAX, &count) == RR_ERR_CORRUPT);
+	CHECK(rr_path_kind(GROUP_DIR "/installing", &kind) == RR_ERR_NOT_FOUND);
+	CHECK(rr_path_kind(RECV "/meta.mta", &kind) == RR_OK);
 	rr_server_destroy(srv);
+	rr_snapshot_recv_wipe(RECV);
 
 	return 0;
 }

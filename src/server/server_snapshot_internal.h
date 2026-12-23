@@ -10,6 +10,7 @@
 #include "ratchet/consensus/consensus.h"
 #include "ratchet/server/snapshot.h"
 #include "ratchet/server/snapshot_install.h"
+#include "ratchet/server/snapshot_recv.h"
 #include "ratchet/storage/metafile.h"
 
 struct rr_server;
@@ -27,7 +28,7 @@ rr_status_t rr_srvsnap_store(struct rr_server_group *g, uint64_t index, uint64_t
 rr_status_t rr_srvsnap_load(struct rr_server_group *g, uint64_t index, uint64_t term,
                             rr_consensus_member_t *members, size_t max, size_t *count);
 
-/* Close the receiver and delete the staging folder of the group. Safe when none is open. */
+/* Close the receiver and delete the staging folders of the group. Safe when none is open. */
 void rr_srvsnap_recv_drop(struct rr_server_group *g);
 
 /* Replace the empty state of a data group with a verified staging folder (server.h). Raft thread.
@@ -36,9 +37,15 @@ rr_status_t rr_srvsnap_install(struct rr_server_group *g, const char *staging, u
                                uint64_t term, rr_consensus_member_t *members, size_t max,
                                size_t *count);
 
-/* The install paths of a group. staging is a buffer of cap bytes for the staging folder. */
+/* The folders that a group receives a snapshot into. topics is empty for the cluster group. */
+typedef struct rr_srvsnap_paths {
+	char staging[1024];
+	char topics[RR_SNAPSHOT_RECV_TOPICS_MAX + 1u];
+} rr_srvsnap_paths_t;
+
+/* The install paths of a group. out points into paths, which must live as long as out. */
 rr_status_t rr_srvsnap_install_cfg(const struct rr_server_group *g, rr_snapshot_install_cfg_t *out,
-                                   char *staging, size_t cap);
+                                   rr_srvsnap_paths_t *paths);
 
 /* The member list that a checkpoint holds. */
 void rr_srvsnap_members(const rr_meta_t *m, rr_consensus_member_t *out, size_t max, size_t *count);

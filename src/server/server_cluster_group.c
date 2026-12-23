@@ -53,10 +53,10 @@ rr_status_t rr_server_cluster_open(struct rr_server *srv)
 	}
 
 	rr_snapshot_install_cfg_t icfg;
-	char staging[1024];
+	rr_srvsnap_paths_t paths;
 	bool wiped = false;
 	rr_meta_t kept;
-	rr_status_t st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
+	rr_status_t st = rr_srvsnap_install_cfg(g, &icfg, &paths);
 
 	rr_meta_init(&kept, g->id);
 
@@ -183,8 +183,8 @@ rr_status_t rr_server_cluster_install(struct rr_server *srv, const char *staging
 	rr_server_group_t *g = &srv->cluster;
 	uint64_t frame_bytes = srv->cfg.global.max_frame_bytes;
 	rr_snapshot_install_cfg_t ic;
-	char own[1024];
-	rr_status_t st = rr_srvsnap_install_cfg(g, &ic, own, sizeof(own));
+	rr_srvsnap_paths_t own;
+	rr_status_t st = rr_srvsnap_install_cfg(g, &ic, &own);
 
 	if (st != RR_OK || g->log == NULL || g->flusher == NULL) {
 		return RR_ERR_INVALID;

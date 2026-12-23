@@ -13,9 +13,9 @@
 /*
  * The joiner side of the snapshot stream (see snapshot.h for the format): a parser that takes the
  * chunks in order, checks every field before it acts on it, and writes the files into a staging
- * folder dir:
+ * folder dir and a folder topics for the segment files:
  *   dir/meta.mta                                       the checkpoint
- *   dir/topics/<topic>/<partition>/<base>.prt          segment files
+ *   topics/<topic>/<partition>/<base>.prt              segment files
  *   dir/extensions/...                                 staged extension files, same path as sent
  * A chunk may end anywhere. Memory is one buffer of 64 KB and the loaded meta.mta; nothing is
  * allocated for each file, and one file is open at a time.
@@ -33,13 +33,16 @@
 typedef struct rr_snapshot_recv rr_snapshot_recv_t;
 
 /*
- * Delete dir and everything in it, then make it. dir is at most RR_SNAPSHOT_RECV_DIR_MAX bytes and
- * its parent must exist. kek is RR_KEY_BYTES long or NULL (this node has no KEK).
+ * Delete dir and topics and everything in them, then make both. dir is at most
+ * RR_SNAPSHOT_RECV_DIR_MAX bytes and topics at most RR_SNAPSHOT_RECV_TOPICS_MAX; a NULL topics is
+ * dir/topics. The install moves the topic folders with a rename, so topics is on the filesystem
+ * where they will stay. kek is RR_KEY_BYTES long or NULL (this node has no KEK).
  */
 #define RR_SNAPSHOT_RECV_DIR_MAX 400u
+#define RR_SNAPSHOT_RECV_TOPICS_MAX 600u
 
-rr_status_t rr_snapshot_recv_open(const char *dir, uint32_t group_id, const uint8_t *kek,
-                                  rr_snapshot_recv_t **out);
+rr_status_t rr_snapshot_recv_open(const char *dir, const char *topics, uint32_t group_id,
+                                  const uint8_t *kek, rr_snapshot_recv_t **out);
 
 /* Close the open file and free the memory. The folder stays. Safe on NULL. */
 void rr_snapshot_recv_close(rr_snapshot_recv_t *r);
@@ -71,12 +74,13 @@ uint64_t rr_snapshot_recv_term(const rr_snapshot_recv_t *r);
 const rr_meta_t *rr_snapshot_recv_meta(const rr_snapshot_recv_t *r);
 
 /*
- * Check a finished staging folder against its checkpoint: every partition of every topic has files
+ * Check the finished topic folders in topics against their checkpoint: every partition of every
+ * topic has files
  * that follow each other from the first base, every block passes its tag and CRC (read with kek for
  * an encrypted topic), the offsets end at next_offsets, and the open file has the recorded length.
  * RR_ERR_CORRUPT for a mismatch, RR_ERR_INVALID for an encrypted topic and no kek. Logged at ERROR
  * with the topic and partition. Reads every byte of every segment file.
  */
-rr_status_t rr_snapshot_verify(const char *dir, const rr_meta_t *meta, const uint8_t *kek);
+rr_status_t rr_snapshot_verify(const char *topics, const rr_meta_t *meta, const uint8_t *kek);
 
 #endif

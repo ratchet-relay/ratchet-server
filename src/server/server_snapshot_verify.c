@@ -151,7 +151,7 @@ static rr_status_t verify_partition(const char *topic_dir, const rr_meta_topic_t
 	return st;
 }
 
-rr_status_t rr_snapshot_verify(const char *dir, const rr_meta_t *meta, const uint8_t *kek)
+rr_status_t rr_snapshot_verify(const char *topics, const rr_meta_t *meta, const uint8_t *kek)
 {
 	for (size_t i = 0; i < meta->topic_count; i++) {
 		const rr_meta_topic_t *t = &meta->topics[i];
@@ -163,7 +163,7 @@ rr_status_t rr_snapshot_verify(const char *dir, const rr_meta_t *meta, const uin
 			return RR_ERR_INVALID;
 		}
 
-		if (snprintf(topic_dir, sizeof(topic_dir), "%s/topics/%s", dir, t->name) >=
+		if (snprintf(topic_dir, sizeof(topic_dir), "%s/%s", topics, t->name) >=
 		    (int) sizeof(topic_dir)) {
 			return RR_ERR_INVALID;
 		}

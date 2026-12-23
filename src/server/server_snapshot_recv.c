@@ -46,6 +46,7 @@ typedef enum { KIND_SEGMENT, KIND_BLOB, KIND_FILE } kind_t;
 
 struct rr_snapshot_recv {
 	char dir[RR_SNAPSHOT_RECV_DIR_MAX + 1u];
+	char topics[RR_SNAPSHOT_RECV_TOPICS_MAX + 1u];
 	uint32_t group_id;
 	uint8_t kek[RR_KEY_BYTES];
 	bool has_kek;
@@ -103,10 +104,11 @@ void rr_snapshot_recv_wipe(const char *dir)
 	}
 }
 
-rr_status_t rr_snapshot_recv_open(const char *dir, uint32_t group_id, const uint8_t *kek,
-                                  rr_snapshot_recv_t **out)
+rr_status_t rr_snapshot_recv_open(const char *dir, const char *topics, uint32_t group_id,
+                                  const uint8_t *kek, rr_snapshot_recv_t **out)
 {
-	if (dir == NULL || dir[0] == '\0' || strlen(dir) > RR_SNAPSHOT_RECV_DIR_MAX) {
+	if (dir == NULL || dir[0] == '\0' || strlen(dir) > RR_SNAPSHOT_RECV_DIR_MAX ||
+	    (topics != NULL && (topics[0] == '\0' || strlen(topics) > RR_SNAPSHOT_RECV_TOPICS_MAX))) {
 		return RR_ERR_INVALID;
 	}
 
@@ -118,6 +120,13 @@ rr_status_t rr_snapshot_recv_open(const char *dir, uint32_t group_id, const uint
 
 	memset(r, 0, sizeof(*r));
 	memcpy(r->dir, dir, strlen(dir) + 1u);
+
+	if (topics != NULL) {
+		memcpy(r->topics, topics, strlen(topics) + 1u);
+	} else {
+		snprintf(r->topics, sizeof(r->topics), "%s/topics", dir);
+	}
+
 	r->group_id = group_id;
 	r->state = ST_HEAD;
 	r->need = RR_SNAPSHOT_HEAD_BYTES;
@@ -127,13 +136,19 @@ rr_status_t rr_snapshot_recv_open(const char *dir, uint32_t group_id, const uint
 		r->has_kek = true;
 	}
 
+	rr_snapshot_recv_wipe(r->topics);
 	rr_snapshot_recv_wipe(dir);
 
 	rr_status_t st = rr_dir_create_all(dir);
 
+	if (st == RR_OK) {
+		st = rr_dir_create_all(r->topics);
+	}
+
 	if (st != RR_OK) {
-		RR_LOG_ERROR("snapshot receive: cannot make the staging folder (staging = %s), status %d",
-		             dir, (int) st);
+		RR_LOG_ERROR("snapshot receive: cannot make the staging folders (staging = %s, "
+		             "topics = %s), status %d",
+		             dir, r->topics, (int) st);
 		rr_snapshot_recv_close(r);
 
 		return st;
@@ -474,7 +489,7 @@ static rr_status_t start_file(rr_snapshot_recv_t *r)
 			return fail(r, RR_ERR_CORRUPT, "bad segment file (path or length)");
 		}
 
-		w = snprintf(r->path, sizeof(r->path), "%s/topics/%.*s", r->dir, (int) plen, p);
+		w = snprintf(r->path, sizeof(r->path), "%s/%.*s", r->topics, (int) plen, p);
 	}
 
 	if (w < 0 || (size_t) w >= sizeof(r->path)) {

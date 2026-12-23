@@ -10,6 +10,7 @@
 #include "ratchet/platform/dir.h"
 #include "ratchet/platform/file.h"
 #include "ratchet/server/server.h"
+#include "ratchet/server/snapshot_install.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
 
@@ -31,6 +32,7 @@
 #define TARGET ROOT "/target"
 #define TARGET2 ROOT "/target2"
 #define SEG0 "/00000/00000000000000000000.prt"
+#define TOPICS_IN MINE "/" RR_SNAPSHOT_TOPICS_STAGING
 
 static rr_status_t rm_visit(const char *name, void *ctx)
 {
@@ -193,7 +195,11 @@ static int test_sweep(void)
 	CHECK(rr_dir_create_all(TARGET2) == RR_OK);
 	CHECK(symlink("../../target2", MINE "/link2") == 0);
 
+	/* The folder of a snapshot that is being received is no topic folder: the sweep skips it. */
+	CHECK(plant(TOPICS_IN, a) == 0 && plant(TOPICS_IN "/orphan", a) == 0);
+
 	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(exists(TOPICS_IN SEG0) && exists(TOPICS_IN "/orphan" SEG0));
 	CHECK(!exists(MINE "/hollow") && !exists(MINE "/hollow2"));
 	CHECK(exists(TARGET2) && exists(MINE "/link2"));
 	CHECK(!exists(MINE "/orphan") && exists(OTHER "/orphan" SEG0));

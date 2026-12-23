@@ -160,10 +160,10 @@ rr_status_t rr_server_recover(rr_server_group_t *g)
 	}
 
 	rr_snapshot_install_cfg_t icfg;
-	char staging[1024];
+	rr_srvsnap_paths_t paths;
 	bool wiped = false;
 
-	st = rr_srvsnap_install_cfg(g, &icfg, staging, sizeof(staging));
+	st = rr_srvsnap_install_cfg(g, &icfg, &paths);
 
 	/* The mark goes first: a crash after the wipe must not leave a mark with no saved state. */
 	if (st == RR_OK && rr_snapshot_install_pending(&icfg)) {
