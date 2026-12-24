@@ -784,6 +784,87 @@ static int settings_survive(bool crash)
 	CHECK(saved_setting(RR_NET_SETTING_MAX_FRAME_BYTES) == 2u << 20);
 	return 0;
 }
+
+/*
+ * Every cluster checkpoint after the first runs out of memory while it copies the captured state,
+ * then a setting saves the cluster state. The caller leaves without a stop, as a crash does.
+ */
+static int set_after_failed_fill(rr_config_t *cfg, rr_server_t **srv)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	const uint64_t offset = 0;
+	rr_mem_stats_t before;
+	rr_mem_stats_t after;
+	rr_meta_t probe;
+	rr_meta_t saved;
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	CHECK(rr_server_create(cfg, srv) == RR_OK && default_ready(*srv) == 0);
+	CHECK(tick_for(*srv, 300) == 0);
+
+	/* No checkpoint runs until the limit is set. */
+	rr_server_test_clock_hold(true);
+	CHECK(rr_server_topic_create(*srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(*srv, index, id) == 0);
+
+	/* The capture and its copy are each one image with the topic: allow one and a half of them. */
+	rr_mem_get_stats(RR_MEM_TXLOG, &before);
+	CHECK(rr_meta_load(TXLOG "/0", RR_GROUP_CLUSTER_ID, &probe) == RR_OK);
+	CHECK(probe.topic_count == 0);
+	CHECK(rr_meta_set_topic(&probe, 1, 1, 1, &offset) == RR_OK);
+	rr_mem_get_stats(RR_MEM_TXLOG, &after);
+	rr_meta_free(&probe);
+
+	uint64_t image = after.used_bytes - before.used_bytes;
+
+	rr_mem_set_tag_limit(RR_MEM_TXLOG, before.used_bytes + image + image / 2u);
+	rr_server_test_clock_hold(false);
+	CHECK(tick_for(*srv, 300) == 0);
+	rr_mem_get_stats(RR_MEM_TXLOG, &after);
+	CHECK(after.denied_calls > before.denied_calls);
+	CHECK(set_setting(*srv, RR_NET_SETTING_MAX_INFLIGHT_APPENDS, 77) == 0);
+	rr_mem_set_tag_limit(RR_MEM_TXLOG, 0);
+
+	/* A saved topic means that a checkpoint worked, and the case shows nothing. */
+	CHECK(rr_meta_load(TXLOG "/0", RR_GROUP_CLUSTER_ID, &saved) == RR_OK);
+	CHECK(saved.topic_count == 0);
+	rr_meta_free(&saved);
+	return 0;
+}
+
+/* A setting never saves a half-filled checkpoint: the entries before it are applied again. */
+static int setting_after_failed_fill(void)
+{
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	uint32_t id = 0;
+	int status = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.checkpoint_interval_ms = 50;
+
+	pid_t pid = fork();
+
+	CHECK(pid >= 0);
+
+	if (pid == 0) {
+		_exit(set_after_failed_fill(&cfg, &srv));
+	}
+
+	CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(saved_setting(RR_NET_SETTING_MAX_INFLIGHT_APPENDS) == 77);
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
+
+	/* The data group has the topic at the start, and drops it when the cluster group lost it. */
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK);
+	CHECK(run_topic(srv, 0, id) == 0);
+	CHECK(rr_server_topic_find(srv, "orders", &id) == RR_OK);
+	rr_server_destroy(srv);
+	return 0;
+}
 #endif
 
 static int test_cluster_group(void)
@@ -809,6 +890,7 @@ static int test_cluster_group(void)
 	CHECK(groups_refuse_kinds() == 0 && follow_drops_first() == 0);
 	CHECK(follow_blobs() == 0 && follow_unreadable() == 0);
 	CHECK(settings_survive(false) == 0 && settings_survive(true) == 0);
+	CHECK(setting_after_failed_fill() == 0);
 #endif
 	return 0;
 }
