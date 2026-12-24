@@ -705,9 +705,9 @@ rr_status_t rr_server_save_checkpoint(rr_server_group_t *g);
 void rr_server_checkpoint_abandon(rr_server_group_t *g);
 
 /*
- * The checkpoint_fill op of a data group (rr_apply_topic_ops_t): captures the members and the
- * local cursors into the group's state and copies what the apply does not hold into image. Raft
- * thread. ctx is the group.
+ * Captures the members and the local cursors into the group's state and copies what the apply does
+ * not hold into image. The checkpoint_fill op of a data group (rr_apply_topic_ops_t). Raft thread.
+ * ctx is the group.
  */
 rr_status_t rr_server_checkpoint_fill(void *ctx, rr_meta_t *image);
 
