@@ -11833,14 +11833,27 @@ static int test_real_threads_recreate_waits_for_the_drop(void)
 	/* The writer of the drop fails its next runs and tries each again a second later. */
 	rr_server_test_writer_fail(srv[0], 2, RR_ERR_NOSPACE);
 	CHECK(publish_window(&user, 21, 22, 100) == 0);
+
+	/* The drop is answered before its files go: hold them until the new topic waits for them. */
+	rr_server_test_drop_halt(srv[0], 2);
 	CHECK(drop_for(&admin, 4, "events", 0, &r) == 0 && r.type == RR_NET_FRAME_TOPIC_DROP_OK);
-	CHECK(create(&admin, 5, "events", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 5, &id));
+	CHECK(send_create(&admin, 5, "events") == 0);
+
+	for (int t = 0; t < 1000 && (atomic_load(&g_skip_start) == 0 || !dir_there(TOMB1_DIR)); t++) {
+		sleep_ms(10);
+	}
+
+	CHECK(atomic_load(&g_skip_start) == 1);
+	CHECK(dir_there(TOMB1_DIR) && atomic_load(&g_skip_end) == 0);
+	rr_server_test_drop_halt(srv[0], 0);
+	CHECK(recv_reply(&admin, &r) == 0 && is_ok(&r, 5, &id));
 
 	for (int t = 0; t < 1000 && atomic_load(&g_skip_end) == 0; t++) {
 		sleep_ms(10);
 	}
 
-	CHECK(atomic_load(&g_skip_start) == 1 && atomic_load(&g_skip_end) == 1);
+	CHECK(atomic_load(&g_skip_start) == 1);
+	CHECK(atomic_load(&g_skip_end) == 1);
 	CHECK(!dir_there(TOMB1_DIR));
 
 	/* The topic attached on the Raft thread just now: a publish may still find it missing. */
