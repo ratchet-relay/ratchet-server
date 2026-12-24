@@ -111,6 +111,11 @@ bool rr_consensus_rewrite_from(rr_consensus_t *c, uint64_t index, uint64_t term)
 	return true;
 }
 
+bool rr_consensus_writes_wait(const rr_consensus_t *c)
+{
+	return c->unwritten_from != 0;
+}
+
 static int log_poll(void *log, raft_index_t first_idx)
 {
 	rr_consensus_t *c = log;

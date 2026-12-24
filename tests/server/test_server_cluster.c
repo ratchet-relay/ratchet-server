@@ -37,6 +37,7 @@
 #include "ratchet/storage/metafile.h"
 #include "ratchet/storage/segment.h"
 #include "ratchet/storage/segment_files.h"
+#include "ratchet/storage/txlog_reader.h"
 #include "ratchet/storage/votefile.h"
 #include "ratchet/txn/apply.h"
 #include "testcase.h"
@@ -11541,7 +11542,7 @@ static int test_pipeline_budget(void)
 	int waits = atomic_load(&g_budget_waits);
 	unsigned wait_len = atomic_load(&g_budget_wait_len);
 
-	rr_log_set_sink(NULL, NULL);
+	rr_log_set_sink(watch_sink, NULL);
 	rr_log_set_level(RR_LOG_ERROR);
 	CHECK(waits == 1 && wait_len == BIG_BODY + 3u);
 	CHECK(pipe_steps(&a, &ta, 20000) == 0 && pipe_steps(&b, &tb, 20000) == 0);
@@ -11685,7 +11686,7 @@ static int test_pipeline_budget_wake(void)
 		sleep_ms(1);
 	}
 
-	rr_log_set_sink(NULL, NULL);
+	rr_log_set_sink(watch_sink, NULL);
 	rr_log_set_level(RR_LOG_ERROR);
 	CHECK(atomic_load(&g_budget_wait_len) == 50000u && atomic_load(&x.replies) == 0);
 	rr_server_test_cluster_apply_stop(srv[d], 0);
@@ -14647,6 +14648,223 @@ static int test_cold_leader_change(void)
 	return with_writers(2, cold_leader_change);
 }
 
+/*
+ * Propose one entry of a transaction in the default group through its leader, stamped by a clock
+ * that is ahead_us ahead. An ABORT decides the entry prepared; the other kinds carry one message.
+ */
+static int propose_ahead(int leader, uint8_t kind, uint32_t topic_id, uint8_t key,
+                         uint64_t prepared, uint64_t ahead_us, uint64_t *at)
+{
+	static const uint8_t value[1] = {7};
+	static const uint8_t owner[RR_PRINCIPAL_HASH_BYTES] = {1};
+	uint8_t plain[256];
+	uint8_t buf[sizeof(plain) + RR_PRINCIPAL_HASH_BYTES];
+	rr_txn_msg_t m = {.topic_id = topic_id};
+	rr_txn_payload_t p = {.producer_id = 1, .txn_seq = key, .msgs = &m, .msg_count = 1};
+	size_t len = 0;
+
+	memset(m.rec.idem_key, key, RR_IDEM_KEY_BYTES);
+	m.rec.value = value;
+	m.rec.value_len = 1;
+	CHECK(rr_clock_realtime_us(&p.commit_ts_us) == RR_OK);
+	p.commit_ts_us += ahead_us;
+	CHECK(rr_txn_payload_encode(&p, plain, sizeof(plain), &len) == RR_OK);
+
+	if (kind == RR_TXLOG_PREPARE) {
+		size_t head = rr_txn_prepare_head_encode(buf, 1, 1, key, p.commit_ts_us, owner);
+
+		len -= RR_TXN_PAYLOAD_FIXED_BYTES;
+		memcpy(buf + head, plain + RR_TXN_PAYLOAD_FIXED_BYTES, len);
+		len += head;
+	} else if (kind == RR_TXLOG_ABORT) {
+		rr_txn_decision_encode(buf, 1, key, p.commit_ts_us, prepared);
+		len = RR_TXN_DECISION_BYTES;
+	} else {
+		memcpy(buf, plain, len);
+	}
+
+	CHECK(rr_server_test_propose(srv[leader], RR_GROUP_DEFAULT_ID, kind, buf, len, at) == RR_OK);
+	return 0;
+}
+
+/* The founders that have the default group's entries up to index in their segment files. */
+static int founders_written(uint64_t index, long ms)
+{
+	int n = 0;
+
+	for (uint64_t end = now_ms() + rrt_ms((uint64_t) ms); n < NODES && now_ms() < end;) {
+		tick_for(5);
+		n = 0;
+
+		for (int i = 0; i < NODES; i++) {
+			n += rr_server_written_index(srv[i], RR_GROUP_DEFAULT_ID) >= index;
+		}
+	}
+
+	return n;
+}
+
+/*
+ * The clock of one leader is 60 s ahead. The next leader has the right time, and its commit to the
+ * same partition is still written on every node.
+ */
+static int test_commit_time_new_leader(void)
+{
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	uint64_t at = 0;
+	uint32_t id = 0;
+	int a = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&a) == 0);
+	CHECK(new_topic(&spec, &id, &at) == 0);
+	CHECK(allow_admin("orders") == 0);
+
+	int b = (a + 1) % NODES;
+
+	/* With clocks that agree, the lead moves to b and back and each commit is written. */
+	CHECK(propose_ahead(a, RR_TXLOG_COMMIT, id, 1, 0, 0, &at) == 0 &&
+	      founders_written(at, 15000) == NODES);
+	CHECK(transfer_default(b) == 0);
+	CHECK(commit_msg(b, id, 2, 2, &at) == 0 && founders_written(at, 15000) == NODES);
+	CHECK(transfer_default(a) == 0);
+
+	CHECK(propose_ahead(a, RR_TXLOG_COMMIT, id, 3, 0, 60000000u, &at) == 0);
+	CHECK(founders_written(at, 15000) == NODES);
+	CHECK(transfer_default(b) == 0);
+	CHECK(commit_msg(b, id, 4, 4, &at) == 0);
+
+	int written = founders_written(at, 10000);
+
+	if (written != NODES) {
+		fprintf(stderr, "the commit of the new leader (index %llu) is written on %d of %d nodes\n",
+		        (unsigned long long) at, written, NODES);
+	}
+
+	CHECK(written == NODES);
+
+	/* The log writer can take an entry twice: its older time does not pull the next back. */
+	CHECK(propose_ahead(b, RR_TXLOG_PREPARE, id, 5, 0, 0, &at) == 0);
+	CHECK(commit_msg(b, id, 6, 6, &at) == 0 && founders_written(at, 10000) == NODES);
+	return 0;
+}
+
+/* The times of the transaction entries first..last in the closed log of node i only go up. */
+static int log_times_rise(int i, uint64_t first, uint64_t last)
+{
+	static uint8_t buf[65536];
+	char dir[64];
+	rr_txlog_reader_t *r = NULL;
+	uint64_t before = 0;
+	int seen_kinds = 0;
+
+	snprintf(dir, sizeof(dir), ROOT "/n%d/txlog/1", i + 1);
+	CHECK(rr_txlog_reader_open(dir, RR_GROUP_DEFAULT_ID, NULL, &r) == RR_OK);
+
+	for (uint64_t at = first; at <= last; at++) {
+		rr_txlog_entry_t e;
+		rr_txn_reader_t t;
+		size_t used = 0;
+
+		CHECK(rr_txlog_reader_read(r, at, buf, sizeof(buf), &used, &e) == RR_OK);
+
+		if (e.kind != RR_TXLOG_PREPARE && e.kind != RR_TXLOG_COMMIT && e.kind != RR_TXLOG_ABORT) {
+			continue;
+		}
+
+		CHECK(rr_txn_reader_open(e.payload, e.payload_len, &t) == RR_OK);
+
+		if (t.commit_ts_us <= before) {
+			fprintf(stderr, "node %d: the time of entry %llu (kind %d) is %llu us below the last\n",
+			        i + 1, (unsigned long long) at, (int) e.kind,
+			        (unsigned long long) (before - t.commit_ts_us));
+		}
+
+		CHECK(t.commit_ts_us > before);
+		before = t.commit_ts_us;
+		seen_kinds |= 1 << e.kind;
+	}
+
+	rr_txlog_reader_close(r);
+	CHECK(seen_kinds == (1 << RR_TXLOG_PREPARE | 1 << RR_TXLOG_COMMIT | 1 << RR_TXLOG_ABORT));
+	return 0;
+}
+
+/* Every founder stops without a checkpoint and starts again: it loads its log after the last one.
+ */
+static int crash_restart_all(uint64_t index)
+{
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_checkpoint_index(srv[i], RR_GROUP_DEFAULT_ID) < index);
+		rr_server_test_crash_close(srv[i]);
+		srv[i] = NULL;
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		CHECK(rr_server_create(&cfgs[i], &srv[i]) == RR_OK);
+	}
+
+	return 0;
+}
+
+/*
+ * Each kind of entry with a time, stamped by a clock that is ahead, is the last one in the log when
+ * the lead moves or every node restarts. The next commit still gets a later time.
+ */
+static int commit_time_kinds(bool restart)
+{
+	static const uint8_t kinds[] = {RR_TXLOG_PREPARE, RR_TXLOG_ABORT, RR_TXLOG_COMMIT};
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	uint64_t at = 0;
+	uint64_t first = 0;
+	uint32_t id = 0;
+	int a = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&a) == 0);
+	CHECK(new_topic(&spec, &id, &at) == 0);
+	CHECK(allow_admin("orders") == 0);
+
+	for (size_t k = 0; k < sizeof(kinds); k++) {
+		uint64_t ahead_us = (k + 1u) * 60000000ull;
+
+		CHECK(propose_ahead(a, kinds[k], id, (uint8_t) (k + 1u), first, ahead_us, &at) == 0);
+		first = k == 0 ? at : first;
+		CHECK(wait_applied(at, 15000) == 0);
+
+		if (restart) {
+			CHECK(crash_restart_all(at) == 0 && wait_leader(&a) == 0);
+		} else {
+			a = (a + 1) % NODES;
+			CHECK(transfer_default(a) == 0);
+		}
+
+		CHECK(commit_msg(a, id, (uint8_t) (k + 11u), k + 11u, &at) == 0);
+		CHECK(founders_written(at, 15000) == NODES);
+	}
+
+	for (int i = 0; i < NODES; i++) {
+		rr_server_destroy(srv[i]);
+		srv[i] = NULL;
+		CHECK(log_times_rise(i, first, at) == 0);
+	}
+
+	return 0;
+}
+
+static int test_commit_time_new_leader_kinds(void)
+{
+	return commit_time_kinds(false);
+}
+
+static int test_commit_time_restart_kinds(void)
+{
+	checkpoint_ms = 3600000;
+
+	int rc = commit_time_kinds(true);
+
+	checkpoint_ms = 0;
+	return rc;
+}
+
 static int test_cluster_writers_3(void)
 {
 	return with_writers(3, test_cluster);
@@ -14736,6 +14954,9 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(recreate_hold_hands_off),
     RRT_HOOK_CASE(failed_close_then_group_delete),
     RRT_HOOK_CASE(cold_leader_change),
+    RRT_HOOK_CASE(commit_time_new_leader),
+    RRT_HOOK_CASE(commit_time_new_leader_kinds),
+    RRT_HOOK_CASE(commit_time_restart_kinds),
     RRT_HOOK_CASE(group_members),
     RRT_HOOK_CASE(stale_copy),
     RRT_HOOK_CASE(stale_copy_learner),

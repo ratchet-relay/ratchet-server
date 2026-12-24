@@ -10,6 +10,24 @@
 #include "server_index_internal.h"
 #include "server_state_internal.h"
 
+bool rr_srvgroup_kind_timed(uint8_t kind)
+{
+	return kind == RR_TXLOG_PREPARE || kind == RR_TXLOG_COMMIT || kind == RR_TXLOG_ABORT;
+}
+
+void rr_srvgroup_stamp_seen(rr_server_group_t *g, uint8_t kind, const uint8_t *payload, size_t len)
+{
+	if (!rr_srvgroup_kind_timed(kind)) {
+		return;
+	}
+
+	rr_txn_reader_t r;
+
+	if (rr_txn_reader_open(payload, len, &r) == RR_OK && r.commit_ts_us > g->stamp.last_us) {
+		g->stamp.last_us = r.commit_ts_us;
+	}
+}
+
 typedef struct fill_ctx {
 	const rr_txn_payload_t *payload;
 } fill_ctx_t;

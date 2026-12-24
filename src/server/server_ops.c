@@ -80,6 +80,8 @@ static rr_status_t ops_write(void *ctx, const rr_consensus_entry_t *e)
 	rr_server_group_t *g = ctx;
 	struct rr_server *srv = g->srv;
 
+	rr_srvgroup_stamp_seen(g, e->kind, e->payload, e->payload_len);
+
 	/* One pool serves every group; a given-back append must come before any later one. */
 	if (rr_flusher_full(g->flusher) ||
 	    atomic_load_explicit(&g->give_from, memory_order_relaxed) != 0) {

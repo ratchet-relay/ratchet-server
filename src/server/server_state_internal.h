@@ -867,6 +867,15 @@ rr_status_t rr_srvgroup_prepare(rr_server_group_t *g, const char *principal, uin
 rr_status_t rr_srvgroup_decide(rr_server_group_t *g, bool commit, uint64_t prepare_index,
                                uint64_t producer_id, uint64_t txn_seq, uint64_t *index);
 
+/* True for the kinds that carry a commit time: PREPARE, COMMIT and ABORT. */
+bool rr_srvgroup_kind_timed(uint8_t kind);
+
+/*
+ * Raft thread: raise the stamp of g to the time of a PREPARE, COMMIT or ABORT entry in its log, so
+ * the next time is above it. A payload that does not decode is left for the apply to report.
+ */
+void rr_srvgroup_stamp_seen(rr_server_group_t *g, uint8_t kind, const uint8_t *payload, size_t len);
+
 /* Raft thread: note a message from a peer. Each message counts as a sign of life. */
 void rr_srvheard_note(struct rr_server *srv, int32_t from);
 

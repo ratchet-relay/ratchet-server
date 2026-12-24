@@ -5106,6 +5106,53 @@ static int fill_log(rr_server_t *srv, uint32_t group, uint64_t *held)
 	CHECK(rr_server_test_log_full(srv, group, RR_OK) == RR_OK);
 	return 0;
 }
+
+/*
+ * The disk has space again, but the entries that the log writer gave back are written only from the
+ * next tick. No tick runs here: one commit may join the entries that wait, and no other gets in.
+ */
+static int timed_waits_for_held(rr_server_t *srv)
+{
+	rr_txn_payload_t p = {.producer_id = 1, .txn_seq = 1};
+	uint64_t index = 0;
+	int queued = 0;
+	int late = 0;
+
+	/* The writer keeps the first entry itself: it gives entries back only when there are two. */
+	for (int t = 0; queued < 2; t++) {
+		CHECK(t < 100);
+		CHECK(rr_server_test_log_full(srv, RR_GROUP_DEFAULT_ID, RR_OK) == RR_OK);
+		CHECK(wait_log_full(srv, false) == 0 && (index == 0 || run_to(srv, index) == 0));
+		CHECK(rr_server_test_log_full(srv, RR_GROUP_DEFAULT_ID, RR_ERR_NOSPACE) == RR_OK);
+
+		for (queued = 0; queued < 50; queued++) {
+			rr_status_t st = rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index);
+
+			if (st == RR_ERR_TIMEOUT) {
+				break;
+			}
+
+			CHECK(st == RR_OK);
+		}
+
+		CHECK(queued > 0 && wait_log_full(srv, true) == 0);
+	}
+
+	CHECK(rr_server_test_log_full(srv, RR_GROUP_DEFAULT_ID, RR_OK) == RR_OK);
+
+	for (int ms = 0; ms < 2000; ms += 10) {
+		rr_status_t st = rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index);
+
+		CHECK(st == RR_OK || st == RR_ERR_TIMEOUT);
+		late += st == RR_OK;
+		rr_clock_sleep_ms(10);
+	}
+
+	CHECK(late <= 1);
+	CHECK(wait_log_full(srv, false) == 0 && run_to(srv, index) == 0);
+	CHECK(rr_server_commit(srv, RR_GROUP_DEFAULT_ID, &p, &index) == RR_OK);
+	return run_to(srv, index);
+}
 #endif
 
 /*
@@ -5128,6 +5175,7 @@ static int test_log_full_alone(void)
 	CHECK(fill_log(srv, RR_GROUP_DEFAULT_ID, &held) == 0);
 	CHECK(run_to(srv, held) == 0 && wait_log_full(srv, false) == 0);
 	CHECK(commit_n(srv, 3, 1, &index) == 0 && run_to(srv, index) == 0);
+	CHECK(timed_waits_for_held(srv) == 0);
 	CHECK(fill_log(srv, RR_GROUP_CLUSTER_ID, &held) == 0);
 	CHECK(run_cluster(srv, held) == 0 && wait_log_full(srv, false) == 0);
 	CHECK(set_setting(srv, RR_NET_SETTING_MAX_FRAME_BYTES, 2u << 20) == 0);

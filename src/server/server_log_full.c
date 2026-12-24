@@ -191,5 +191,10 @@ rr_status_t rr_srvfull_propose(rr_server_group_t *g, uint8_t kind, size_t len,
 		return RR_ERR_TIMEOUT;
 	}
 
+	/* The stamp has not seen the times of the entries that wait: this time could be below them. */
+	if (rr_srvgroup_kind_timed(kind) && rr_consensus_writes_wait(g->consensus)) {
+		return RR_ERR_TIMEOUT;
+	}
+
 	return rr_consensus_propose(g->consensus, kind, len, fill, ctx, index);
 }

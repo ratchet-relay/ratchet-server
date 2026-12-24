@@ -378,13 +378,15 @@ static int test_write_full(void)
 	b = 0x22;
 	CHECK(rr_consensus_propose(c, RR_TXLOG_COMMIT, 8, fill_byte, &b, &index) == RR_OK);
 	CHECK(index == 3 && f.written_n == 1 && f.write_calls == calls + 1);
+	CHECK(rr_consensus_writes_wait(c));
 
 	/* Each tick offers the first entry again, and only that one. */
 	CHECK(rr_consensus_tick(c) == RR_OK && f.write_calls == calls + 2 && f.written_n == 1);
 	CHECK(rr_consensus_applied_index(c) == 1);
 
 	f.full = 0;
-	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 3);
+	CHECK(rr_consensus_writes_wait(c));
+	CHECK(rr_consensus_tick(c) == RR_OK && f.written_n == 3 && !rr_consensus_writes_wait(c));
 	CHECK(f.written[1].index == 2 && f.written[1].first_byte == 0x21);
 	CHECK(f.written[2].index == 3 && f.written[2].first_byte == 0x22);
 	fake_sync(&f);
