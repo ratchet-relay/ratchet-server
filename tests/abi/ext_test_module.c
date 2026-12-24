@@ -76,12 +76,13 @@ int rr_test_ext_late_register(void)
 	return g_host->register_log_sink(g_host->host_ctx, sink, NULL);
 }
 
+/* A hook stores its values first and raises its count last: a test waits for the count. */
 static int before_accept(void *ext_ctx, rr_ext_accept_event_t *ev)
 {
 	(void) ext_ctx;
 
-	g_before++;
 	g_last_connections = ev->connections;
+	g_before++;
 #ifdef VARIANT_REJECT
 	return RR_EXT_REJECT;
 #else
@@ -94,16 +95,16 @@ static void after_accept(void *ext_ctx, const rr_ext_accept_event_t *ev, int res
 {
 	(void) ext_ctx;
 
-	g_after++;
 	g_last_result = ev->start_us != 0 && end_us >= ev->start_us ? result : -2;
+	g_after++;
 }
 
 static void on_disconnect(void *ext_ctx, const rr_ext_disconnect_event_t *ev)
 {
 	(void) ext_ctx;
 
-	g_disc++;
 	g_last_established = ev->end_us >= ev->start_us ? ev->established : 99u;
+	g_disc++;
 }
 
 /* Events of one group by kind (0 roll, 1 free, 2 flush, 3 publish, 4 commit) and role (0 none). */
@@ -169,9 +170,9 @@ static void after_publish(void *ext_ctx, const rr_ext_publish_event_t *ev, int r
 {
 	(void) ext_ctx;
 
-	g_n[1]++;
 	g_last_publish = result;
 	g_last_timing = ev->start_us != 0 && end_us >= ev->start_us ? 1 : 0;
+	g_n[1]++;
 }
 
 static int before_commit(void *ext_ctx, rr_ext_commit_event_t *ev)
@@ -192,12 +193,12 @@ static void after_commit(void *ext_ctx, const rr_ext_commit_event_t *ev, int res
 {
 	(void) ext_ctx;
 
-	g_n[3]++;
-	count_role(4, ev->group_id, ev->group_role);
 	g_last_commit = result;
 	g_last_kind = (int) ev->kind;
 	g_last_index = ev->log_index != 0 ? 1 : 0;
 	g_last_timing = ev->start_us != 0 && end_us >= ev->start_us ? 1 : 0;
+	g_n[3]++;
+	count_role(4, ev->group_id, ev->group_role);
 }
 
 static void on_txn_begin(void *ext_ctx, const rr_ext_txn_event_t *ev)
@@ -212,18 +213,18 @@ static void on_txn_abort(void *ext_ctx, const rr_ext_txn_event_t *ev)
 {
 	(void) ext_ctx;
 
-	g_n[5]++;
 	g_last_reason = (int) ev->reason;
+	g_n[5]++;
 }
 
 static void after_flush(void *ext_ctx, const rr_ext_flush_event_t *ev, int result, uint64_t end_us)
 {
 	(void) ext_ctx;
 
-	g_store[0]++;
-	count_role(2, ev->group_id, ev->group_role);
 	g_flush_synced =
 	    result == 0 && ev->appended > 0 && ev->synced_index > 0 && end_us >= ev->start_us;
+	g_store[0]++;
+	count_role(2, ev->group_id, ev->group_role);
 }
 
 static void after_checkpoint(void *ext_ctx, const rr_ext_checkpoint_event_t *ev, int result,
@@ -244,8 +245,8 @@ static void after_compact(void *ext_ctx, const rr_ext_compact_event_t *ev, int r
 	(void) result;
 	(void) end_us;
 
-	g_store[3]++;
 	g_compact_floor = (int) ev->floor_index;
+	g_store[3]++;
 }
 
 static _Atomic int g_roll_count;
