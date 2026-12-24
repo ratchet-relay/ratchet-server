@@ -115,7 +115,7 @@ typedef enum rrc_server_error {
 	RRC_SRV_CURSOR_BEHIND_RETENTION = 18,
 	RRC_SRV_TOPIC_DELETED = 19,
 	RRC_SRV_TOPIC_VERSION = 20,    /* the topic settings changed: read them and try again */
-	RRC_SRV_CONFIRM_REQUIRED = 21, /* the change reduces something and was not confirmed */
+	RRC_SRV_CONFIRM_REQUIRED = 21, /* the change loses something and was not confirmed */
 	RRC_SRV_CONFLICT = 22,         /* a prepare holds a message id that is already taken */
 	RRC_SRV_EXT_MISSING = 23,      /* an extension is not loaded on a node */
 	RRC_SRV_EXT_UNKNOWN_OP = 24,   /* no such extension or op, or not enabled on the topic */
@@ -483,9 +483,12 @@ typedef struct rrc_topic_drop_info {
  * Drop a topic and all its data, or with dry_run not 0 only read what a drop would remove. Needs
  * admin on the name. The request follows a redirect to the leader. A drop returns after the leader
  * has applied it: open subscriptions of the topic end with the error TOPIC_DELETED. A drop cannot
- * be undone.
+ * be undone. It aborts the open and prepared transactions of the topic: when the node that serves
+ * it knows of one, it fails with the server error CONFIRM_REQUIRED unless abort_transactions is not
+ * 0. A dry run ignores abort_transactions. A transaction that starts while the drop runs can still
+ * be aborted without that error.
  */
-rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run,
+rrc_status_t rrc_topic_drop(rrc_conn_t *conn, const char *name, int dry_run, int abort_transactions,
                             const rrc_topic_drop_info_t **out);
 
 #define RRC_ID_BYTES 16u

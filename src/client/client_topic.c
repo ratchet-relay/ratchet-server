@@ -303,7 +303,7 @@ void rrc_topic_list_free(rrc_topic_list_t *list)
 	rr_free(list);
 }
 
-rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
+rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run, int abort_transactions,
                             const rrc_topic_drop_info_t **out)
 {
 	rr_net_topic_drop_t m = {0};
@@ -321,7 +321,8 @@ rrc_status_t rrc_topic_drop(rrc_conn_t *c, const char *name, int dry_run,
 	}
 
 	m.request_id = c->next_id++;
-	m.flags = dry_run ? RR_NET_DROP_DRY_RUN : 0;
+	m.flags = (uint16_t) ((dry_run ? RR_NET_DROP_DRY_RUN : 0u) |
+	                      (abort_transactions ? RR_NET_DROP_ABORT_TXNS : 0u));
 	snprintf(m.name, sizeof(m.name), "%s", name);
 
 	if (rr_net_topic_drop_encode(&m, body, &len) != RR_OK) {

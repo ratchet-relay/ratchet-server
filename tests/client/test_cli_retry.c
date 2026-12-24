@@ -52,6 +52,7 @@ static uint8_t busy[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t no_leader[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t stopping[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t denied[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
+static uint8_t confirm[IDS_MAX + 1u][RR_NET_ERROR_BYTES];
 static uint8_t hello_stopping[RR_NET_ERROR_BYTES];
 static uint8_t hello_deprecated[RR_NET_SERVER_HELLO_BYTES];
 static uint8_t version_refused[RR_NET_VERSION_REFUSED_BYTES];
@@ -259,6 +260,29 @@ static int test_busy_on_second_request(void)
 	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic --force orders", steps,
 	               sizeof(steps) / sizeof(steps[0]), &r) == 0);
 	CHECK(r.code == 0 && output_has("dropped topic orders"));
+	CHECK(output_has("aborted 2 prepared transactions"));
+	return 0;
+}
+
+/* A transaction that came after the dry run: nothing is dropped, and the tool names the option. */
+static int test_drop_txn_after_dry_run(void)
+{
+	static fs_capture_t sent;
+	rr_net_topic_drop_t m;
+	const fs_step_t steps[] = {ACCEPT(),
+	                           EXPECT(DROP),
+	                           SEND(RR_NET_FRAME_TOPIC_DROP_OK, dry_ok[1], drop_ok_len),
+	                           {FS_EXPECT, DROP, NULL, 0, 0, &sent},
+	                           SEND(RR_NET_FRAME_ERROR, confirm[2], RR_NET_ERROR_BYTES),
+	                           END()};
+	run_t r;
+
+	CHECK(run_tool(RR_TOPIC_PATH, "drop-topic --force orders", steps,
+	               sizeof(steps) / sizeof(steps[0]), &r) == 0);
+	CHECK(rr_net_topic_drop_decode(sent.body, sent.len, &m) == RR_OK && m.flags == 0);
+	CHECK(r.code == 1 && !output_has("dropped topic orders"));
+	CHECK(output_has("a transaction used the topic after the check above: nothing was dropped"));
+	CHECK(output_has("run again with --abort-transactions --force"));
 	return 0;
 }
 
@@ -361,18 +385,22 @@ static int setup(void)
 		rr_net_error_t l = {id, RR_NET_ERR_NO_LEADER};
 		rr_net_error_t s = {id, RR_NET_ERR_STOPPING};
 		rr_net_error_t d = {id, RR_NET_ERR_DENIED};
+		rr_net_error_t n = {id, RR_NET_ERR_CONFIRM_REQUIRED};
 
 		rr_net_error_encode(&b, busy[id]);
 		rr_net_error_encode(&l, no_leader[id]);
 		rr_net_error_encode(&s, stopping[id]);
 		rr_net_error_encode(&d, denied[id]);
+		rr_net_error_encode(&n, confirm[id]);
 		ok.request_id = id;
 		ok.flags = RR_NET_DROP_DRY_RUN;
 		rr_net_topic_drop_ok_encode(&ok, dry_ok[id], &drop_ok_len);
 		ok.flags = 0;
 		ok.index = 7;
+		ok.prepared_txns = 2;
 		rr_net_topic_drop_ok_encode(&ok, real_ok[id], &drop_ok_len);
 		ok.index = 0;
+		ok.prepared_txns = 0;
 	}
 
 	if (rr_dir_create_all(ROOT) == RR_OK && rrt_ca_create(&ca, "rr cli retry test ca") == 0) {
@@ -427,6 +455,7 @@ static const test_case_t cases[] = {
     {"stopping_hello", test_stopping_hello},
     {"stopping_hello_until_limit", test_stopping_hello_until_limit},
     {"busy_on_second_request", test_busy_on_second_request},
+    {"drop_txn_after_dry_run", test_drop_txn_after_dry_run},
     {"retry_gets_time_left", test_retry_gets_time_left},
     {"denied_not_retried", test_denied_not_retried},
     {"lost_connection_not_retried", test_lost_connection_not_retried},

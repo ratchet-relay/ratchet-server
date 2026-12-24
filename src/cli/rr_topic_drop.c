@@ -110,7 +110,7 @@ int topic_drop(int argc, char **argv)
 
 	rrc_status_t st = RRC_OK;
 
-	CLI_RETRY(st, c, rrc_topic_drop(c, name, 1, &plan));
+	CLI_RETRY(st, c, rrc_topic_drop(c, name, 1, 0, &plan));
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
@@ -150,7 +150,16 @@ int topic_drop(int argc, char **argv)
 		goto out;
 	}
 
-	CLI_RETRY(st, c, rrc_topic_drop(c, name, 0, &done));
+	CLI_RETRY(st, c, rrc_topic_drop(c, name, 0, abort_txns, &done));
+
+	if (st == RRC_ERR_SERVER && rrc_last_server_error(c) == RRC_SRV_CONFIRM_REQUIRED) {
+		fputs("rr_topic: a transaction used the topic after the check above: nothing was dropped\n"
+		      "rr_topic: run again with --abort-transactions --force to abort it and drop the "
+		      "topic\n",
+		      stderr);
+		rc = CLI_EXIT_FAIL;
+		goto out;
+	}
 
 	if (st != RRC_OK) {
 		rc = cli_report("rr_topic", c, st);
@@ -166,6 +175,12 @@ int topic_drop(int argc, char **argv)
 	} else {
 		printf("removed %u ACL rules, %llu messages\n", (unsigned) done->acl_rules,
 		       (unsigned long long) done->messages);
+	}
+
+	/* No open ones: a cluster leader that does not lead the group does not know them. */
+	if (done->prepared_txns != 0) {
+		printf("aborted %u prepared transactions (counted just before the drop)\n",
+		       (unsigned) done->prepared_txns);
 	}
 
 out:

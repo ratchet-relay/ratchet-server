@@ -192,9 +192,11 @@
  *                    The extension version does the same for the enabled extensions.
  *                    A topic index past the end has topic id 0, versions 0, no name, no group name
  *                    and no extensions.
- *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, the
- *                    others must be zero. A dry run changes nothing and reports what a drop would
- *                    remove. A drop needs admin on the name and goes to the leader.
+ *   TOPIC_DROP:      request id (4), flags (2), name length (2), name. Flags: bit 0 is DRY_RUN, bit 2
+ *                    is ABORT_TXNS, the others must be zero. A dry run changes nothing and reports
+ *                    what a drop would remove. A drop needs admin on the name and goes to the
+ *                    leader. While the serving node knows of an open or prepared transaction of the
+ *                    topic, a drop is refused with CONFIRM_REQUIRED unless ABORT_TXNS is set.
  *   TOPIC_DROP_OK:   request id (4), flags (2, bit 0 set for a dry run), reserved (2), log index (8, 0
  *                    for a dry run), topic id (4), partitions (4), messages (8), bytes (8), ACL rules
  *                    (4), active consumers (4), cursors (4), staged transactions (4), prepared
@@ -526,9 +528,10 @@
 /* Flag bit of TOPIC_CREATE, next to FORCE. */
 #define RR_NET_TOPIC_NEW_GROUP 4u
 
-/* Flag bits of TOPIC_DROP and TOPIC_DROP_OK; NOT_HOSTED only in TOPIC_DROP_OK. */
+/* Flag bits: NOT_HOSTED only in TOPIC_DROP_OK, ABORT_TXNS only in TOPIC_DROP. */
 #define RR_NET_DROP_DRY_RUN 1u
 #define RR_NET_DROP_NOT_HOSTED 2u /* the answering node does not run the group: counts not read */
+#define RR_NET_DROP_ABORT_TXNS 4u /* the drop may abort the transactions of the topic */
 
 /* Flag bits of TOPIC_ALTER, and of TOPIC_ALTER_OK for the first; NOT_HOSTED only in the OK. */
 #define RR_NET_ALTER_DRY_RUN 1u
@@ -721,7 +724,7 @@ typedef enum rr_net_error_code {
 	RR_NET_ERR_CURSOR_BEHIND_RETENTION = 18, /* the next message was deleted by retention */
 	RR_NET_ERR_TOPIC_DELETED = 19,           /* the topic of the subscription was dropped */
 	RR_NET_ERR_TOPIC_VERSION = 20,           /* the topic settings changed: read them and try again */
-	RR_NET_ERR_CONFIRM_REQUIRED = 21,        /* the change reduces something and was not confirmed */
+	RR_NET_ERR_CONFIRM_REQUIRED = 21,        /* the change loses something and was not confirmed */
 	RR_NET_ERR_CONFLICT = 22,                /* a PREPARE holds a message id that is already taken */
 	RR_NET_ERR_EXT_MISSING = 23,             /* an extension is not loaded on a node */
 	RR_NET_ERR_EXT_UNKNOWN_OP = 24,          /* no such extension or op, or it is not enabled on the topic */

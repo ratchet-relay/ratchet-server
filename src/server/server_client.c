@@ -816,7 +816,8 @@ static bool dry_run_routed(struct rr_server *srv, const char *name, uint32_t req
 /*
  * Raft thread. A dry run answers at once. A drop waits in cl_pending like a create, and its answer
  * carries the counts that were measured just before the entry was proposed. A topic not known here
- * first waits for current cluster state.
+ * first waits for current cluster state. The leader of the topic's group also refuses here, before
+ * the redirect to the cluster leader: only it knows the open transactions.
  */
 static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 {
@@ -857,6 +858,13 @@ static void handle_topic_drop(struct rr_server *srv, client_req_t *req)
 
 	if (st == RR_OK && dry) {
 		drop_reply(req->reply, m.request_id, RR_NET_DROP_DRY_RUN, 0, &req->impact);
+		rr_srvcl_complete(srv, req);
+		return;
+	}
+
+	if (st == RR_OK && (m.flags & RR_NET_DROP_ABORT_TXNS) == 0 &&
+	    (req->impact.staged_txns != 0 || req->impact.prepared_txns != 0)) {
+		rr_srvcl_set_error(req->reply, m.request_id, RR_NET_ERR_CONFIRM_REQUIRED);
 		rr_srvcl_complete(srv, req);
 		return;
 	}

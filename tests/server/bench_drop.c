@@ -652,7 +652,7 @@ static int drop_topic(rrc_conn_t *c, const char *name)
 	}
 
 	uint64_t start = now_ms();
-	rrc_status_t st = rrc_topic_drop(c, name, 0, &info);
+	rrc_status_t st = rrc_topic_drop(c, name, 0, 0, &info);
 	int code = rrc_last_server_error(c);
 
 	if (own != NULL) {

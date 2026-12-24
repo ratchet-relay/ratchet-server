@@ -475,7 +475,7 @@ static int test_drop(void)
 	rrc_topic_list_t *list = NULL;
 
 	CHECK(rrc_connect(o, &f) == RRC_OK);
-	CHECK(rrc_topic_drop(f, "payments", 1, &dry) == RRC_OK);
+	CHECK(rrc_topic_drop(f, "payments", 1, 0, &dry) == RRC_OK);
 	CHECK(dry->topic_id == 2 && dry->partitions > 0 && dry->messages == 0 && dry->bytes > 0);
 	CHECK(dry->log_index == 0 && dry->consumers == 0 && dry->staged_txns == 0);
 	CHECK(rrc_peer_port(f) == tc_ports[tc_leader()]);
@@ -484,24 +484,24 @@ static int test_drop(void)
 	CHECK(rrc_topic_list(f, "payments", &list) == RRC_OK && rrc_topic_list_count(list) == 1);
 	rrc_topic_list_free(list);
 
-	CHECK(rrc_topic_drop(f, "nothing", 1, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_topic_drop(f, "nothing", 1, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
-	CHECK(rrc_topic_drop(f, "", 0, NULL) == RRC_ERR_ARG);
-	CHECK(rrc_topic_drop(f, "__cursors", 0, NULL) == RRC_ERR_ARG);
-	CHECK(rrc_topic_drop(NULL, "payments", 0, NULL) == RRC_ERR_ARG);
-	CHECK(rrc_topic_drop(f, NULL, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(f, "", 0, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(f, "__cursors", 0, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(NULL, "payments", 0, 0, NULL) == RRC_ERR_ARG);
+	CHECK(rrc_topic_drop(f, NULL, 0, 0, NULL) == RRC_ERR_ARG);
 
 	o = options(tc_ports[0], "user");
 	CHECK(rrc_connect(o, &u) == RRC_OK);
-	CHECK(rrc_topic_drop(u, "payments", 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_topic_drop(u, "payments", 0, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(u) == RRC_SRV_DENIED);
 	rrc_close(u);
 
-	CHECK(rrc_topic_drop(f, "payments", 0, &done) == RRC_OK);
+	CHECK(rrc_topic_drop(f, "payments", 0, 0, &done) == RRC_OK);
 	CHECK(done->topic_id == 2 && done->log_index > 0);
 	CHECK(rrc_topic_list(f, "payments", &list) == RRC_OK && rrc_topic_list_count(list) == 0);
 	rrc_topic_list_free(list);
-	CHECK(rrc_topic_drop(f, "payments", 0, NULL) == RRC_ERR_SERVER);
+	CHECK(rrc_topic_drop(f, "payments", 0, 0, NULL) == RRC_ERR_SERVER);
 	CHECK(rrc_last_server_error(f) == RRC_SRV_UNKNOWN_TOPIC);
 
 	/* The id is not used again. */
@@ -858,7 +858,7 @@ static int kept_and_copied(rrc_conn_t *c)
 	CHECK(read_topic(c, "kept_one", &info, topic_group) == 0);
 	CHECK(info.partitions == 2 && info.retention_ms == 5000 && info.encrypted == 0);
 	CHECK(strcmp(topic_group, "kept_group") == 0 && info.extension_count == 0);
-	CHECK(rrc_topic_drop(c, "kept_one", 1, &dry) == RRC_OK);
+	CHECK(rrc_topic_drop(c, "kept_one", 1, 0, &dry) == RRC_OK);
 	CHECK(strcmp(dry->group, "kept_group") == 0);
 
 	/* One object serves a second call: the group now exists, so the topic joins it. */
@@ -867,8 +867,8 @@ static int kept_and_copied(rrc_conn_t *c)
 	CHECK(read_topic(c, "kept_two", &info, topic_group) == 0 &&
 	      strcmp(topic_group, "kept_group") == 0);
 	rrc_topic_options_free(t);
-	CHECK(rrc_topic_drop(c, "kept_one", 0, &dry) == RRC_OK && dry->group[0] == '\0');
-	CHECK(rrc_topic_drop(c, "kept_two", 0, &dry) == RRC_OK);
+	CHECK(rrc_topic_drop(c, "kept_one", 0, 0, &dry) == RRC_OK && dry->group[0] == '\0');
+	CHECK(rrc_topic_drop(c, "kept_two", 0, 0, &dry) == RRC_OK);
 	CHECK(strcmp(dry->group, "kept_group") == 0);
 
 	snprintf(principal, sizeof(principal), "spiffe://rr.test/kept");
@@ -1139,9 +1139,9 @@ static int test_admin_results(void)
 	CHECK(tc_topic_create(c, "", NULL, &made) == RRC_ERR_ARG && made == NULL);
 
 	/* The group of a drop is a string of the result: "" when the group stays. */
-	CHECK(rrc_topic_drop(c, "ptr_two", 1, &dry) == RRC_OK && dry->topic_id == first + 1u);
+	CHECK(rrc_topic_drop(c, "ptr_two", 1, 0, &dry) == RRC_OK && dry->topic_id == first + 1u);
 	CHECK(dry->group != NULL && dry->group[0] == '\0');
-	CHECK(rrc_topic_drop(c, "nothing", 1, &dry) == RRC_ERR_SERVER && dry == NULL);
+	CHECK(rrc_topic_drop(c, "nothing", 1, 0, &dry) == RRC_ERR_SERVER && dry == NULL);
 
 	/* The text of a handler error is a string of the result, gone on a failure. */
 	CHECK(rrc_ext_call(c, "test_cmds", "fail", NULL, NULL, 0, NULL, NULL, &res) == RRC_OK);

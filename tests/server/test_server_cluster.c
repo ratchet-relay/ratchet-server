@@ -10285,6 +10285,51 @@ static int ask_unknown_drop(int i, uint32_t rid, ask_t *a)
 	return ask(i, "admin", a);
 }
 
+static int ask_drop_at(int i, uint32_t rid, uint16_t flags, ask_t *a)
+{
+	rr_net_topic_drop_t m = {.request_id = rid, .flags = flags};
+
+	snprintf(m.name, sizeof(m.name), "orders");
+	a->type = RR_NET_FRAME_TOPIC_DROP;
+	CHECK(rr_net_topic_drop_encode(&m, a->body, &a->len) == RR_OK);
+	return ask(i, "admin", a);
+}
+
+/*
+ * The cluster and the topic's group have different leaders. Both refuse a drop without the consent
+ * while a transaction is prepared; with it the group's leader redirects and the cluster's drops.
+ */
+static int test_drop_needs_consent(void)
+{
+	static ask_t a;
+	rr_net_topic_drop_ok_t ok;
+	uint64_t last = 0;
+	uint32_t id = 0;
+	int leader = -1;
+
+	CHECK(new_ports() == 0 && start_all() == 0 && wait_leader(&leader) == 0);
+	CHECK(create_topic("orders", &last) == 0);
+	CHECK(allow_admin("orders") == 0 && wait_allowed("orders") == 0);
+
+	int cl = (leader + 1) % NODES;
+
+	CHECK(transfer_default(leader) == 0);
+	CHECK(transfer_group(RR_GROUP_CLUSTER_ID, RR_GROUP_CLUSTER_NAME, cl) == 0);
+	CHECK(prepare_msg(leader, 1, 1, 1, &last) == 0 && wait_applied(last, 15000) == 0);
+
+	CHECK(ask_drop_at(cl, 1, 0, &a) == 0 && error_of(&a, 1) == RR_NET_ERR_CONFIRM_REQUIRED);
+	CHECK(ask_drop_at(leader, 2, 0, &a) == 0 && error_of(&a, 2) == RR_NET_ERR_CONFIRM_REQUIRED);
+	CHECK(rr_server_topic_find(srv[cl], "orders", &id) == RR_OK && id == 1);
+
+	CHECK(ask_drop_at(leader, 3, RR_NET_DROP_ABORT_TXNS, &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_REDIRECT);
+	CHECK(ask_drop_at(cl, 4, RR_NET_DROP_ABORT_TXNS, &a) == 0);
+	CHECK(a.reply_type == RR_NET_FRAME_TOPIC_DROP_OK);
+	CHECK(rr_net_topic_drop_ok_decode(a.reply, a.reply_len, &ok) == RR_OK);
+	CHECK(ok.topic_id == 1 && ok.prepared_txns == 1 && ok.index > 0);
+	return 0;
+}
+
 /*
  * Until the founding list is applied no node has the default group open, and no node leads it: a
  * request for it gets NO_LEADER. Once it is applied, the group's leader answers it.
@@ -14699,6 +14744,7 @@ static const rrt_case_t cases[] = {
     RRT_HOOK_CASE(stale_cluster_guard),
     RRT_HOOK_CASE(fence_after_node_changes),
     RRT_HOOK_CASE(group_elsewhere),
+    RRT_CASE(drop_needs_consent),
     RRT_HOOK_CASE(founding_window),
     RRT_HOOK_CASE(group_elsewhere_read),
     RRT_HOOK_CASE(subscribe_behind),
