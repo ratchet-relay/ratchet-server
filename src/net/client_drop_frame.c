@@ -6,12 +6,14 @@
 #include "ratchet/core/topic_name.h"
 #include "ratchet/net/client_frame.h"
 
+#define DROP_FLAGS_ALL (RR_NET_DROP_DRY_RUN | RR_NET_DROP_ABORT_TXNS)
+
 rr_status_t rr_net_topic_drop_encode(const rr_net_topic_drop_t *m, uint8_t *out, size_t *len)
 {
 	size_t nlen = strnlen(m->name, RR_NET_TOPIC_NAME_BYTES + 1u);
 
 	if (nlen > RR_NET_TOPIC_NAME_BYTES || !rr_topic_name_valid(m->name) ||
-	    (m->flags & ~RR_NET_DROP_DRY_RUN) != 0) {
+	    (m->flags & ~DROP_FLAGS_ALL) != 0) {
 		return RR_ERR_INVALID;
 	}
 
@@ -33,7 +35,7 @@ rr_status_t rr_net_topic_drop_decode(const uint8_t *body, size_t len, rr_net_top
 	uint16_t flags = rr_get_le16(body + 4);
 
 	if (nlen == 0 || nlen > RR_NET_TOPIC_NAME_BYTES || len != RR_NET_TOPIC_DROP_FIXED + nlen ||
-	    (flags & ~RR_NET_DROP_DRY_RUN) != 0) {
+	    (flags & ~DROP_FLAGS_ALL) != 0) {
 		return RR_ERR_CORRUPT;
 	}
 

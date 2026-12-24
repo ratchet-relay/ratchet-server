@@ -330,3 +330,24 @@ that a repeat is refused as a conflict. `BUSY` and `STOPPING` are always safe to
 
 Fix planned: yes. An idempotency key on each request (issue 75) lets a client send the same
 request again and get the answer of the first one.
+
+
+## A topic drop can abort a transaction that it did not see
+
+What happens: a topic drop without the consent to abort transactions (`rr_topic drop-topic --force`
+without `--abort-transactions`) is refused when the node that serves it knows of an open or prepared
+transaction of the topic. The cluster leader takes the drop, and the topic's data group aborts the
+transactions a moment later. So a transaction is aborted without the consent when it is prepared
+just as the drop is taken, or before the cluster leader has applied its PREPARE. A cluster leader
+that does not lead the data group does not know its open transactions, and one that does not run
+the group knows no transaction of it. `rr_topic` asks the leader of the data group first, with the
+dry run.
+
+Who is affected: an operator who drops a topic while clients still publish to it in transactions. A
+prepared transaction is aborted whole, with its messages for other topics. Its client gets
+TXN_ABORTED for the COMMIT.
+
+What to do: stop the clients that publish to the topic, or take their right to publish away, before
+you drop it.
+
+Fix planned: no. An exact check needs a step through both groups for each drop.

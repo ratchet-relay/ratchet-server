@@ -1295,6 +1295,13 @@ static int test_topic_drop_frames(void)
 
 	d.flags = 2;
 	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);
+	d.flags = 8;
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);
+	d.flags = RR_NET_DROP_ABORT_TXNS;
+	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_OK);
+	CHECK(rr_net_topic_drop_decode(b, len, &d2) == RR_OK && d2.flags == RR_NET_DROP_ABORT_TXNS);
+	rr_put_le16(b + 4, 8);
+	CHECK(rr_net_topic_drop_decode(b, len, &d2) == RR_ERR_CORRUPT);
 	d.flags = 0;
 	snprintf(d.name, sizeof(d.name), "%s", "__cursors");
 	CHECK(rr_net_topic_drop_encode(&d, b, &len) == RR_ERR_INVALID);

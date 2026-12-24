@@ -7274,8 +7274,14 @@ static int test_topic_drop(void)
 	CHECK(topic_list_for(&admin, 24, 0, "events", &r) == 0);
 	CHECK(is_topic(&r, 24, 1, 0, 1, "events", 2, 2));
 
+	/* Without the consent the open transaction refuses the drop, and stays open. */
+	CHECK(drop_for(&admin, 25, "events", 0, &r) == 0);
+	CHECK(is_error(&r, 25, RR_NET_ERR_CONFIRM_REQUIRED));
+	CHECK(publish(&user, 26, RR_NET_PUBLISH_IN_TXN, "events", 6, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 26, 1, RR_NET_MSG_OK, 0));
+
 	/* The drop answers with the counts from just before it. */
-	CHECK(drop_for(&admin, 30, "events", 0, &r) == 0);
+	CHECK(drop_for(&admin, 30, "events", RR_NET_DROP_ABORT_TXNS, &r) == 0);
 	CHECK(is_drop_ok(&r, 30, 0, 2, 2, 1, 1, 1, 0));
 	CHECK(read_closing_error(&app, RR_NET_ERR_TOPIC_DELETED) == 0);
 
@@ -7505,7 +7511,8 @@ static int test_revoke_ends_stream(void)
 /*
  * A prepared transaction that names the dropped topic is aborted whole, through the frames: the
  * report counts it, a later COMMIT gets TXN_ABORTED and the message for the other topic is not
- * written. A prepared transaction of the other topic only is not touched.
+ * written. A prepared transaction of the other topic only is not touched. Without the consent the
+ * drop is refused and the transaction can still commit.
  */
 static int test_topic_drop_prepared(void)
 {
@@ -7541,7 +7548,11 @@ static int test_topic_drop_prepared(void)
 
 	CHECK(drop_for(&admin, 30, "pd", RR_NET_DROP_DRY_RUN, &r) == 0);
 	CHECK(is_drop_ok(&r, 30, RR_NET_DROP_DRY_RUN, 1, 0, 0, 0, 0, 1));
-	CHECK(drop_for(&admin, 31, "pd", 0, &r) == 0);
+	CHECK(drop_for(&admin, 32, "pd", 0, &r) == 0);
+	CHECK(is_error(&r, 32, RR_NET_ERR_CONFIRM_REQUIRED));
+	CHECK(topic_list_for(&admin, 33, 0, "pd", &r) == 0);
+	CHECK(is_topic(&r, 33, 1, 0, 1, "pd", 1, 0));
+	CHECK(drop_for(&admin, 31, "pd", RR_NET_DROP_ABORT_TXNS, &r) == 0);
 	CHECK(is_drop_ok(&r, 31, 0, 1, 0, 0, 0, 0, 1));
 
 	/* The whole transaction is aborted. The other one commits and is the only message of pe. */
@@ -7550,6 +7561,41 @@ static int test_topic_drop_prepared(void)
 	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 41, only, &r) == 0 && is_commit_ok(&r, 41));
 	CHECK(topic_list_for(&admin, 42, 0, "pe", &r) == 0);
 	CHECK(is_topic(&r, 42, 1, 0, 2, "pe", 1, 1));
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	return 0;
+}
+
+/* A refused drop leaves a prepared transaction whole: it commits, and then the topic can go. */
+static int test_topic_drop_refused_then_commit(void)
+{
+	rrt_client_t admin;
+	rrt_client_t user;
+	reply_t r;
+	uint32_t id = 0;
+	uint8_t txn[RR_NET_TXN_ID_BYTES];
+
+	clean_nodes();
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "pd", 1, RR_NET_ENC_OFF, &r) == 0 && is_ok(&r, 1, &id) && id == 1);
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH, USER, "p*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+	CHECK(begin_on(&user, 10, "pd", &r) == 0 && r.type == RR_NET_FRAME_BEGIN_OK);
+	CHECK(publish(&user, 11, RR_NET_PUBLISH_IN_TXN, "pd", 1, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 11, 1, RR_NET_MSG_OK, 0));
+	CHECK(prepare(&user, 12, &r) == 0 && is_prepare_ok(&r, 12, txn));
+
+	CHECK(drop_for(&admin, 20, "pd", 0, &r) == 0);
+	CHECK(is_error(&r, 20, RR_NET_ERR_CONFIRM_REQUIRED));
+	CHECK(decide(&user, RR_NET_FRAME_COMMIT, 21, txn, &r) == 0 && is_commit_ok(&r, 21));
+	CHECK(topic_list_for(&admin, 22, 0, "pd", &r) == 0);
+	CHECK(is_topic(&r, 22, 1, 0, 1, "pd", 1, 1));
+	CHECK(drop_for(&admin, 23, "pd", 0, &r) == 0);
+	CHECK(is_drop_ok(&r, 23, 0, 1, 1, 0, 0, 0, 0));
 
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
@@ -12857,6 +12903,7 @@ static const rrt_case_t cases[] = {
     RRT_CASE(start_behind_lease_left),
     RRT_CASE(topic_drop),
     RRT_CASE(topic_drop_prepared),
+    RRT_CASE(topic_drop_refused_then_commit),
     RRT_CASE(subscribe_after_ended),
     RRT_CASE(revoke_ends_stream),
     RRT_CASE(seek),

@@ -69,7 +69,7 @@ static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max
 	CHECK(rrc_options_set_max_redirects(o, max_redirects) == RRC_OK);
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
-	out->st = rrc_topic_drop(c, "orders", 1, &info);
+	out->st = rrc_topic_drop(c, "orders", 1, 0, &info);
 	out->server_error = rrc_last_server_error(c);
 	out->group = rrc_redirect_group(c);
 	out->term = rrc_redirect_term(c);
@@ -83,7 +83,7 @@ static int run_drop(fs_t *fs, const fs_step_t *steps, size_t count, uint32_t max
 		out->target_port = 0;
 	}
 
-	out->next_st = next ? rrc_topic_drop(c, "orders", 1, &info) : RRC_OK;
+	out->next_st = next ? rrc_topic_drop(c, "orders", 1, 0, &info) : RRC_OK;
 	rrc_close(c);
 	CHECK(fs_join(fs) == 0);
 	return 0;
@@ -268,8 +268,8 @@ static int test_timeout_reopens(void)
 	CHECK(rrc_options_set_timeout_ms(o, 1000) == RRC_OK);
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_TIMEOUT);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_OK);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_ERR_TIMEOUT);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_OK);
 	rrc_close(c);
 	CHECK(fs_join(&fs) == 0);
 	return 0;
@@ -304,7 +304,7 @@ static int test_redirect_timeout_reopens(void)
 	CHECK(rrc_options_set_timeout_ms(o, 1000) == RRC_OK);
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_TIMEOUT);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_ERR_TIMEOUT);
 	CHECK(rrc_redirect_group(c) == 7);
 
 	/* The script ended and the listener stays open: drop the connects that nobody answered. */
@@ -322,7 +322,7 @@ static int test_redirect_timeout_reopens(void)
 	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", serves,
 	               sizeof(serves) / sizeof(serves[0])) == 0);
 
-	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);
+	rrc_status_t st = rrc_topic_drop(c, "orders", 1, 0, &info);
 
 	fprintf(stderr, "request after the failed redirect: %s\n", rrc_strerror(st));
 	CHECK(st == RRC_OK);
@@ -382,7 +382,7 @@ static int test_redirect_refused_reopens(bool publish)
 	CHECK(rrc_options_set_timeout_ms(o, 5000) == RRC_OK);
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_IO);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_ERR_IO);
 	CHECK(rrc_redirect_target(c, &host, &port) == RRC_OK && port == to.port);
 	CHECK(rrc_peer_port(c) == fs.port && strcmp(rrc_peer_host(c), "127.0.0.1") == 0);
 
@@ -391,7 +391,7 @@ static int test_redirect_refused_reopens(bool publish)
 		CHECK(rrc_publish_poll(c, 5000, &done) == RRC_OK);
 		CHECK(done != NULL && done->tag == 5 && done->status == RRC_OK);
 	} else {
-		CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_OK);
+		CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_OK);
 	}
 
 	CHECK(rrc_peer_port(c) == fs.port);
@@ -424,7 +424,7 @@ static int test_stale_error_read_timeout(void)
 	rrc_options_free(o);
 	ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
 
-	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);
+	rrc_status_t st = rrc_topic_drop(c, "orders", 1, 0, &info);
 
 	ERR_clear_error();
 	rrc_close(c);

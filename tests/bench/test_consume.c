@@ -221,7 +221,7 @@ static int drop_job(void *arg)
 	CHECK(bench_node_options(&node, &o) == RR_OK);
 	CHECK(rrc_connect(o, &conn) == RRC_OK);
 	rrc_options_free(o);
-	CHECK(rrc_topic_drop(conn, arg, 0, NULL) == RRC_OK);
+	CHECK(rrc_topic_drop(conn, arg, 0, 0, NULL) == RRC_OK);
 	rrc_close(conn);
 	return 0;
 }

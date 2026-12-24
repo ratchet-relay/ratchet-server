@@ -38,6 +38,20 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 600 · Protocol, C API and server behavior: a topic drop needs consent to abort transactions
+
+- Protocol: new request flag bit `RR_NET_DROP_ABORT_TXNS = 4` in `TOPIC_DROP`: the drop may abort
+  the open and prepared transactions of the topic. A dry run takes the bit and ignores it.
+- Server behavior: a `TOPIC_DROP` without the bit is refused with `CONFIRM_REQUIRED`, and nothing is
+  dropped, when the node that serves it knows of an open or prepared transaction of the topic. That
+  is the leader of the topic's data group, before its `REDIRECT` to the cluster leader, or the
+  cluster leader. Before, the drop aborted the transactions with no word. A transaction that starts
+  while the drop runs can still be aborted, see `KNOWN-LIMITATIONS.md`.
+- C API: `rrc_topic_drop` gains the argument `int abort_transactions`, after `dry_run`. The text of
+  `RRC_SRV_CONFIRM_REQUIRED` is "the change loses something and needs confirmation".
+- Impact: required. A caller of `rrc_topic_drop` passes the new argument to compile. An SDK offers
+  the consent to its users: without it a drop fails while a transaction uses the topic.
+
 ### 2026-12-23 · PR 571 · Server behavior: a SEEK answered BUSY that applies later restarts the stream; EARLIEST and LATEST do not move a cursor under a live consumer
 
 - Server behavior: a `SEEK` answered `BUSY` at its deadline may still take effect later. The

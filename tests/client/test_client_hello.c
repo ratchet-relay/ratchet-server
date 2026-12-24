@@ -181,12 +181,12 @@ static int test_reopen(void)
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
 	CHECK(rrc_conn_deprecated(c, &last) == 1 && last == 0x0002);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_TIMEOUT);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_ERR_VERSION);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_ERR_TIMEOUT);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_ERR_VERSION);
 	rrc_last_node_versions(c, &v);
 	CHECK(v.min == RR_NET_CLIENT_VERSION + 2u && v.max == RR_NET_CLIENT_VERSION + 4u);
 	CHECK(rrc_conn_deprecated(c, NULL) == 0);
-	CHECK(rrc_topic_drop(c, "orders", 1, &info) == RRC_OK);
+	CHECK(rrc_topic_drop(c, "orders", 1, 0, &info) == RRC_OK);
 	rrc_last_node_versions(c, &v);
 	CHECK(v.min == 0 && v.max == 0);
 	CHECK(rrc_conn_deprecated(c, &last) == 0 && last == 0);
@@ -225,9 +225,9 @@ static int test_not_accepting(void)
 	CHECK(rrc_connect(o, &c) == RRC_OK);
 	rrc_options_free(o);
 
-	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);
+	rrc_status_t st = rrc_topic_drop(c, "orders", 1, 0, &info);
 	int code = rrc_last_server_error(c);
-	rrc_status_t next_st = rrc_topic_drop(c, "orders", 1, &info);
+	rrc_status_t next_st = rrc_topic_drop(c, "orders", 1, 0, &info);
 	int next_code = rrc_last_server_error(c);
 
 	rrc_close(c);

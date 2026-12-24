@@ -95,7 +95,7 @@ const char *rrc_server_strerror(int code)
 		case RRC_SRV_TOPIC_VERSION:
 			return "the topic settings changed: read them and try again";
 		case RRC_SRV_CONFIRM_REQUIRED:
-			return "the change reduces something and needs confirmation";
+			return "the change loses something and needs confirmation";
 		case RRC_SRV_CONFLICT:
 			return "a message id is already taken";
 		case RRC_SRV_NOT_ACCEPTING:

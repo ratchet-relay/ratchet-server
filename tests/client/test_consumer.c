@@ -602,7 +602,7 @@ static int test_topic_drop(void)
 	CHECK(open_settled(u.o, "ct_gone", "app", NULL, &c, &code) == RRC_OK);
 	CHECK(read_range(c, 1, 1, 0xD1) == 0);
 
-	CHECK(rrc_topic_drop(admin, "ct_gone", 0, NULL) == RRC_OK);
+	CHECK(rrc_topic_drop(admin, "ct_gone", 0, 0, NULL) == RRC_OK);
 	end = now_ms() + 20000u;
 
 	while (rc == RRC_OK) {

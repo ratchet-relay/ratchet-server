@@ -173,7 +173,7 @@ static int test_stale_rules(void)
 
 	CHECK(old != 0);
 	rr_server_test_cut_group(tc_srv[cut], CLUSTER, true);
-	CHECK(rrc_topic_drop(a, "reuse", 0, NULL) == RRC_OK);
+	CHECK(rrc_topic_drop(a, "reuse", 0, 0, NULL) == RRC_OK);
 	CHECK(create(a, "reuse") == 0);
 
 	for (int t = 0; t < 1200 && (now == 0 || now == old); t++) {
