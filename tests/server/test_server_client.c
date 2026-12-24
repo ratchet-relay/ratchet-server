@@ -5062,6 +5062,31 @@ static int wait_saved(uint64_t index)
 	return 0;
 }
 
+/* Waits for the checkpoint of every entry applied so far, with no publish in flight. */
+static int wait_all_saved(uint64_t *index)
+{
+	rr_server_test_group_t tg;
+
+	CHECK(rr_server_test_probe(srv[0], RR_GROUP_DEFAULT_ID, &tg, PROBE_MS) == RR_OK);
+	*index = tg.applied;
+	CHECK(*index != 0 && wait_saved(*index) == 0);
+	CHECK(saved_index() == *index);
+	return 0;
+}
+
+static int saved_is_still(uint64_t index)
+{
+	uint64_t now = saved_index();
+
+	if (now != index) {
+		fprintf(stderr, "the saved checkpoint moved from index %llu to %llu\n",
+		        (unsigned long long) index, (unsigned long long) now);
+	}
+
+	CHECK(now == index);
+	return 0;
+}
+
 /* The checkpoint recorded the size of the newest file of the one partition of "events". */
 static int saved_size_is_last_file(void)
 {
@@ -5118,38 +5143,26 @@ static int test_checkpoint_waits_for_writers(void)
 	CHECK(is_acl_ok(&r, 2, 1));
 	CHECK(publish_new(&user, 0, 1, 20) == 0);
 
-	/* The applied index is the server thread's: the test reads the saved checkpoint only. */
 	uint64_t first = 0;
 
-	for (int i = 0; i < 50 && (first == 0 || saved_index() != first); i++) {
-		first = saved_index();
-		sleep_ms(200);
-	}
-
-	CHECK(first != 0 && saved_index() == first);
+	CHECK(wait_all_saved(&first) == 0);
 	rr_server_test_writer_hold(srv[0], true);
 	CHECK(publish_new(&user, 0, 21, 40) == 0);
 
 	/* Six checkpoint intervals: each one finds the checkpoint still waiting for the writers. */
 	sleep_ms(300);
-	CHECK(saved_index() == first);
+	CHECK(saved_is_still(first) == 0);
 	rr_server_test_writer_hold(srv[0], false);
-	CHECK(wait_saved(first + 1) == 0);
 
 	uint64_t held = 0;
 
-	for (int i = 0; i < 50 && saved_index() != held; i++) {
-		held = saved_index();
-		sleep_ms(200);
-	}
-
-	CHECK(saved_index() == held);
+	CHECK(wait_all_saved(&held) == 0 && held > first);
 	CHECK(saved_size_is_last_file() == 0);
 
 	rr_server_test_writer_hold(srv[0], true);
 	CHECK(publish_new(&user, 0, 41, 60) == 0);
 	sleep_ms(300);
-	CHECK(saved_index() == held);
+	CHECK(saved_is_still(held) == 0);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	stop_nodes(1);
@@ -5225,16 +5238,11 @@ static int test_publishes_answered_while_a_writer_is_held(void)
 
 	uint64_t first = 0;
 
-	for (int i = 0; i < 50 && (first == 0 || saved_index() != first); i++) {
-		first = saved_index();
-		sleep_ms(200);
-	}
-
-	CHECK(first != 0 && saved_index() == first);
+	CHECK(wait_all_saved(&first) == 0);
 	rr_server_test_writer_hold(srv[0], true);
 	CHECK(publish_many(&user, 21, 20 + HELD_WRITER_PUBLISHES) == 0);
 	sleep_ms(300);
-	CHECK(saved_index() == first);
+	CHECK(saved_is_still(first) == 0);
 	rr_server_test_writer_hold(srv[0], false);
 	CHECK(wait_saved(first + 1) == 0);
 	CHECK(subscribe_ok(&user, 100000, RR_NET_SUB_BATCH, "app", &ok) == 0);
@@ -12354,15 +12362,14 @@ static int held_start(rrt_client_t *admin, rrt_client_t *user, uint64_t *first, 
 	CHECK(acl_change(admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
 	                 "events*", &r) == 0);
 	CHECK(is_acl_ok(&r, 2, 1));
-	CHECK(publish_keyed(user, 1, 20, 10) == 0);
-	*first = 0;
 
-	for (int i = 0; i < 50 && (*first == 0 || saved_index() != *first); i++) {
-		*first = saved_index();
-		sleep_ms(200);
+	/* One in flight keeps a ring of 4 from filling: a later "is behind" line is the case's own. */
+	for (uint32_t k = 1; k <= 20; k++) {
+		CHECK(publish_keyed(user, k, k, 10) == 0);
 	}
 
-	CHECK(*first != 0 && saved_index() == *first);
+	CHECK(wait_all_saved(first) == 0);
+	CHECK(atomic_load(&g_cold_behind) == 0);
 	return 0;
 }
 
@@ -12402,7 +12409,8 @@ static int cold_publishes_answered_while_a_writer_is_held(void)
 	rr_server_test_writer_hold(srv[0], true);
 	CHECK(publish_keyed(&user, 21, 20 + COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
 	sleep_ms(300);
-	CHECK(saved_index() == first && atomic_load(&g_cold_behind) > 0);
+	CHECK(saved_is_still(first) == 0);
+	CHECK(atomic_load(&g_cold_behind) > 0);
 	rr_server_test_writer_hold(srv[0], false);
 	CHECK(wait_saved(first + COLD_BIG_PUBLISHES) == 0);
 	CHECK(subscribe_ok(&user, 100000, RR_NET_SUB_BATCH, "app", &ok) == 0);
@@ -12441,7 +12449,8 @@ static int stop_with_a_gap(bool stalled)
 
 	CHECK(publish_keyed(&user, 21, 20 + COLD_BIG_PUBLISHES, COLD_BIG_BYTES) == 0);
 	sleep_ms(300);
-	CHECK(saved_index() == first && atomic_load(&g_cold_behind) > 0);
+	CHECK(saved_is_still(first) == 0);
+	CHECK(atomic_load(&g_cold_behind) > 0);
 	rrt_client_close(&admin);
 	rrt_client_close(&user);
 	stop_nodes(1);
