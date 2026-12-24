@@ -300,6 +300,9 @@ rr_status_t rr_consensus_recv(rr_consensus_t *c, int32_t from, const rr_consensu
  */
 bool rr_consensus_rewrite_from(rr_consensus_t *c, uint64_t index, uint64_t term);
 
+/* True while entries wait to be given to ops.write again: it may not have seen all of them yet. */
+bool rr_consensus_writes_wait(const rr_consensus_t *c);
+
 /*
  * Run timers, take the synced index from the ops, commit, and apply. Call it often, and after the
  * writer reports progress. A failure stops the node: every later call returns RR_ERR_IO.

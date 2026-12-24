@@ -5,7 +5,6 @@
 
 #include "ratchet/core/log.h"
 #include "ratchet/crypto/crypto.h"
-#include "ratchet/format/txn_payload.h"
 #include "server_state_internal.h"
 
 #define REQS_PER_SLAB 256u
@@ -80,12 +79,8 @@ static rr_status_t load_entries(rr_server_group_t *g, uint64_t applied)
 
 		st = rr_consensus_load(g->consensus, &ce);
 
-		rr_txn_reader_t r;
-
-		if (st == RR_OK && e.kind == RR_TXLOG_COMMIT &&
-		    rr_txn_reader_open(e.payload, e.payload_len, &r) == RR_OK &&
-		    r.commit_ts_us > g->stamp.last_us) {
-			g->stamp.last_us = r.commit_ts_us;
+		if (st == RR_OK) {
+			rr_srvgroup_stamp_seen(g, e.kind, e.payload, e.payload_len);
 		}
 	}
 
