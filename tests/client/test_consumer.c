@@ -2911,6 +2911,172 @@ static int test_fake_keepalive_dead(void)
 }
 
 /*
+ * A caller that polls with timeout 0 and was away for more than 3 x keepalive_ms finds the PONG to
+ * its PING unread: the link is alive. A pause below that is the control.
+ */
+static int test_fake_keepalive_late_pong(void)
+{
+	const uint32_t pause_ms[2] = {200, 1100};
+
+	for (size_t i = 0; i < 2; i++) {
+		fs_t a;
+		rrc_consumer_t *c = NULL;
+		const rrc_batch_t *b = NULL;
+		uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+		uint8_t pong[RR_NET_PING_BYTES];
+		const fs_step_t steps[7] = {ACCEPT(),
+		                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+		                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+		                            EXPECT(RR_NET_FRAME_PING, NULL),
+		                            SLEEP(50),
+		                            SEND(RR_NET_FRAME_PONG, pong, sizeof(pong)),
+		                            SLEEP(3000)};
+
+		sub_ok(ok, 1, 5, 2);
+		rr_net_ping_encode(1, pong);
+		CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 7) == 0);
+		CHECK(open_on(&a, NULL, 1000, RRC_START_RESUME, 300, &c) == 0);
+
+		/* The PING goes out, and the call returns before its PONG. */
+		rr_clock_sleep_ms(350);
+		CHECK(rrc_consumer_next(c, 0, &b) == RRC_OK && b->count == 0);
+		CHECK(steps_reach(&a, 6) == 0);
+		rr_clock_sleep_ms(pause_ms[i]);
+
+		rrc_status_t st = rrc_consumer_next(c, 0, &b);
+
+		fprintf(stderr, "next after a pause of %u ms: %s\n", (unsigned) pause_ms[i],
+		        rrc_strerror(st));
+		CHECK(st == RRC_OK && b->count == 0);
+		CHECK(rrc_consumer_reconnects(c) == 0);
+		rrc_consumer_close(c);
+		CHECK(fs_join(&a) == 0);
+	}
+
+	return 0;
+}
+
+/*
+ * After the late PONG the delivered range stands: the acknowledgment of a sequence from before the
+ * pause is sent, on the same connection.
+ */
+static int test_fake_keepalive_late_pong_ack(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	const rrc_batch_t *b = NULL;
+	fs_capture_t ack = {{0}, 0};
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t pong[RR_NET_PING_BYTES];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+	const fs_step_t steps[9] = {ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                            SEND(RR_NET_FRAME_BATCH, body, len),
+	                            EXPECT(RR_NET_FRAME_PING, NULL),
+	                            SLEEP(50),
+	                            SEND(RR_NET_FRAME_PONG, pong, sizeof(pong)),
+	                            EXPECT(RR_NET_FRAME_ACK, &ack),
+	                            SLEEP(100)};
+	uint64_t old;
+
+	CHECK(len != 0);
+	sub_ok(ok, 1, 5, 2);
+	rr_net_ping_encode(1, pong);
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 9) == 0);
+	CHECK(open_on(&a, NULL, 1000, RRC_START_RESUME, 300, &c) == 0);
+	CHECK(rrc_consumer_next(c, 3000, &b) == RRC_OK && b->count == 2);
+	old = b->last_sequence;
+	rr_clock_sleep_ms(350);
+	CHECK(rrc_consumer_next(c, 0, &b) == RRC_OK && b->count == 0);
+	CHECK(steps_reach(&a, 7) == 0);
+	rr_clock_sleep_ms(1100);
+
+	/* With time left, a link taken for dead would be replaced within the call. */
+	CHECK(rrc_consumer_next(c, 100, &b) == RRC_OK && b->count == 0);
+	CHECK(rrc_consumer_reconnects(c) == 0);
+	CHECK(rrc_consumer_ack(c, old) == RRC_OK);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	CHECK(is_ack(&ack, 2, 5, 2));
+	return 0;
+}
+
+/* The late PONG does not end a call that has time left: a batch within that time is returned. */
+static int test_fake_keepalive_late_pong_wait(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	const rrc_batch_t *b = NULL;
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t pong[RR_NET_PING_BYTES];
+	uint8_t body[256];
+	const uint64_t two[2] = {1, 2};
+	size_t len = batch(body, sizeof(body), SUB, 5, 1, two, 2);
+	const fs_step_t steps[9] = {ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                            EXPECT(RR_NET_FRAME_PING, NULL),
+	                            SLEEP(50),
+	                            SEND(RR_NET_FRAME_PONG, pong, sizeof(pong)),
+	                            SLEEP(1500),
+	                            SEND(RR_NET_FRAME_BATCH, body, len),
+	                            SLEEP(500)};
+
+	CHECK(len != 0);
+	sub_ok(ok, 1, 5, 2);
+	rr_net_ping_encode(1, pong);
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 9) == 0);
+	CHECK(open_on(&a, NULL, 1000, RRC_START_RESUME, 300, &c) == 0);
+	rr_clock_sleep_ms(350);
+	CHECK(rrc_consumer_next(c, 0, &b) == RRC_OK && b->count == 0);
+	CHECK(steps_reach(&a, 6) == 0);
+	rr_clock_sleep_ms(1100);
+	CHECK(rrc_consumer_next(c, 5000, &b) == RRC_OK && b->count == 2);
+	CHECK(rrc_consumer_reconnects(c) == 0);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	return 0;
+}
+
+/* A PING of the server that waits unread after the pause is a frame too, and it is answered. */
+static int test_fake_keepalive_late_ping(void)
+{
+	fs_t a;
+	rrc_consumer_t *c = NULL;
+	const rrc_batch_t *b = NULL;
+	fs_capture_t answer = {{0}, 0};
+	uint8_t ok[RR_NET_SUBSCRIBE_OK_BYTES];
+	uint8_t ping[RR_NET_PING_BYTES];
+	uint64_t token = 0;
+	const fs_step_t steps[8] = {ACCEPT(),
+	                            EXPECT(RR_NET_FRAME_SUBSCRIBE, NULL),
+	                            SEND(RR_NET_FRAME_SUBSCRIBE_OK, ok, sizeof(ok)),
+	                            EXPECT(RR_NET_FRAME_PING, NULL),
+	                            SLEEP(50),
+	                            SEND(RR_NET_FRAME_PING, ping, sizeof(ping)),
+	                            EXPECT(RR_NET_FRAME_PONG, &answer),
+	                            SLEEP(100)};
+
+	sub_ok(ok, 1, 5, 2);
+	rr_net_ping_encode(9, ping);
+	CHECK(fs_listen(&a) == 0 && fs_go(&a, steps, 8) == 0);
+	CHECK(open_on(&a, NULL, 1000, RRC_START_RESUME, 300, &c) == 0);
+	rr_clock_sleep_ms(350);
+	CHECK(rrc_consumer_next(c, 0, &b) == RRC_OK && b->count == 0);
+	CHECK(steps_reach(&a, 6) == 0);
+	rr_clock_sleep_ms(1100);
+	CHECK(rrc_consumer_next(c, 0, &b) == RRC_OK && b->count == 0);
+	CHECK(rrc_consumer_reconnects(c) == 0);
+	rrc_consumer_close(c);
+	CHECK(fs_join(&a) == 0);
+	CHECK(rr_net_ping_decode(answer.body, answer.len, &token) == RR_OK && token == 9);
+	return 0;
+}
+
+/*
  * An SSL error that the caller left on this thread does not turn the timeout of a reconnect's TLS
  * handshake, on the context of the first connection, into a TLS error.
  */
@@ -4036,6 +4202,10 @@ static const rrt_case_t cases[] = {
     RRT_CASE(fake_reconnect_passes_hung_node),
     RRT_CASE(fake_keepalive_ping),
     RRT_CASE(fake_keepalive_dead),
+    RRT_CASE(fake_keepalive_late_pong),
+    RRT_CASE(fake_keepalive_late_pong_ack),
+    RRT_CASE(fake_keepalive_late_pong_wait),
+    RRT_CASE(fake_keepalive_late_ping),
     RRT_CASE(fake_stale_error_reconnect),
     RRT_CASE(fake_stale_error_cut_frame),
     RRT_CASE(fake_ping),
