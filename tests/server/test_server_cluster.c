@@ -751,7 +751,14 @@ static int put_file(const rr_server_extfile_spec_t *fs)
 	uint64_t index = 0;
 
 	CHECK(cl >= 0);
-	CHECK(rr_server_ext_file_propose(srv[cl], fs, &index) == RR_OK);
+
+	rr_status_t st = rr_server_ext_file_propose(srv[cl], fs, &index);
+
+	if (st != RR_OK) {
+		fprintf(stderr, "node %d refused the extension file %s, status %d\n", cl + 1, fs->name,
+		        (int) st);
+		CHECK(st == RR_OK);
+	}
 
 	for (int i = 0; i < NODES; i++) {
 		while (srv[i] != NULL && rr_server_applied_index(srv[i], RR_GROUP_CLUSTER_ID) < index) {
@@ -9843,6 +9850,7 @@ static int cut_both_logs(int leader)
 		CHECK(now_ms() < end);
 		data[0]++;
 		CHECK(put_file(&fs) == 0);
+		fs.expected_version++;
 		CHECK(commit_ticking(leader, seq, 40, &last) == 0 && wait_applied(last, 15000) == 0);
 		tick_for(100);
 		cut = true;
