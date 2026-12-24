@@ -5238,6 +5238,110 @@ static int test_segment_stall_close(void)
 	return 0;
 }
 
+#ifdef RR_TEST_HOOKS
+/* APPLY_WRITER_RUNS: the items one writer may have queued. */
+#define WRITER_RUNS 4096u
+
+static int g_left_full;
+
+static void left_sink(void *ctx, rr_log_level_t level, const char *line, size_t len)
+{
+	char buf[RR_LOG_LINE_MAX + 1];
+
+	RR_UNUSED(ctx);
+	memcpy(buf, line, len);
+	buf[len] = '\0';
+	g_left_full += level == RR_LOG_WARN && strstr(buf, "stopped with 4096 queued items") != NULL;
+}
+
+/* Commit n messages, each its own transaction, to the topic of group, and wait for their apply. */
+static int commit_runs(rr_server_t *srv, uint32_t group, uint32_t topic_id, uint32_t n)
+{
+	static const uint8_t value[1] = {7};
+	uint64_t index = 0;
+	uint64_t start = 0;
+	uint64_t now = 0;
+
+	CHECK(rr_clock_monotonic_us(&start) == RR_OK);
+
+	for (uint32_t i = 1; i <= n;) {
+		rr_txn_msg_t m = {.topic_id = topic_id, .rec = {.value = value, .value_len = 1}};
+		rr_txn_payload_t p = {.producer_id = 1, .txn_seq = i, .msgs = &m, .msg_count = 1};
+
+		memcpy(m.rec.idem_key, &i, sizeof(i));
+
+		rr_status_t st = rr_server_commit(srv, group, &p, &index);
+
+		CHECK(st == RR_OK || st == RR_ERR_NOMEM);
+		i += st == RR_OK ? 1u : 0u;
+		CHECK(st == RR_OK || rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 60000000u);
+	}
+
+	while (rr_server_applied_index(srv, group) < index) {
+		CHECK(rr_server_tick(srv) == RR_OK);
+		CHECK(rr_clock_monotonic_us(&now) == RR_OK && now - start < 60000000u);
+	}
+
+	return 0;
+}
+#endif
+
+/*
+ * The last topic of a group is dropped while its writer is stalled with a full queue: the delete
+ * waits on no write, lets the queue go and removes the files.
+ */
+static int test_group_delete_full_writer(void)
+{
+#ifdef RR_TEST_HOOKS
+	static rr_config_t cfg;
+	rr_server_t *srv = NULL;
+	rr_server_topic_spec_t bills = {.name = "bills", .group = "billing", .create_group = true};
+	uint32_t id = 0;
+	uint64_t index = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.writer_threads = 1;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK);
+	CHECK(default_ready(srv) == 0);
+	CHECK(rr_server_topic_create(srv, &bills, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0 && tick_for(srv, 50) == 0);
+
+	/* With the clock held no checkpoint takes a place in the queue and no stalled run is retried.
+	 */
+	rr_server_test_clock_hold(true);
+	rr_server_test_writer_hold(srv, true);
+
+	uint64_t written = rr_server_written_index(srv, 2);
+
+	CHECK(commit_runs(srv, 2, id, WRITER_RUNS) == 0);
+	CHECK(rr_server_written_index(srv, 2) == written);
+	rr_server_test_writer_fail(srv, 8, RR_ERR_NOSPACE);
+	rr_server_test_writer_hold(srv, false);
+	CHECK(wait_seg_stalled(srv, true) == 0);
+	CHECK(rr_server_written_index(srv, 2) == written);
+
+	g_left_full = 0;
+	rr_log_set_level(RR_LOG_WARN);
+	rr_log_set_sink(left_sink, NULL);
+
+	/* A delete that waits on the writer goes on after the 8 failures, with nothing left queued. */
+	rr_server_test_clock_hold(false);
+	CHECK(rr_server_topic_drop(srv, "bills", &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	rr_log_set_sink(NULL, NULL);
+	rr_log_set_level(RR_LOG_ERROR);
+	CHECK(g_left_full == 1);
+	CHECK(group_gone(2));
+	rr_server_test_writer_fail(srv, 0, RR_OK);
+	CHECK(create_topic(srv, "after", 1, &id) == 0 && commit_to_topic(srv, id, 1, 1) == 0);
+	rr_server_destroy(srv);
+#endif
+	return 0;
+}
+
 /*
  * Any other writer failure holds the group out: the node stays up and serves the cluster group,
  * and the next start writes the run from the log. With writers 0 every failure does.
@@ -5466,7 +5570,7 @@ int main(void)
 	    test_log_full_alone() != 0 || test_index_stalled() != 0 ||
 	    test_segment_stall_alone(RR_ERR_NOSPACE) != 0 ||
 	    test_segment_stall_alone(RR_ERR_NOMEM) != 0 || test_segment_stall_close() != 0 ||
-	    test_writer_failure_holds_out(2, RR_ERR_IO) != 0 ||
+	    test_group_delete_full_writer() != 0 || test_writer_failure_holds_out(2, RR_ERR_IO) != 0 ||
 	    test_writer_failure_holds_out(2, RR_ERR_LIMIT) != 0 ||
 	    test_writer_failure_holds_out(0, RR_ERR_NOSPACE) != 0 ||
 	    test_writer_failure_holds_out(0, RR_ERR_NOMEM) != 0 ||

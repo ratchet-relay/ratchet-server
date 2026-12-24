@@ -43,7 +43,7 @@ static void remove_row(rr_apply_t *a, size_t ti, uint64_t index, size_t aborted)
 
 void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 {
-	RR_ASSERT(!a->store.running);
+	RR_ASSERT(!a->store.running && a->store.writers == NULL);
 
 	size_t ti = rr_apply_find_topic(a, topic_id);
 
@@ -61,11 +61,6 @@ void rr_apply_topic_remove(rr_apply_t *a, uint32_t topic_id)
 	} else if (st != RR_OK) {
 		RR_LOG_WARN("a removed group keeps the files of a topic (topic_id = %u)",
 		            (unsigned) topic_id);
-	}
-
-	/* The group is deleted with its files, so a failed run does not stop it. */
-	if (rr_apply_writers_drain(a) != RR_OK) {
-		RR_LOG_WARN("a topic is removed after a failed run (topic_id = %u)", (unsigned) topic_id);
 	}
 }
 

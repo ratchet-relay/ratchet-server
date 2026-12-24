@@ -38,6 +38,13 @@ Before the first entry below, the reference is `protocol.h` and `rr_client.h` at
 
 Newest first.
 
+### 2026-12-23 · PR 587 · Server behavior: a drop that deletes a group is answered while the disk is full
+
+- Server behavior: the drop of the last topic of a group no longer waits for free disk space when
+  the group has many writes that wait for it. Before, the node answered no request, of any group,
+  until space was free, so requests timed out.
+- Impact: none. No frame, error code or limit changes.
+
 ### 2026-12-23 · PR 575 · C API behavior: rrc_consumer_next reports a dead connection only when nothing was read
 
 - C API: `rrc_consumer_next` no longer returns `RRC_ERR_TIMEOUT`, or reconnects, when a frame was
