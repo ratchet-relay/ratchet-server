@@ -671,6 +671,13 @@ static bool reserve(apply_writer_t *w, size_t n)
 		return true;
 	}
 
+	/* A long run may fit only from the start of the ring: an empty ring goes back to it. */
+	if (w->run_next == w->run_taken) {
+		w->slot_next += pad;
+		w->slot_free = w->slot_next;
+		return true;
+	}
+
 	return false;
 }
 

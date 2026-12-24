@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ratchet/core/limits.h"
 #include "ratchet/core/macros.h"
 #include "ratchet/format/detach_payload.h"
 #include "ratchet/platform/cond.h"
@@ -22,6 +23,9 @@
 #define APPLY_WRITER_SLOTS 32768u
 
 _Static_assert((APPLY_WRITER_RUNS & (APPLY_WRITER_RUNS - 1u)) == 0, "a power of two");
+
+/* A run above the ring is written on the store thread, where a full disk holds the group out. */
+_Static_assert(RR_TXN_MESSAGES_HARD_MAX <= APPLY_WRITER_SLOTS, "a transaction fits the ring");
 
 typedef enum apply_wrun_kind {
 	APPLY_WRUN_RUN,

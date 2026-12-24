@@ -731,6 +731,52 @@ static int test_large_run(void)
 	return 0;
 }
 
+/* Runs above half the ring, none at its start: each waits until the ring is empty, then fits. */
+static int test_long_runs(void)
+{
+	static const uint32_t counts[] = {4096, 30000, 32768, 20000};
+
+	for (int manual = 1; manual >= 0; manual--) {
+		rr_topic_def_t d = make_def(1, 64u * MB);
+		rr_apply_t *r;
+		rr_apply_t *w;
+		rr_topic_reader_t *reader = NULL;
+		uint64_t next = 1;
+		uint64_t total = 0;
+		uint32_t rolls = 0;
+
+		CHECK(setup(0, 0) == 0);
+		CHECK(new_apply(&ref, ref_buf, 0, false, &d, &r) == 0);
+		CHECK(new_apply(&app, app_buf, 1, manual != 0, &d, &w) == 0);
+		CHECK(rr_topic_reader_open(app.dir, 1, NULL, 1, &reader) == RR_OK);
+
+		for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+			rr_txlog_entry_t e;
+
+			CHECK(make_commit(2u + i, counts[i], 64, &e) == 0);
+			CHECK(rr_apply_entry(r, &e) == RR_OK);
+			CHECK(rr_apply_entry(w, &e) == RR_OK);
+			total += counts[i];
+
+			/* The second run finds the ring empty, the later ones find a run in it. */
+			if (i == 0) {
+				CHECK(rr_apply_writers_drain(w) == RR_OK);
+			}
+		}
+
+		CHECK(rr_apply_writers_drain(w) == RR_OK);
+		CHECK(read_to(reader, atomic_load(rr_apply_topic_visible(w, TOPIC)), &next) == 0);
+		CHECK(next == 1u + total);
+		rr_topic_reader_close(reader);
+		rr_apply_destroy(r);
+		rr_apply_destroy(w);
+		CHECK(same_files(1, &rolls) == 0);
+		clean();
+	}
+
+	return 0;
+}
+
 static const uint8_t *owner_hash(void)
 {
 	static const char principal[] = "spiffe://example.org/writer";
@@ -1430,6 +1476,7 @@ int main(void)
 	failed |= test_rolls_wait_for_the_seal();
 	failed |= test_full_ring();
 	failed |= test_large_run();
+	failed |= test_long_runs();
 	failed |= test_decision_runs_copy();
 	failed |= test_sync_and_stop_drain();
 	failed |= test_writer_failure_stops_the_apply();

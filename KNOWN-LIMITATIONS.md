@@ -162,24 +162,6 @@ stop of a node, wait for "caught up".
 Fix planned: yes, with issue 372: a bound on the lag, after which the group slows its publishes.
 
 
-## A very large partition write that finds the disk full holds its group out
-
-What happens: a write of the topic segments that finds the disk full or no memory is kept and
-tried again every second, and the group resumes by itself (see above). One case is not: an entry
-with more than 32,768 messages for one partition is written on the store thread, not through the
-partition's writer, so it cannot wait there. If that write finds the disk full or no memory, the
-group is held out on the node until rrd restarts, with an ERROR that names the group.
-
-Who is affected: an operator whose clients send many small messages to one partition in one
-transaction or batch (an 8 MB entry of 200-byte messages has about 40,000), on a node whose
-`data_dir` fills up.
-
-What to do: free space in `data_dir` and restart rrd. The entry is in the log and is written at
-the start.
-
-Fix planned: not yet. It needs a way to keep such a write on a writer that is not in its queue.
-
-
 ## A data group that rolls many segment files at once can hold up to 1,024 of them open
 
 What happens: when a writer closes a full segment file of a data group and starts the next one,
