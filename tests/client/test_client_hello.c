@@ -196,6 +196,52 @@ static int test_reopen(void)
 	return 0;
 }
 
+/*
+ * A node that stops accepting clients says so with request id 0 and closes: the caller sees that
+ * code from the next request, as it does from a refused connect. The request after it dials the
+ * node again and meets the answer to its hello.
+ */
+static int test_not_accepting(void)
+{
+	fs_t fs;
+	rrc_options_t *o = NULL;
+	rrc_conn_t *c = NULL;
+	const rrc_topic_drop_info_t *info = NULL;
+	uint8_t pushed[RR_NET_ERROR_BYTES];
+	rr_net_error_t e = {0, RR_NET_ERR_NOT_ACCEPTING};
+	run_t r;
+
+	rr_net_error_encode(&e, pushed);
+	CHECK(connect_once(RR_NET_FRAME_ERROR, pushed, sizeof(pushed), &r) == 0);
+	CHECK(r.st == RRC_ERR_SERVER);
+
+	const fs_step_t steps[] = {ACCEPT(), SEND(RR_NET_FRAME_ERROR, pushed, sizeof(pushed)), EXPECT(),
+	                           CLOSE(), ANSWER(RR_NET_FRAME_ERROR, pushed, sizeof(pushed))};
+
+	CHECK(fs_listen(&fs) == 0);
+	CHECK(fs_start(&fs, FAKE "/server.crt", FAKE "/server.key", FAKE "/ca.crt", steps,
+	               sizeof(steps) / sizeof(steps[0])) == 0);
+	CHECK(options(&fs, 5000, &o) == 0);
+	CHECK(rrc_connect(o, &c) == RRC_OK);
+	rrc_options_free(o);
+
+	rrc_status_t st = rrc_topic_drop(c, "orders", 1, &info);
+	int code = rrc_last_server_error(c);
+	rrc_status_t next_st = rrc_topic_drop(c, "orders", 1, &info);
+	int next_code = rrc_last_server_error(c);
+
+	rrc_close(c);
+	fprintf(stderr, "request after the pushed error: %s, server error %d\n", rrc_strerror(st),
+	        code);
+	CHECK(st == RRC_ERR_SERVER);
+	CHECK(code == RRC_SRV_NOT_ACCEPTING);
+
+	/* Every step ran: the second request made a new connection. */
+	CHECK(fs_join(&fs) == 0);
+	CHECK(next_st == RRC_ERR_SERVER && next_code == RRC_SRV_NOT_ACCEPTING);
+	return 0;
+}
+
 static int test_library_range(void)
 {
 	rrc_versions_t v = {0, 0};
@@ -234,6 +280,7 @@ int main(void)
 	CHECK(test_server_hello() == 0);
 	CHECK(test_version_refused() == 0);
 	CHECK(test_reopen() == 0);
+	CHECK(test_not_accepting() == 0);
 	puts("client_hello: ok");
 	return 0;
 }

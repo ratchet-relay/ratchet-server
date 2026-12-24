@@ -298,6 +298,42 @@ static int test_lost_link(void)
 	return 0;
 }
 
+/*
+ * An ERROR with request id 0 ends the connection: every unanswered publish is answered with its
+ * code, and the next send opens the link again.
+ */
+static int test_node_ends_connection(void)
+{
+	fs_t fs = {0};
+	rrc_conn_t *c = NULL;
+	rrc_publish_done_t d[2];
+	uint8_t pushed[RR_NET_ERROR_BYTES];
+	rr_net_error_t e = {0, RR_NET_ERR_NOT_ACCEPTING};
+
+	rr_net_error_encode(&e, pushed);
+	CHECK(fs_listen(&fs) == 0);
+
+	const fs_step_t steps[] = {
+	    ACCEPT(), EXPECT(), EXPECT(), SEND(RR_NET_FRAME_ERROR, pushed, sizeof(pushed)),
+	    CLOSE(),  ACCEPT(), EXPECT(), SEND(RR_NET_FRAME_PUBLISH_OK, ok[3], sizeof(ok[3])),
+	    END()};
+
+	CHECK(start(&fs, steps, COUNT(steps), &c) == 0);
+	CHECK(send_tag(c, 1) == RRC_OK && send_tag(c, 2) == RRC_OK);
+	CHECK(poll_all(c, d, 2) == 0);
+	CHECK(d[0].tag == 1 && d[0].status == RRC_ERR_SERVER);
+	CHECK(d[0].server_error == RRC_SRV_NOT_ACCEPTING);
+	CHECK(d[1].tag == 2 && d[1].status == RRC_ERR_SERVER);
+	CHECK(d[1].server_error == RRC_SRV_NOT_ACCEPTING);
+	CHECK(rrc_last_server_error(c) == RRC_SRV_NOT_ACCEPTING);
+	CHECK(send_tag(c, 3) == RRC_OK);
+	CHECK(poll_all(c, d, 1) == 0 && d[0].tag == 3 && d[0].status == RRC_OK);
+	CHECK(d[0].server_error == RRC_SRV_NONE);
+	rrc_close(c);
+	CHECK(fs_join(&fs) == 0);
+	return 0;
+}
+
 /* An answer for another request id breaks the link: it and every later one are a protocol error. */
 static int test_wrong_answer(uint8_t type, const uint8_t *body, size_t len)
 {
@@ -512,6 +548,7 @@ int main(void)
 	CHECK(test_answers_in_order() == 0);
 	CHECK(test_full_and_pending() == 0);
 	CHECK(test_lost_link() == 0);
+	CHECK(test_node_ends_connection() == 0);
 	CHECK(test_wrong_answer(RR_NET_FRAME_PUBLISH_OK, ok[2], sizeof(ok[2])) == 0);
 	CHECK(test_wrong_answer(RR_NET_FRAME_ERROR, denied, sizeof(denied)) == 0);
 	CHECK(test_wrong_answer(RR_NET_FRAME_EXT_REJECTED, rejected, rejected_len) == 0);

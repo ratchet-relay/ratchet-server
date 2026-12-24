@@ -8,20 +8,37 @@
 #include "ratchet/core/mem.h"
 #include "ratchet/net/client_frame.h"
 
-/* Close the link and open it again on the node that a REDIRECT names. */
+/*
+ * Close the link and open it again on the node that a REDIRECT names. When that open fails the
+ * address stays the node the link was on, and the next request dials it.
+ */
 static rrc_status_t follow(rrc_conn_t *c, const rr_net_redirect_t *r)
 {
-	char *host = rrci_str_copy(r->host);
+	char *target = rrci_str_copy(r->host);
 
-	if (host == NULL) {
+	if (target == NULL) {
 		return RRC_ERR_NOMEM;
 	}
 
+	char *was_host = c->host;
+	uint16_t was_port = c->port;
+
 	rrci_link_close(c);
-	rr_free(c->host);
-	c->host = host;
+	c->host = target;
 	c->port = r->port;
-	return rrci_link_open(c);
+
+	rrc_status_t rc = rrci_link_open(c);
+
+	if (rc == RRC_OK) {
+		rr_free(was_host);
+		return RRC_OK;
+	}
+
+	rr_free(target);
+	c->host = was_host;
+	c->port = was_port;
+	c->reopen = true;
+	return rc;
 }
 
 rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size_t len,
@@ -92,11 +109,19 @@ rrc_status_t rrci_request(rrc_conn_t *c, uint8_t type, const uint8_t *body, size
 		if (rtype == RR_NET_FRAME_ERROR) {
 			rr_net_error_t e;
 
-			if (rr_net_error_decode(reply, rlen, &e) != RR_OK || e.request_id != id) {
+			if (rr_net_error_decode(reply, rlen, &e) != RR_OK ||
+			    (e.request_id != id && e.request_id != 0)) {
 				return RRC_ERR_PROTOCOL;
 			}
 
 			c->server_error = e.code;
+
+			/* Request id 0: the node ended the connection and reads nothing after this frame. */
+			if (e.request_id == 0) {
+				rrci_link_close(c);
+				c->reopen = true;
+			}
+
 			return RRC_ERR_SERVER;
 		}
 
