@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -5542,6 +5543,104 @@ static int test_index_stalled(void)
 	return 0;
 }
 
+#define CLUSTER_DIR TXLOG "/0"
+#define CLUSTER_META_TMP CLUSTER_DIR "/meta.mta.tmp"
+
+typedef struct logrange {
+	unsigned long long oldest; /* the first index of the oldest log file */
+	unsigned long long newest; /* the first index of the newest log file */
+} logrange_t;
+
+static rr_status_t logrange_visit(const char *name, void *ctx)
+{
+	logrange_t *l = ctx;
+
+	if (strncmp(name, "log-", 4) == 0) {
+		unsigned long long v = strtoull(name + 4, NULL, 10);
+
+		l->oldest = l->oldest == 0 || v < l->oldest ? v : l->oldest;
+		l->newest = v > l->newest ? v : l->newest;
+	}
+
+	return RR_OK;
+}
+
+static int cluster_saved_index(uint64_t *index)
+{
+	rr_meta_t m;
+
+	CHECK(rr_meta_load(CLUSTER_DIR, RR_GROUP_CLUSTER_ID, &m) == RR_OK);
+	*index = m.applied_index;
+	rr_meta_free(&m);
+	return 0;
+}
+
+/*
+ * The saves of the cluster checkpoint fail while the cluster log rolls. The log keeps every entry
+ * after the checkpoint on disk, and the node starts again from the two.
+ */
+static int test_cluster_failed_save_keeps_log(void)
+{
+	static rr_config_t cfg;
+	rr_server_topic_spec_t spec = {.name = "orders", .partition_count = 1};
+	rr_server_alter_spec_t alter = {.name = "orders", .mask = RR_SERVER_ALTER_RETENTION};
+	rr_server_t *srv = NULL;
+	logrange_t files = {0, 0};
+	uint32_t id = 0;
+	uint64_t index = 0;
+	uint64_t saved = 0;
+	uint64_t after = 0;
+
+	clean();
+	CHECK(rr_dir_create(ROOT) == RR_OK);
+	make_config(&cfg, false);
+	cfg.global.cluster_txlog_file_bytes = 4096;
+	cfg.global.checkpoint_interval_ms = 50;
+	cfg.global.txlog_retain_bytes = 0;
+	CHECK(rr_server_create(&cfg, &srv) == RR_OK && default_ready(srv) == 0);
+	CHECK(rr_server_topic_create(srv, &spec, &id, &index) == RR_OK);
+	CHECK(run_topic(srv, index, id) == 0);
+	CHECK(tick_checkpoint(srv, 300) == 0);
+	CHECK(cluster_saved_index(&saved) == 0);
+	CHECK(saved == rr_server_applied_index(srv, RR_GROUP_CLUSTER_ID));
+
+	/* A folder in the place of the temporary file: only the save of the state fails. */
+	CHECK(rr_dir_create(CLUSTER_META_TMP) == RR_OK);
+
+	for (uint32_t i = 0; i < 1000 && files.newest <= saved + 1; i++) {
+		alter.expected_version = i + 1;
+		alter.retention_ms = 1000000u + i;
+		alter.confirm_reduction = true;
+		CHECK(rr_server_topic_alter(srv, &alter, &index) == RR_OK && index != 0);
+		CHECK(run_topic(srv, index, id) == 0);
+		memset(&files, 0, sizeof(files));
+		CHECK(rr_dir_list(CLUSTER_DIR, logrange_visit, &files) == RR_OK);
+	}
+
+	CHECK(files.newest > saved + 1);
+
+	/* No entry follows: the next checkpoint rounds see the same applied index. */
+	CHECK(tick_for(srv, 500) == 0);
+	rr_server_destroy(srv);
+	srv = NULL;
+	CHECK(rr_dir_remove(CLUSTER_META_TMP) == RR_OK);
+	CHECK(cluster_saved_index(&after) == 0 && after == saved);
+	memset(&files, 0, sizeof(files));
+	CHECK(rr_dir_list(CLUSTER_DIR, logrange_visit, &files) == RR_OK);
+
+	rr_status_t st = rr_server_create(&cfg, &srv);
+
+	if (files.oldest > saved + 1 || st != RR_OK) {
+		fprintf(stderr, "saved applied index %llu, the log starts at %llu, start status %d\n",
+		        (unsigned long long) saved, files.oldest, (int) st);
+	}
+
+	CHECK(files.oldest <= saved + 1);
+	CHECK(st == RR_OK && run_cluster(srv, index) == 0);
+	rr_server_destroy(srv);
+	return 0;
+}
+
 int main(void)
 {
 	if (test_snapshot_recv(false) != 0 || test_snapshot_recv(true) != 0 ||
@@ -5574,7 +5673,8 @@ int main(void)
 	    test_writer_failure_holds_out(2, RR_ERR_LIMIT) != 0 ||
 	    test_writer_failure_holds_out(0, RR_ERR_NOSPACE) != 0 ||
 	    test_writer_failure_holds_out(0, RR_ERR_NOMEM) != 0 ||
-	    test_checkpoint_failed_save_keeps_cursor_dirty() != 0) {
+	    test_checkpoint_failed_save_keeps_cursor_dirty() != 0 ||
+	    test_cluster_failed_save_keeps_log() != 0) {
 		clean();
 		return 1;
 	}

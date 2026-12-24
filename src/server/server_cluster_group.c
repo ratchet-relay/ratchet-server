@@ -250,21 +250,31 @@ rr_status_t rr_server_cluster_checkpoint(struct rr_server *srv)
 	}
 
 	rr_server_group_t *g = &srv->cluster;
-	rr_status_t st = rr_apply_checkpoint(g->replay.apply, &g->replay.meta);
+	rr_meta_t image;
 
-	rr_server_capture_group(g);
+	rr_meta_init(&image, g->id);
+
+	rr_status_t st = rr_apply_checkpoint(g->replay.apply, &image);
 
 	if (st == RR_OK) {
-		st = rr_meta_save(g->dir, &g->replay.meta);
+		st = rr_server_checkpoint_fill(g, &image);
+	}
+
+	if (st == RR_OK) {
+		st = rr_meta_save(g->dir, &image);
 	}
 
 	if (st != RR_OK) {
+		rr_meta_free(&image);
 		RR_LOG_ERROR("cannot save the state of the cluster group, status %d (txlog_dir = %s)",
 		             (int) st, srv->cfg.global.txlog_dir);
 
 		return st;
 	}
 
+	/* Compaction deletes the log up to applied_index: the state here is never ahead of the file. */
+	rr_meta_free(&g->replay.meta);
+	g->replay.meta = image;
 	rr_srvheld_note(g);
 
 	uint64_t index = g->replay.meta.applied_index;
