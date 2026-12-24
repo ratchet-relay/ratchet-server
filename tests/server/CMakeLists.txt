@@ -32,6 +32,7 @@ if(RR_TEST_HOOKS)
 		server_cluster.stale_cluster server_cluster.stale_cluster_guard
 		server_cluster.fence_after_node_changes
 		server_cluster.subscribe_lagging_topic
+		server_cluster.seek_applied_late server_cluster.set_under_owner
 		server_cluster.pipeline_twait_txn
 		server_cluster.pipeline_budget
 		server_cluster.pipeline_budget_wake

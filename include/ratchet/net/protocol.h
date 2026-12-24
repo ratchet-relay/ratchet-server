@@ -575,7 +575,8 @@
 
 /*
  * Values of the start byte of SUBSCRIBE. A name with a usable cursor opens on it with any start.
- * EARLIEST and LATEST move a cursor behind retention, and LATEST the cursor of an unused name.
+ * EARLIEST and LATEST move a cursor behind retention unless a consumer holds the stream, and LATEST
+ * the cursor of an unused name.
  */
 #define RR_NET_START_RESUME 0u
 #define RR_NET_START_EARLIEST 1u

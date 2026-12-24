@@ -7961,6 +7961,203 @@ static int test_batch_buffer_cannot_grow(void)
 	return 0;
 }
 
+/* Open a subscription, take the first want messages and ack only the first 3. */
+static int take_and_ack_three(rrt_client_t *c, const char *name, uint32_t want,
+                              rr_net_subscribe_ok_t *ok)
+{
+	uint32_t got = 0;
+	delivered_t d;
+
+	CHECK(connect_as(c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(c, 30, RR_NET_SUB_BATCH, name, ok) == 0 && ok->cursor == 0);
+
+	while (got < want) {
+		CHECK(recv_delivered(c, &d) == 0 && d.seq[0] == got + 1u);
+		got += d.count;
+	}
+
+	CHECK(got == want);
+	return send_ack(c, ok->subscription_id, ok->generation, 3);
+}
+
+/* The owner takes message seq, acks it and leaves. *cursor is where the next consumer opens. */
+static int ack_and_leave(rrt_client_t *c, const char *name, const rr_net_subscribe_ok_t *ok,
+                         uint64_t seq, uint64_t *cursor)
+{
+	rr_net_subscribe_ok_t next;
+	delivered_t d;
+
+	CHECK(recv_delivered(c, &d) == 0 && d.count == 1 && d.seq[0] == seq);
+	CHECK(send_ack(c, ok->subscription_id, d.generation, seq) == 0);
+	rrt_client_close(c);
+	CHECK(connect_as(c, ports[0], "user") == 0);
+	CHECK(subscribe_ok(c, 31, RR_NET_SUB_BATCH, name, &next) == 0);
+	*cursor = next.cursor;
+	rrt_client_close(c);
+	return 0;
+}
+
+/*
+ * Retention passes the acked cursor of a live owner, but not what it was sent. A second consumer of
+ * the name with start EARLIEST does not move the cursor: the acks of the owner still count.
+ */
+static int test_start_behind_live_owner(void)
+{
+	rr_net_subscribe_ok_t alone_ok;
+	rr_net_subscribe_ok_t app_ok;
+	rr_net_subscribe_ok_t second_ok;
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t alone;
+	rrt_client_t app;
+	rrt_client_t second;
+	reply_t r;
+	delivered_t d;
+	uint32_t id = 0;
+	uint64_t cursor = 0;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	limit_retention_check_ms = 1000;
+	limit_window = 64;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 1; i <= RET_MESSAGES; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(take_and_ack_three(&alone, "alone", RET_MESSAGES, &alone_ok) == 0);
+	CHECK(take_and_ack_three(&app, "app", RET_MESSAGES, &app_ok) == 0);
+	CHECK(alter_retention(&admin, 3, "events", 1, 1000) == 0);
+
+	/* The commit time moves on, so the old files are past retention. */
+	sleep_ms(2100);
+	CHECK(publish(&user, 100, RR_NET_PUBLISH_ALONE, "events", 100, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 100, 1, RR_NET_MSG_OK, 0));
+	CHECK(wait_cut() == 0);
+
+	/* Both owners are alive after the cut, and their acked cursor is behind it. */
+	CHECK(recv_delivered(&alone, &d) == 0 && d.count == 1 && d.seq[0] == RET_MESSAGES + 1u);
+	CHECK(recv_delivered(&app, &d) == 0 && d.count == 1 && d.seq[0] == RET_MESSAGES + 1u);
+	CHECK(connect_as(&second, ports[0], "user") == 0);
+	CHECK(subscribe(&second, 40, RR_NET_SUB_BATCH, RR_NET_START_RESUME, 0, "app", "events", &r) ==
+	      0);
+	CHECK(is_error(&r, 40, RR_NET_ERR_CURSOR_BEHIND_RETENTION));
+
+	/* The newcomer stands by on the cursor as it is. */
+	CHECK(start_ok(&second, 41, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, "app", &second_ok) == 0);
+	CHECK(second_ok.generation == app_ok.generation && second_ok.cursor == 3);
+
+	CHECK(publish(&user, 101, RR_NET_PUBLISH_ALONE, "events", 101, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 101, 1, RR_NET_MSG_OK, 0));
+	rrt_client_close(&second);
+
+	/* Control: with no second consumer, the ack of an owner behind the cut counts. */
+	CHECK(ack_and_leave(&alone, "alone", &alone_ok, RET_MESSAGES + 2u, &cursor) == 0);
+	CHECK(cursor == RET_MESSAGES + 2u);
+
+	CHECK(ack_and_leave(&app, "app", &app_ok, RET_MESSAGES + 2u, &cursor) == 0);
+
+	if (cursor != RET_MESSAGES + 2u) {
+		fprintf(stderr, "the owner acked %u, the next consumer opens at cursor %llu\n",
+		        RET_MESSAGES + 2u, (unsigned long long) cursor);
+	}
+
+	CHECK(cursor == RET_MESSAGES + 2u);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	limit_retention_check_ms = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
+
+/*
+ * The owner left and its lease is still there: a new leader releases no lease for owner_timeout.
+ * Nobody holds the stream, so EARLIEST moves the cursor behind the cut.
+ */
+static int test_start_behind_lease_left(void)
+{
+	rr_net_subscribe_ok_t app_ok;
+	rr_net_subscribe_ok_t ok = {0};
+	rrt_client_t admin;
+	rrt_client_t user;
+	rrt_client_t app;
+	rrt_client_t second;
+	reply_t r;
+	delivered_t d;
+	uint32_t id = 0;
+	bool moved = false;
+
+	clean_nodes();
+	create_segment_bytes = 256;
+	limit_retention_check_ms = 1000;
+	limit_owner_ms = 600000;
+	limit_window = 64;
+	limit_batch = 8;
+	CHECK(start_nodes(1, ADMIN) == 0);
+	CHECK(connect_as(&admin, ports[0], "admin") == 0);
+	CHECK(connect_as(&user, ports[0], "user") == 0);
+	CHECK(create(&admin, 1, "events", 2, RR_NET_ENC_OFF, &r) == 0);
+	CHECK(is_ok(&r, 1, &id));
+	CHECK(acl_change(&admin, RR_NET_ACL_OP_ADD, 2, 0, RR_NET_ACL_PUBLISH | RR_NET_ACL_CONSUME, USER,
+	                 "events*", &r) == 0);
+	CHECK(is_acl_ok(&r, 2, 1));
+
+	for (uint32_t i = 1; i <= RET_MESSAGES; i++) {
+		CHECK(publish(&user, 10u + i, RR_NET_PUBLISH_ALONE, "events", (uint8_t) i, 10, &r) == 0);
+		CHECK(is_publish_ok(&r, 10u + i, 1, RR_NET_MSG_OK, 0));
+	}
+
+	CHECK(take_and_ack_three(&app, "app", RET_MESSAGES, &app_ok) == 0);
+	CHECK(alter_retention(&admin, 3, "events", 1, 1000) == 0);
+
+	/* The commit time moves on, so the old files are past retention. */
+	sleep_ms(2100);
+	CHECK(publish(&user, 100, RR_NET_PUBLISH_ALONE, "events", 100, 10, &r) == 0);
+	CHECK(is_publish_ok(&r, 100, 1, RR_NET_MSG_OK, 0));
+	CHECK(wait_cut() == 0);
+	CHECK(recv_delivered(&app, &d) == 0 && d.count == 1 && d.seq[0] == RET_MESSAGES + 1u);
+	rrt_client_close(&app);
+
+	/* Until the node has seen the owner leave, the newcomer is a standby: it tries again. */
+	for (uint32_t i = 0; i < 100 && !moved; i++) {
+		CHECK(connect_as(&second, ports[0], "user") == 0);
+		CHECK(start_ok(&second, 40u + i, RR_NET_SUB_BATCH, RR_NET_START_EARLIEST, "app", &ok) == 0);
+		moved = ok.generation == app_ok.generation + 1u;
+		CHECK(moved || (ok.generation == app_ok.generation && ok.cursor == 3));
+		rrt_client_close(&second);
+
+		if (!moved) {
+			sleep_ms(50);
+		}
+	}
+
+	CHECK(moved && ok.cursor > 3 && ok.cursor <= RET_MESSAGES);
+
+	rrt_client_close(&admin);
+	rrt_client_close(&user);
+	stop_nodes(1);
+	create_segment_bytes = 0;
+	limit_retention_check_ms = 0;
+	limit_owner_ms = 0;
+	limit_window = 0;
+	limit_batch = 0;
+	return 0;
+}
+
 static int test_seek(void)
 {
 	rrt_client_t admin;
@@ -12656,6 +12853,8 @@ static const rrt_case_t cases[] = {
     RRT_CASE(retention),
     RRT_CASE(retention_late_partition),
     RRT_CASE(retention_late_partition_dry_run),
+    RRT_CASE(start_behind_live_owner),
+    RRT_CASE(start_behind_lease_left),
     RRT_CASE(topic_drop),
     RRT_CASE(topic_drop_prepared),
     RRT_CASE(subscribe_after_ended),

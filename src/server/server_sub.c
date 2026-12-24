@@ -151,16 +151,52 @@ static bool owns_lease(const rr_sub_t *s)
 	       node == s->group->srv->cfg.global.node_id && session == s->session_id;
 }
 
+/* Start an active delivery again on a cursor. What it sent before comes again as redelivered. */
+static void restart(const rr_sub_t *s, uint32_t gen, uint64_t value)
+{
+	uint32_t old_gen = 0;
+	uint64_t sent = rr_delivery_sent(s->delivery, &old_gen);
+	rr_status_t st = rr_cursor_table_update(s->group->cur_local, s->topic_id, s->name, gen, value);
+
+	RR_UNUSED(st);
+	rr_delivery_activate(s->delivery, gen, value, sent);
+}
+
+/* An applied SET that no request waits for moved the cursor of an owner: follow it. */
+static void follow_set(const rr_sub_t *s)
+{
+	uint32_t old_gen = 0;
+	uint32_t gen = 0;
+	uint64_t value = 0;
+
+	rr_delivery_sent(s->delivery, &old_gen);
+	rr_srvcur_get(s->group, s->topic_id, s->name, 1, &gen, &value);
+
+	if (gen <= old_gen) {
+		return;
+	}
+
+	restart(s, gen, value);
+	wake_group(s->group);
+	RR_LOG_INFO("a delivery starts again: its cursor moved (topic_id = %u, generation %u to %u)",
+	            (unsigned) s->topic_id, (unsigned) old_gen, (unsigned) gen);
+}
+
 void rr_srvsub_reconcile(rr_server_group_t *g)
 {
 	uint64_t epoch = rr_apply_lease_epoch(g->replay.apply);
+	rr_status_t set_status = RR_OK;
+	uint64_t set_index = rr_apply_cursor_result(g->replay.apply, &set_status);
 
-	if (!g->sub_reconcile && epoch == g->sub_lease_epoch) {
+	RR_UNUSED(set_status);
+
+	if (!g->sub_reconcile && epoch == g->sub_lease_epoch && set_index == g->sub_set_index) {
 		return;
 	}
 
 	g->sub_reconcile = false;
 	g->sub_lease_epoch = epoch;
+	g->sub_set_index = set_index;
 
 	for (const rr_sub_t *s = g->srv->subs; s != NULL; s = s->next) {
 		if (s->group != g) {
@@ -176,6 +212,8 @@ void rr_srvsub_reconcile(rr_server_group_t *g)
 			/* No wake: a feed that is not active has nothing to send. Activation wakes it. */
 			remember_sent(s);
 			rr_delivery_deactivate(s->delivery);
+		} else if (owner) {
+			follow_set(s);
 		}
 	}
 }
@@ -395,10 +433,36 @@ static uint64_t first_left(const rr_server_group_t *g, uint32_t topic_id)
 }
 
 /*
+ * True when a consumer holds the stream: the lease names another node, or a session of this node
+ * that still has its subscription. A lease that outlived its subscription here holds nothing.
+ */
+static bool stream_held(const rr_server_group_t *g, uint32_t topic_id, const char *name)
+{
+	uint32_t node = 0;
+	uint64_t session = 0;
+
+	if (rr_srvlease_owner(g, topic_id, name, &node, &session) == 0) {
+		return false;
+	}
+
+	if (node != g->srv->cfg.global.node_id) {
+		return true;
+	}
+
+	for (const rr_sub_t *s = g->srv->subs; s != NULL; s = s->next) {
+		if (s->group == g && same_stream(s, topic_id, name) && s->session_id == session) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/*
  * 0 when the subscription opens on the cursor as it is, else the error code; *target is then 0. A
  * usable cursor opens with any start. EARLIEST or LATEST on a name with no usable cursor (none, or
- * one behind retention) sets *target to the cursor they move to; on an unused name only when no
- * consumer holds the stream. A cursor of 0 has taken nothing: it is never behind.
+ * one behind retention) sets *target to the cursor they move to, but only when no consumer holds
+ * the stream: else the cursor stays. A cursor of 0 has taken nothing: it is never behind.
  */
 static uint16_t check_start(const rr_server_group_t *g, const rr_net_subscribe_t *m,
                             uint32_t topic_id, uint64_t *target)
@@ -415,10 +479,14 @@ static uint16_t check_start(const rr_server_group_t *g, const rr_net_subscribe_t
 	bool behind = value != 0 && value + 1u < first;
 	uint16_t resume = behind ? RR_NET_ERR_CURSOR_BEHIND_RETENTION : 0;
 
-	/* An owner of a name behind retention has been ended: only an unused name can have a reader. */
 	if (m->start == RR_NET_START_RESUME || (value != 0 && !behind) ||
 	    (value == 0 && rr_srvlease_owner(g, topic_id, m->name, &node, &session) != 0)) {
 		return resume;
+	}
+
+	/* An owner is ended on what it was sent, so its acked cursor can be behind retention. */
+	if (behind && stream_held(g, topic_id, m->name)) {
+		return 0;
 	}
 
 	if (m->start == RR_NET_START_EARLIEST) {
@@ -963,16 +1031,8 @@ bool rr_srvsub_seek_answer(struct rr_server *srv, client_req_t *req)
 		return true;
 	}
 
-	uint32_t old_gen = 0;
-	uint64_t sent = rr_delivery_sent(s->delivery, &old_gen);
-	rr_status_t st =
-	    rr_cursor_table_update(s->group->cur_local, req->topic_id, req->name, gen, row->value);
-
-	RR_UNUSED(st);
-
-	/* What was sent before the SEEK and lies after the new cursor is sent again: flag it. */
 	/* The SEEK_OK answers this connection's request: its completion makes it look again. */
-	rr_delivery_activate(s->delivery, gen, row->value, sent);
+	restart(s, gen, row->value);
 
 	rr_net_seek_ok_t ok = {req->request_id, gen, row->value};
 
